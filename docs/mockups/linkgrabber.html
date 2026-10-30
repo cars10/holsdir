@@ -1,0 +1,108 @@
+<!doctype html>
+<html data-theme="dark"><head><meta charset="utf-8"><link rel="stylesheet" href="style.css">
+<style>
+.lg { display: grid; grid-template-columns: 440px 1fr; gap: 16px; min-height: 0; }
+.paste { font-family: "JetBrains Mono", monospace; font-size: 12px; line-height: 1.75; color: var(--muted); padding: 14px 16px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; height: 330px; overflow: hidden; }
+.paste u { text-decoration: none; color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 0 3px; }
+.paste s { text-decoration: none; color: var(--red); background: var(--red-soft); border-radius: 4px; padding: 0 3px; }
+.drop { margin-top: 12px; border: 1.5px dashed var(--line-2); border-radius: 12px; padding: 20px; display: flex; align-items: center; gap: 14px; color: var(--muted); }
+.drop .ic { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--violet-soft); color: var(--violet); }
+.field { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.field label { font-size: 12px; color: var(--muted); font-weight: 500; }
+.input { height: 36px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel-2); display: flex; align-items: center; padding: 0 12px; }
+.toggle { width: 34px; height: 20px; border-radius: 999px; background: var(--accent); position: relative; flex: none; }
+.toggle::after { content: ""; position: absolute; right: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; }
+.stg { border-top: 1px solid var(--line); }
+.stg-h { display: flex; align-items: center; gap: 10px; padding: 14px 16px; }
+.stg-h .nm { font-weight: 600; font-size: 14px; }
+.stg-h .tag { font-size: 11.5px; color: var(--muted); }
+.fl { display: grid; grid-template-columns: 16px 22px 1fr 90px 120px; gap: 12px; align-items: center; padding: 8px 16px 8px 42px; font-size: 12.5px; }
+.ok { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.off { width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
+.chk { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-2); border-top-color: var(--blue); }
+.foot { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-top: 1px solid var(--line); background: var(--panel-2); border-radius: 0 0 14px 14px; }
+</style></head>
+<body>
+<div class="app">
+<aside class="side">
+    <div class="logo"><div class="logo-mark"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 4v12m0 0l-5-5m5 5l5-5M5 20h14"/></svg></div>holsdir</div>
+    <nav class="nav">
+      <a><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>Dashboard</a>
+      <a><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/></svg>Downloads<span class="badge">51</span></a>
+      <a class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>Add links<span class="badge" style="color:var(--accent)">3</span></a>
+      <a><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Accounts</a>
+      <a><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V9m6 10V5m6 14v-7m4 7H3"/></svg>History</a>
+      <a><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h10M4 18h7"/></svg>Logs</a>
+      <a><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>Settings</a>
+    </nav>
+    <div class="side-foot">
+      <div class="speed-card">
+        <div style="display:flex;justify-content:space-between;font-size:12px" class="muted"><span>Speed limit</span><span class="num" style="color:var(--text)">off</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:6px" class="muted"><span>Parallel</span><span class="num" style="color:var(--text)">6 / 8</span></div>
+      </div>
+      <div class="muted" style="font-size:11.5px;padding:0 6px;display:flex;justify-content:space-between"><span class="mono">v0.9.3</span><span style="color:var(--accent)">● update ready</span></div>
+    </div>
+  </aside>
+  <main class="main" style="position:relative">
+    <header class="top">
+      <h1>Add links</h1><span class="muted" style="margin-left:4px">Staging · review before download</span>
+      <div class="spacer"></div>
+      <span class="muted" style="font-size:12px">Auto-confirm</span><span class="toggle" style="background:var(--line-2)"></span>
+    </header>
+    <div class="content">
+      <section class="lg">
+        <div class="card">
+          <div class="card-h">Paste anything <span class="muted">· URLs are extracted automatically</span></div>
+          <div class="card-b">
+            <div class="paste">Mirror list for the new release, enjoy!<br>
+Part 1: <u>rapidgator.net/file/9f3c…/part1.rar</u><br>
+Part 2: <u>rapidgator.net/file/1a7d…/part2.rar</u><br>
+Part 3: <u>rapidgator.net/file/77be…/part3.rar</u><br>
+<br>alt mirror (1fichier folder):<br>
+<u>1fichier.com/dir/Xk42Pq</u><br>
+<br>photos: <u>ddownload.com/3hd9s0x…</u><br>
+old: <s>unknown-host.example/f/abc</s><br>
+password: lake-2025 ← detected</div>
+            <div class="drop"><div class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/></svg></div><div><div style="color:var(--text);font-weight:500">Drop .dlc containers</div><div style="font-size:12px">or click to upload · key exchange via JD service</div></div></div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+              <div class="field"><label>Package name</label><div class="input muted">auto (from file names)</div></div>
+              <div class="field"><label>Archive password</label><div class="input mono">lake-2025</div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="display:flex;flex-direction:column">
+          <div class="card-h">Staged <span class="muted">· 3 packages · 13 files</span><span style="margin-left:auto;display:flex;gap:8px"><span class="pill p-green"><span class="dot"></span>11 online</span><span class="pill p-blue">1 checking</span><span class="pill p-red">1 offline</span></span></div>
+          <div style="margin-top:12px">
+            <div class="stg">
+              <div class="stg-h"><span class="cb on" style="width:16px;height:16px;border-radius:5px;background:var(--accent);display:grid;place-items:center;color:var(--accent-ink)"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4"><path d="M5 12l5 5 9-10"/></svg></span><span class="nm">Open-Movie-Project.2160p</span><span class="pill p-violet">archive set · 3 parts</span><span class="tag">→ /downloads/Open-Movie-Project.2160p</span><span class="spacer"></span><span class="num">12.0 GB</span></div>
+              <div class="fl"><span class="ok"></span><span class="host h-rg">RG</span><span class="mono">OMP.2160p.part1.rar</span><span class="num muted">4.00 GB</span><span class="muted">premium · 4 conn</span></div>
+              <div class="fl"><span class="ok"></span><span class="host h-rg">RG</span><span class="mono">OMP.2160p.part2.rar</span><span class="num muted">4.00 GB</span><span class="muted">premium · 4 conn</span></div>
+              <div class="fl"><span class="ok"></span><span class="host h-rg">RG</span><span class="mono">OMP.2160p.part3.rar</span><span class="num muted">4.00 GB</span><span class="muted">premium · 4 conn</span></div>
+            </div>
+            <div class="stg">
+              <div class="stg-h"><span class="cb on" style="width:16px;height:16px;border-radius:5px;background:var(--accent);display:grid;place-items:center;color:var(--accent-ink)"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4"><path d="M5 12l5 5 9-10"/></svg></span><span class="nm">Xk42Pq</span><span class="pill p-blue">folder · 8 files</span><span class="tag">crawled from 1fichier</span><span class="spacer"></span><span class="num">31.5 GB</span></div>
+              <div class="fl"><span class="ok"></span><span class="host h-1f">1F</span><span class="mono">OMP.2160p.extras.7z.001</span><span class="num muted">4.00 GB</span><span class="muted">premium</span></div>
+              <div class="fl"><span class="chk"></span><span class="host h-1f">1F</span><span class="mono muted">checking…</span><span class="num faint">—</span><span class="faint">—</span></div>
+              <div class="fl" style="color:var(--faint)"><span></span><span></span><span>+ 6 more files</span><span></span><span></span></div>
+            </div>
+            <div class="stg">
+              <div class="stg-h"><span class="cb on" style="width:16px;height:16px;border-radius:5px;background:var(--accent);display:grid;place-items:center;color:var(--accent-ink)"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="4"><path d="M5 12l5 5 9-10"/></svg></span><span class="nm">Holiday-Photos-2025</span><span class="tag">1 file</span><span class="spacer"></span><span class="num">6.4 GB</span></div>
+              <div class="fl"><span class="ok"></span><span class="host h-dd">DD</span><span class="mono">Holiday-Photos-2025.zip</span><span class="num muted">6.40 GB</span><span class="muted">premium</span></div>
+            </div>
+            <div class="stg">
+              <div class="fl" style="padding-top:12px;padding-bottom:12px"><span class="off"></span><span class="host" style="background:var(--line-2)">?</span><span class="mono" style="color:var(--red)">unknown-host.example/f/abc</span><span></span><span style="color:var(--red)">no plugin · skipped</span></div>
+            </div>
+          </div>
+          <div class="foot" style="margin-top:auto">
+            <span class="muted">Start immediately</span><span class="toggle"></span>
+            <span class="spacer"></span>
+            <button class="btn">Discard</button>
+            <button class="btn primary">Add 3 packages · 49.9 GB</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+</body></html>

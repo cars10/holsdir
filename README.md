@@ -1,0 +1,52 @@
+# holsdir
+
+A fast, lightweight, self-hosted download manager for share hosters. Rust backend, SQLite, optional Vue web UI. One Docker image or one static binary.
+
+> Early development: milestone M0 (foundation) is done. Downloads arrive in M1/M2. See the [design doc](https://claude.ai/artifact/HMCucWV1H1Dmc74XLao4Jn) and `docs/mockups/`.
+
+## Run
+
+```sh
+docker build -t holsdir .
+docker run -d -p 8080:8080 -v holsdir-data:/data -v /path/to/downloads:/downloads holsdir
+docker logs <container>   # shows the one-time setup token
+```
+
+Open http://localhost:8080, enter the setup token and choose the admin password.
+
+## Configuration
+
+Bootstrap settings come from environment variables, which override an optional `config.toml` (path in `HOLSDIR_CONFIG`). Everything else is configured at runtime through the UI or API.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `HOLSDIR_BIND` | `0.0.0.0:8080` | Listen address |
+| `HOLSDIR_DATA_DIR` | `./data` (`/data` in Docker) | Database and state |
+| `HOLSDIR_DOWNLOAD_DIR` | `./downloads` (`/downloads` in Docker) | Download target |
+| `HOLSDIR_WEBUI` | `enabled` | `disabled` serves only the API |
+| `HOLSDIR_AUTH` | `enabled` | `disabled` only behind an authenticating reverse proxy |
+| `HOLSDIR_LOG` | `info` | Log filter, e.g. `info,holsdir=debug` |
+
+## API
+
+REST under `/api/v1`, documented at `/api/docs` (OpenAPI at `/api/openapi.json`). Create a token under Settings → API tokens, then:
+
+```sh
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/system
+```
+
+## Development
+
+| Command | |
+| --- | --- |
+| `make dev` | Docker stack: backend :8080 (rebuilds on change), UI :5173 (hot reload) |
+| `make run` / `make web` | Same without Docker, in two terminals |
+| `make test`, `make lint` | Rust tests + clippy + fmt, Vue typecheck |
+| `make api` | Regenerate `web/openapi.json` and the TS client types after API changes |
+| `make build`, `make image` | Release binary with embedded UI / production image |
+
+Layout: `crates/holsdir` (binary, embeds `web/dist`), `holsdir-api` (axum routes, auth, OpenAPI), `holsdir-db` (SQLite, migrations), `holsdir-core` (config, shared types), `web/` (Vue 3 + Vite + Tailwind).
+
+## License
+
+AGPL-3.0

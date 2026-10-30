@@ -1,0 +1,29 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { useAuth } from './stores/auth'
+
+export const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    {
+      path: '/',
+      component: () => import('./components/AppShell.vue'),
+      children: [
+        { path: '', name: 'dashboard', component: () => import('./views/DashboardView.vue') },
+        { path: 'settings', name: 'settings', component: () => import('./views/SettingsView.vue') },
+      ],
+    },
+    { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
+    { path: '/setup', name: 'setup', component: () => import('./views/SetupView.vue'), meta: { public: true } },
+  ],
+})
+
+router.beforeEach(async (to) => {
+  const auth = useAuth()
+  const status = auth.status ?? (await auth.refresh())
+  if (!status) return true
+  if (status.setup_required) return to.name === 'setup' ? true : { name: 'setup' }
+  if (to.name === 'setup') return { name: 'dashboard' }
+  if (status.authenticated && to.name === 'login') return { name: 'dashboard' }
+  if (!status.authenticated && !to.meta.public) return { name: 'login', query: { next: to.fullPath } }
+  return true
+})

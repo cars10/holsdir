@@ -1,0 +1,13 @@
+# Dev image for the backend: cargo-watch rebuilds and restarts on change.
+FROM rust:1.97-bookworm
+
+RUN cargo install cargo-watch --locked \
+    && rustup component add rustfmt clippy
+
+# Named volumes inherit ownership from the image, so prepare them for uid 1000.
+ENV CARGO_TARGET_DIR=/target
+RUN mkdir -p /target /data /downloads \
+    && chown -R 1000:1000 /usr/local/cargo /target /data /downloads
+
+USER 1000:1000
+WORKDIR /app

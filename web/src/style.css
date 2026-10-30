@@ -1,0 +1,91 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/* Design tokens (see docs/mockups). Components use the Tailwind names from @theme below. */
+:root,
+[data-theme='light'] {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --panel-2: #f9fafb;
+  --line: #e7e9ee;
+  --line-2: #dcdfe5;
+  --text: #0f1216;
+  --muted: #5f6672;
+  --faint: #9aa1ab;
+  --accent: #0fb488;
+  --accent-ink: #ffffff;
+  --blue: #2f6fe0;
+  --amber: #c27c0e;
+  --red: #d64545;
+  --violet: #7a5af0;
+}
+[data-theme='dark'] {
+  --bg: #0a0b0d;
+  --panel: #111317;
+  --panel-2: #16191e;
+  --line: #22262d;
+  --line-2: #2c313a;
+  --text: #e8eaed;
+  --muted: #8b929c;
+  --faint: #5b626c;
+  --accent: #3ee6b5;
+  --accent-ink: #04130e;
+  --blue: #6aa7ff;
+  --amber: #f5b445;
+  --red: #ff6b6b;
+  --violet: #a78bfa;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-panel-2: var(--panel-2);
+  --color-line: var(--line);
+  --color-line-2: var(--line-2);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-blue: var(--blue);
+  --color-amber: var(--amber);
+  --color-red: var(--red);
+  --color-violet: var(--violet);
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+  .card {
+    @apply rounded-[14px] border border-line bg-panel shadow-sm;
+  }
+  .input {
+    @apply h-9 w-full rounded-[9px] border border-line bg-panel-2 px-3 outline-none placeholder:text-faint focus:border-accent;
+  }
+  .btn {
+    @apply inline-flex h-[34px] items-center justify-center gap-2 rounded-[9px] border border-line bg-panel-2 px-3 font-medium disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply border-transparent bg-accent font-semibold text-accent-ink;
+  }
+  .label {
+    @apply mb-1.5 block text-xs font-medium text-muted;
+  }
+}

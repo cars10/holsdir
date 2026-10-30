@@ -1,0 +1,6 @@
+/target
+/data
+/downloads
+/web/node_modules
+/web/dist
+/config.toml

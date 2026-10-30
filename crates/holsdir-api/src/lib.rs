@@ -1,0 +1,82 @@
+//! HTTP API: `/api/v1` (REST), `/api/openapi.json`, `/api/docs` and `/healthz`.
+
+use axum::routing::get;
+use axum::{Json, Router, middleware};
+use utoipa::openapi::OpenApi;
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_scalar::{Scalar, Servable};
+
+pub mod auth;
+mod error;
+mod state;
+mod system;
+mod tokens;
+
+pub use state::AppState;
+
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    info(title = "holsdir", description = "holsdir download manager API"),
+    modifiers(&SecuritySchemes),
+    security(("bearer" = []), ("session" = []))
+)]
+struct ApiDoc;
+
+struct SecuritySchemes;
+
+impl utoipa::Modify for SecuritySchemes {
+    fn modify(&self, openapi: &mut OpenApi) {
+        let c = openapi.components.get_or_insert_default();
+        c.add_security_scheme(
+            "bearer",
+            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+        );
+        c.add_security_scheme(
+            "session",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(auth::SESSION_COOKIE))),
+        );
+    }
+}
+
+fn public() -> OpenApiRouter<AppState> {
+    auth::router()
+}
+
+fn protected() -> OpenApiRouter<AppState> {
+    system::router().merge(tokens::router())
+}
+
+/// The full OpenAPI document; also used by `holsdir openapi` to generate the TS client.
+pub fn openapi() -> OpenApi {
+    let mut doc = OpenApiRouter::with_openapi(<ApiDoc as utoipa::OpenApi>::openapi())
+        .nest("/api/v1", public().merge(protected()))
+        .split_for_parts()
+        .1;
+    doc.info.version = holsdir_core::VERSION.into();
+    doc
+}
+
+/// API routes with auth applied. The web UI is mounted separately by the binary.
+pub fn router(state: AppState) -> Router {
+    let (public, _) = public().split_for_parts();
+    let (protected, _) = protected().split_for_parts();
+    let protected = protected.route_layer(middleware::from_fn_with_state(
+        state.clone(),
+        auth::require_auth,
+    ));
+    let spec = openapi();
+
+    Router::new()
+        .nest("/api/v1", public.merge(protected))
+        .route(
+            "/api/openapi.json",
+            get({
+                let spec = spec.clone();
+                move || async move { Json(spec) }
+            }),
+        )
+        .merge(Scalar::with_url("/api/docs", spec))
+        .route("/healthz", get(|| async { "ok" }))
+        .with_state(state)
+}

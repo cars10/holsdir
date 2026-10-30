@@ -1,0 +1,7 @@
+target
+data
+downloads
+docs
+.git
+web/node_modules
+web/dist

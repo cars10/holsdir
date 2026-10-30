@@ -1,0 +1,39 @@
+# Development stack: `make dev`, then open http://localhost:5173
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: cargo watch -w crates -w Cargo.toml -x "run -p holsdir"
+    environment:
+      HOLSDIR_DATA_DIR: /data
+      HOLSDIR_DOWNLOAD_DIR: /downloads
+      HOLSDIR_LOG: info,holsdir=debug
+    ports:
+      - "8080:8080"
+    volumes:
+      - .:/app
+      - cargo-registry:/usr/local/cargo/registry
+      - target:/target
+      - data:/data
+      - downloads:/downloads
+
+  web:
+    image: node:24-alpine
+    working_dir: /app/web
+    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
+    environment:
+      VITE_API_TARGET: http://api:8080
+    ports:
+      - "5173:5173"
+    volumes:
+      - .:/app
+      # Linux-musl node_modules stay in the container so they don't clash with the host's.
+      - web-node-modules:/app/web/node_modules
+
+volumes:
+  cargo-registry:
+  target:
+  data:
+  downloads:
+  web-node-modules:
