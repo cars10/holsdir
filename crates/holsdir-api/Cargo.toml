@@ -8,6 +8,7 @@ license.workspace = true
 holsdir-core.workspace = true
 holsdir-db.workspace = true
 holsdir-engine.workspace = true
+holsdir-hosters.workspace = true
 
 argon2.workspace = true
 axum.workspace = true
@@ -23,8 +24,10 @@ tokio-util.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
 utoipa.workspace = true
+uuid.workspace = true
 utoipa-axum.workspace = true
 utoipa-scalar.workspace = true
 
 [dev-dependencies]
+uuid.workspace = true
 tower.workspace = true

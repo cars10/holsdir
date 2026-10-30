@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use holsdir_core::Settings;
 use holsdir_core::events::{Bus, Event};
 use holsdir_core::model::{FileStatus, PackageView};
-use holsdir_engine::{Engine, NewPackage};
+use holsdir_db::vault::Vault;
+use holsdir_engine::{Engine, EngineConfig, Intake};
+use holsdir_hosters::Registry;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use support::server;
@@ -31,8 +33,24 @@ impl Env {
         self.dir.join("downloads")
     }
 
+    /// An engine with the built-in plugins that accepts plain http links.
     async fn engine(&self) -> Engine {
-        Engine::start(self.db.clone(), Bus::new(), self.downloads())
+        let engine = self.engine_with(holsdir_hosters::registry(true), "").await;
+        engine
+            .update_settings(Settings {
+                direct_http: true,
+                ..engine.settings()
+            })
+            .await
+            .unwrap();
+        engine
+    }
+
+    async fn engine_with(&self, registry: Registry, dlc_service: &str) -> Engine {
+        let mut cfg = EngineConfig::new(self.downloads(), Vault::from_key(&[1; 32]));
+        cfg.registry = registry;
+        cfg.dlc_service = dlc_service.into();
+        Engine::start(self.db.clone(), Bus::new(), cfg)
             .await
             .unwrap()
     }
@@ -45,19 +63,21 @@ impl Drop for Env {
 }
 
 async fn add(engine: &Engine, url: String) -> PackageView {
-    engine
-        .add_package(NewPackage {
-            name: None,
+    let res = engine
+        .add_links(Intake {
             urls: vec![url],
-            password: None,
+            autostart: Some(true),
+            ..Default::default()
         })
         .await
-        .unwrap()
+        .unwrap();
+    assert!(res.rejected.is_empty(), "{:?}", res.rejected);
+    res.packages.into_iter().next().unwrap()
 }
 
 async fn wait_for(
     engine: &Engine,
-    id: i64,
+    id: &str,
     secs: u64,
     done: impl Fn(&PackageView) -> bool,
 ) -> PackageView {
@@ -111,7 +131,7 @@ async fn ranged_multi_connection_download() {
     let p = add(&engine, format!("http://{addr}/file/{size}/data.part1.rar")).await;
     assert_eq!(p.name, "data");
 
-    let p = wait_for(&engine, p.id, 30, finished).await;
+    let p = wait_for(&engine, &p.id, 30, finished).await;
     let f = &p.files[0];
     assert_eq!(f.status, FileStatus::Done);
     assert_eq!(f.size, Some(size as i64));
@@ -131,7 +151,7 @@ async fn no_range_server_streams_whole_file() {
         format!("http://{addr}/file/{size}/plain.bin?norange=1"),
     )
     .await;
-    let p = wait_for(&engine, p.id, 30, finished).await;
+    let p = wait_for(&engine, &p.id, 30, finished).await;
     assert!(!p.files[0].resumable);
     assert_content(env.downloads().join("plain").join("plain.bin"), size);
 }
@@ -147,7 +167,7 @@ async fn dropped_connection_is_retried() {
         format!("http://{addr}/file/{size}/flaky.bin?drop=100000"),
     )
     .await;
-    let p = wait_for(&engine, p.id, 30, finished).await;
+    let p = wait_for(&engine, &p.id, 30, finished).await;
     assert_eq!(
         p.files[0].retries, 0,
         "chunk-level retry should absorb a single drop"
@@ -165,7 +185,7 @@ async fn missing_file_goes_offline() {
         format!("http://{addr}/file/10/gone.bin?status=404"),
     )
     .await;
-    let p = wait_for(&engine, p.id, 10, |p| {
+    let p = wait_for(&engine, &p.id, 10, |p| {
         p.files[0].status == FileStatus::Offline
     })
     .await;
@@ -186,14 +206,14 @@ async fn resumes_after_restart() {
     wait_progress(&mut rx, 4 * MB).await;
     engine.shutdown().await;
 
-    let paused = engine.package(p.id).await.unwrap();
+    let paused = engine.package(&p.id).await.unwrap();
     let saved = paused.files[0].bytes_done as u64;
     assert_eq!(paused.files[0].status, FileStatus::Queued);
     assert!(saved > MB && saved < size, "saved {saved}");
     let served_before = stats.bytes_served.load(Ordering::Relaxed);
 
     let engine = env.engine().await;
-    wait_for(&engine, p.id, 60, finished).await;
+    wait_for(&engine, &p.id, 60, finished).await;
     assert_content(env.downloads().join("big").join("big.bin"), size);
     // The second run fetched only what was missing (plus in-flight bytes that hadn't been written).
     let refetched = stats.bytes_served.load(Ordering::Relaxed) - served_before;
@@ -218,7 +238,7 @@ async fn speed_limit_applies() {
     let size = 6 * MB;
     let start = Instant::now();
     let p = add(&engine, format!("http://{addr}/file/{size}/slow.bin")).await;
-    wait_for(&engine, p.id, 30, finished).await;
+    wait_for(&engine, &p.id, 30, finished).await;
     let secs = start.elapsed().as_secs_f64();
     // 6 MiB at 2 MiB/s, minus a small initial burst.
     assert!(secs > 2.3, "finished in {secs:.2}s despite the limit");
@@ -238,22 +258,22 @@ async fn pause_resume_and_remove() {
     .await;
     wait_progress(&mut rx, MB).await;
 
-    engine.pause_package(p.id).await.unwrap();
-    let paused = engine.package(p.id).await.unwrap();
+    engine.pause_package(&p.id).await.unwrap();
+    let paused = engine.package(&p.id).await.unwrap();
     assert_eq!(paused.files[0].status, FileStatus::Paused);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
-        engine.package(p.id).await.unwrap().files[0].status,
+        engine.package(&p.id).await.unwrap().files[0].status,
         FileStatus::Paused
     );
 
-    engine.resume_package(p.id).await.unwrap();
-    wait_for(&engine, p.id, 30, |p| {
+    engine.resume_package(&p.id).await.unwrap();
+    wait_for(&engine, &p.id, 30, |p| {
         p.files[0].status == FileStatus::Downloading
     })
     .await;
-    engine.remove_package(p.id, true).await.unwrap();
-    assert!(engine.package(p.id).await.is_err());
+    engine.remove_package(&p.id, true).await.unwrap();
+    assert!(engine.package(&p.id).await.is_err());
     assert!(!env.downloads().join(".incomplete").join("p").exists());
 }
 
@@ -269,7 +289,7 @@ async fn parallel_limit_holds() {
         })
         .await
         .unwrap();
-    let mut ids = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
     for i in 0..4 {
         ids.push(
             add(
@@ -289,7 +309,7 @@ async fn parallel_limit_holds() {
         .filter(|p| p.files[0].status == FileStatus::Downloading)
         .count();
     assert_eq!(running, 2);
-    for id in ids {
+    for id in &ids {
         wait_for(&engine, id, 60, finished).await;
     }
 }

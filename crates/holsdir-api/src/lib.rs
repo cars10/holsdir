@@ -7,6 +7,7 @@ use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_scalar::{Scalar, Servable};
 
+mod accounts;
 pub mod auth;
 mod error;
 mod packages;
@@ -51,6 +52,7 @@ fn protected() -> OpenApiRouter<AppState> {
     system::router()
         .merge(tokens::router())
         .merge(packages::router())
+        .merge(accounts::router())
         .merge(settings::router())
         .merge(ws::router())
 }

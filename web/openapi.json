@@ -10,6 +10,194 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/accounts": {
+      "get": {
+        "tags": [
+          "accounts"
+        ],
+        "operationId": "list_accounts",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Account"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Adds an account and checks it right away. Secrets are stored encrypted and never returned.",
+        "operationId": "add_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/accounts/{id}": {
+      "delete": {
+        "tags": [
+          "accounts"
+        ],
+        "operationId": "remove_account",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Changes an account; new credentials are checked right away.",
+        "operationId": "update_account",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/accounts/{id}/check": {
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Logs in again and refreshes status, expiry and traffic.",
+        "operationId": "check_account",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -123,6 +311,47 @@
         }
       }
     },
+    "/api/v1/containers/dlc": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Imports a DLC container. Its key is exchanged with JDownloader's service; links stay local.",
+        "operationId": "add_dlc",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddDlc"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/packages": {
       "get": {
         "tags": [
@@ -150,13 +379,13 @@
         "tags": [
           "packages"
         ],
-        "summary": "Adds a package and queues its files.",
+        "summary": "Adds links: checks them and groups them into packages (staged unless `autostart`).",
         "operationId": "add_package",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AddPackage"
+                "$ref": "#/components/schemas/AddLinks"
               }
             }
           },
@@ -168,7 +397,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PackageView"
+                  "$ref": "#/components/schemas/IntakeResult"
                 }
               }
             }
@@ -198,8 +427,8 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -238,8 +467,8 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           },
           {
@@ -280,8 +509,8 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -319,6 +548,51 @@
         }
       }
     },
+    "/api/v1/packages/{id}/confirm": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Moves a staged package into the download queue.",
+        "operationId": "confirm_package",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/packages/{id}/pause": {
       "post": {
         "tags": [
@@ -332,8 +606,8 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -367,8 +641,8 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -382,6 +656,30 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/services": {
+      "get": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Supported hosters and debrid services, with what their account fields mean.",
+        "operationId": "services",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ServiceInfo"
+                  }
                 }
               }
             }
@@ -545,8 +843,8 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string",
+              "format": "uuid"
             }
           }
         ],
@@ -591,18 +889,178 @@
   },
   "components": {
     "schemas": {
-      "AddPackage": {
+      "Account": {
         "type": "object",
+        "description": "An account as the API shows it: never includes the secret.",
         "required": [
-          "urls"
+          "id",
+          "service",
+          "login",
+          "enabled",
+          "priority",
+          "status",
+          "premium"
         ],
         "properties": {
+          "checked_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "login": {
+            "type": "string"
+          },
+          "premium": {
+            "type": "boolean"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Higher is tried first."
+          },
+          "service": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AccountStatus"
+          },
+          "status_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "traffic_left": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; null = unlimited or unknown."
+          },
+          "unavailable_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "AccountInput": {
+        "type": "object",
+        "required": [
+          "service",
+          "secret"
+        ],
+        "properties": {
+          "login": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "secret": {
+            "type": "string",
+            "description": "Password, API key or token, depending on the service."
+          },
+          "service": {
+            "type": "string",
+            "description": "Service id from `GET /services`, e.g. \"rapidgator\" or \"realdebrid\"."
+          }
+        }
+      },
+      "AccountPatch": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "secret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AccountStatus": {
+        "type": "string",
+        "enum": [
+          "unchecked",
+          "ok",
+          "invalid",
+          "expired",
+          "unavailable"
+        ]
+      },
+      "AddDlc": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "autostart": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "content": {
+            "type": "string",
+            "description": "The container file's content."
+          }
+        }
+      },
+      "AddLinks": {
+        "type": "object",
+        "properties": {
+          "autostart": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Start right away instead of staging. Default: the `auto_confirm` setting."
+          },
           "name": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Defaults to a name derived from the first file."
+            "description": "Put all links into one package with this name. Default: grouped by file names."
           },
           "password": {
             "type": [
@@ -610,6 +1068,13 @@
               "null"
             ],
             "description": "Archive password, used for extraction."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Any text; every http(s) URL in it is used."
           },
           "urls": {
             "type": "array",
@@ -632,8 +1097,8 @@
             "format": "int64"
           },
           "id": {
-            "type": "integer",
-            "format": "int64"
+            "type": "string",
+            "format": "uuid"
           },
           "last_used_at": {
             "type": [
@@ -764,8 +1229,8 @@
             ],
             "properties": {
               "id": {
-                "type": "integer",
-                "format": "int64"
+                "type": "string",
+                "format": "uuid"
               },
               "type": {
                 "type": "string",
@@ -856,8 +1321,8 @@
             "minimum": 0
           },
           "id": {
-            "type": "integer",
-            "format": "int64"
+            "type": "string",
+            "format": "uuid"
           },
           "speed": {
             "type": "integer",
@@ -908,15 +1373,22 @@
             "type": "string"
           },
           "id": {
-            "type": "integer",
-            "format": "int64"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"
           },
+          "online": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Link check result; null = not checked (yet)."
+          },
           "package_id": {
-            "type": "integer",
-            "format": "int64"
+            "type": "string",
+            "format": "uuid"
           },
           "resumable": {
             "type": "boolean",
@@ -933,6 +1405,13 @@
             ],
             "format": "int64",
             "description": "Unix seconds; set while `waiting`."
+          },
+          "route": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "How the last attempt was routed: an account's service id (\"rapidgator\", \"realdebrid\") or \"free\"."
           },
           "size": {
             "type": [
@@ -972,6 +1451,28 @@
           }
         }
       },
+      "IntakeResult": {
+        "type": "object",
+        "required": [
+          "packages",
+          "rejected"
+        ],
+        "properties": {
+          "packages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PackageView"
+            }
+          },
+          "rejected": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Rejected"
+            },
+            "description": "Links that were not added, with the reason."
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -991,6 +1492,7 @@
           "dir_name",
           "priority",
           "created_at",
+          "staged",
           "files"
         ],
         "properties": {
@@ -1017,8 +1519,8 @@
             "description": "Set once every file is done and the package was moved out of `.incomplete`."
           },
           "id": {
-            "type": "integer",
-            "format": "int64"
+            "type": "string",
+            "format": "uuid"
           },
           "name": {
             "type": "string"
@@ -1026,6 +1528,10 @@
           "priority": {
             "type": "integer",
             "format": "int64"
+          },
+          "staged": {
+            "type": "boolean",
+            "description": "Waiting in the link grabber for confirmation."
           }
         }
       },
@@ -1050,9 +1556,83 @@
           }
         }
       },
+      "Rejected": {
+        "type": "object",
+        "required": [
+          "url",
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "ServiceInfo": {
+        "type": "object",
+        "description": "Describes a service for the UI: what the account fields mean, what is supported.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "secret_label",
+          "supports_free"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ServiceKind"
+          },
+          "login_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Label for the login field; `None` = not used."
+          },
+          "name": {
+            "type": "string"
+          },
+          "secret_help": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where users find the secret (API key pages etc.)."
+          },
+          "secret_label": {
+            "type": "string"
+          },
+          "supports_free": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ServiceKind": {
+        "type": "string",
+        "enum": [
+          "hoster",
+          "debrid"
+        ]
+      },
       "Settings": {
         "type": "object",
         "properties": {
+          "auto_confirm": {
+            "type": "boolean",
+            "description": "Confirm added links right away instead of staging them for review.",
+            "default": false
+          },
+          "direct_http": {
+            "type": "boolean",
+            "description": "Accept plain http(s) links from hosts without a plugin.",
+            "default": false
+          },
           "hosters": {
             "type": "object",
             "description": "Per-hoster limits, keyed by hoster id. They apply inside the global limits.",
@@ -1109,6 +1689,18 @@
         "type": "object",
         "description": "Any subset of `Settings`. Documentation only: the handler merges raw JSON so that\nunknown keys can be rejected.",
         "properties": {
+          "auto_confirm": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "direct_http": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "hosters": {
             "type": [
               "object",
@@ -1213,6 +1805,19 @@
       "UpdatePackage": {
         "type": "object",
         "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Archive/file password; an empty string clears it."
+          },
           "priority": {
             "type": [
               "integer",

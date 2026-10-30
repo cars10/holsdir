@@ -2,9 +2,12 @@
 //!
 //! Every state change is written to SQLite first and then announced on the event bus.
 
+mod accounts;
 mod bucket;
 mod error;
 pub mod http;
+mod intake;
+mod router;
 mod scheduler;
 mod transfer;
 
@@ -16,11 +19,15 @@ use holsdir_core::Settings;
 use holsdir_core::events::{Bus, Event};
 use holsdir_core::model::{FileStatus, PackageView};
 use holsdir_db::packages as db;
+use holsdir_db::vault::Vault;
+use holsdir_hosters::Registry;
 use sqlx::SqlitePool;
 use tokio::sync::{mpsc, oneshot};
 
+pub use accounts::{AccountInput, AccountPatch};
 pub use bucket::Bucket;
 pub use error::DlError;
+pub use intake::{Intake, IntakeResult, Rejected};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -34,18 +41,32 @@ pub enum EngineError {
     Stopped,
 }
 
-pub struct NewPackage {
-    pub name: Option<String>,
-    pub urls: Vec<String>,
-    pub password: Option<String>,
+/// Everything the engine needs besides the database and the bus.
+pub struct EngineConfig {
+    pub download_dir: PathBuf,
+    pub registry: Registry,
+    pub vault: Vault,
+    /// JDownloader's DLC key service; overridable for tests.
+    pub dlc_service: String,
+}
+
+impl EngineConfig {
+    pub fn new(download_dir: PathBuf, vault: Vault) -> Self {
+        Self {
+            download_dir,
+            registry: holsdir_hosters::registry(true),
+            vault,
+            dlc_service: holsdir_hosters::dlc::SERVICE_URL.into(),
+        }
+    }
 }
 
 enum Cmd {
     Wake,
     SettingsChanged,
-    Pause(i64, oneshot::Sender<()>),
+    Pause(String, oneshot::Sender<()>),
     Remove {
-        id: i64,
+        id: String,
         delete_files: bool,
         reply: oneshot::Sender<bool>,
     },
@@ -56,11 +77,16 @@ struct Inner {
     db: SqlitePool,
     bus: Bus,
     client: reqwest::Client,
+    ctx: holsdir_hosters::Ctx,
+    registry: Registry,
+    vault: Vault,
+    dlc_service: String,
     download_dir: PathBuf,
     settings: RwLock<Settings>,
     cmd: mpsc::UnboundedSender<Cmd>,
     global_bucket: Arc<Bucket>,
     hoster_buckets: Mutex<HashMap<String, Arc<Bucket>>>,
+    router: router::RouterState,
 }
 
 impl Inner {
@@ -90,16 +116,20 @@ impl Inner {
         }
     }
 
-    async fn emit_file(&self, id: i64) {
+    async fn emit_file(&self, id: &str) {
         if let Ok(Some(file)) = db::get_file(&self.db, id).await {
             self.bus.send(Event::File { file });
         }
     }
 
-    async fn emit_package(&self, id: i64) {
+    async fn emit_package(&self, id: &str) {
         if let Ok(Some(package)) = db::get_package(&self.db, id).await {
             self.bus.send(Event::Package { package });
         }
+    }
+
+    fn wake(&self) {
+        let _ = self.cmd.send(Cmd::Wake);
     }
 }
 
@@ -109,14 +139,11 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Recovers state from the database and starts the scheduler.
-    pub async fn start(
-        db: SqlitePool,
-        bus: Bus,
-        download_dir: PathBuf,
-    ) -> Result<Self, EngineError> {
+    /// Recovers state from the database and starts the scheduler and account checks.
+    pub async fn start(db: SqlitePool, bus: Bus, cfg: EngineConfig) -> Result<Self, EngineError> {
         db::reset_running(&db).await?;
         let settings = holsdir_db::settings::load(&db).await?;
+        let download_dir = cfg.download_dir;
         tokio::fs::create_dir_all(download_dir.join(".incomplete"))
             .await
             .map_err(|e| {
@@ -127,15 +154,21 @@ impl Engine {
             db,
             bus,
             client: http::client(),
+            ctx: holsdir_hosters::Ctx::new(),
+            registry: cfg.registry,
+            vault: cfg.vault,
+            dlc_service: cfg.dlc_service,
             download_dir,
             global_bucket: Arc::new(Bucket::new(settings.speed_limit_kib * 1024)),
             settings: RwLock::new(settings),
             cmd: tx,
             hoster_buckets: Mutex::default(),
+            router: router::RouterState::default(),
         });
         tokio::spawn(scheduler::Scheduler::new(inner.clone()).run(rx));
+        tokio::spawn(accounts::check_loop(Arc::downgrade(&inner)));
         let engine = Self { inner };
-        engine.wake();
+        engine.inner.wake();
         Ok(engine)
     }
 
@@ -143,8 +176,8 @@ impl Engine {
         &self.inner.bus
     }
 
-    fn wake(&self) {
-        let _ = self.inner.cmd.send(Cmd::Wake);
+    pub fn registry(&self) -> &Registry {
+        &self.inner.registry
     }
 
     pub fn settings(&self) -> Settings {
@@ -166,7 +199,7 @@ impl Engine {
         Ok(db::list_packages(&self.inner.db).await?)
     }
 
-    pub async fn package(&self, id: i64) -> Result<PackageView, EngineError> {
+    pub async fn package(&self, id: &str) -> Result<PackageView, EngineError> {
         db::get_package(&self.inner.db, id)
             .await?
             .ok_or(EngineError::NotFound)
@@ -179,112 +212,77 @@ impl Engine {
         })
     }
 
-    /// Queues a package of direct links. Hoster resolution and the staging step come later.
-    pub async fn add_package(&self, new: NewPackage) -> Result<PackageView, EngineError> {
-        let urls: Vec<String> = new
-            .urls
-            .iter()
-            .map(|u| u.trim().to_string())
-            .filter(|u| !u.is_empty())
-            .collect();
-        if urls.is_empty() {
-            return Err(EngineError::Invalid("no links given".into()));
+    /// Moves a staged package into the download queue.
+    pub async fn confirm_package(&self, id: &str) -> Result<(), EngineError> {
+        if !db::confirm_package(&self.inner.db, id).await? {
+            self.package(id).await?;
+            return Err(EngineError::Invalid("package is not staged".into()));
         }
-        for u in &urls {
-            match url::Url::parse(u) {
-                Ok(p) if matches!(p.scheme(), "http" | "https") => {}
-                _ => return Err(EngineError::Invalid(format!("not an http(s) link: {u}"))),
-            }
-        }
-        let files: Vec<db::NewFile> = urls
-            .iter()
-            .enumerate()
-            .map(|(i, u)| db::NewFile {
-                url: u.clone(),
-                hoster: http::host_of(u),
-                name: http::sanitize(
-                    &http::url_filename(u).unwrap_or_else(|| format!("file-{}", i + 1)),
-                ),
-            })
-            .collect();
-        let name = match new.name.as_deref().map(str::trim) {
-            Some(n) if !n.is_empty() => n.to_string(),
-            _ => package_name_from(&files[0].name),
-        };
-        let dir_name = self.unique_dir_name(&http::sanitize(&name)).await?;
-        let id = db::create_package(
-            &self.inner.db,
-            &name,
-            &dir_name,
-            new.password.as_deref(),
-            &files,
-        )
-        .await?;
-        let package = self.package(id).await?;
-        self.inner.bus.send(Event::Package {
-            package: package.clone(),
-        });
-        self.wake();
-        Ok(package)
+        self.inner.emit_package(id).await;
+        self.inner.wake();
+        Ok(())
     }
 
-    async fn unique_dir_name(&self, base: &str) -> Result<String, EngineError> {
-        for i in 1.. {
-            let candidate = if i == 1 {
-                base.to_string()
-            } else {
-                format!("{base} ({i})")
-            };
-            if !db::dir_name_taken(&self.inner.db, &candidate).await?
-                && !exists(&self.inner.download_dir.join(&candidate)).await
-                && !exists(&self.inner.incomplete_dir().join(&candidate)).await
-            {
-                return Ok(candidate);
-            }
+    pub async fn rename_package(&self, id: &str, name: &str) -> Result<(), EngineError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(EngineError::Invalid("name must not be empty".into()));
         }
-        unreachable!()
+        if !db::rename_package(&self.inner.db, id, name).await? {
+            return Err(EngineError::NotFound);
+        }
+        self.inner.emit_package(id).await;
+        Ok(())
+    }
+
+    pub async fn set_password(&self, id: &str, password: Option<&str>) -> Result<(), EngineError> {
+        if !db::set_package_password(&self.inner.db, id, password.filter(|p| !p.is_empty())).await?
+        {
+            return Err(EngineError::NotFound);
+        }
+        Ok(())
     }
 
     /// Stops the package's downloads; they keep their progress.
-    pub async fn pause_package(&self, id: i64) -> Result<(), EngineError> {
+    pub async fn pause_package(&self, id: &str) -> Result<(), EngineError> {
         self.package(id).await?;
         let (tx, rx) = oneshot::channel();
         self.inner
             .cmd
-            .send(Cmd::Pause(id, tx))
+            .send(Cmd::Pause(id.to_string(), tx))
             .map_err(|_| EngineError::Stopped)?;
         rx.await.map_err(|_| EngineError::Stopped)
     }
 
     /// Queues paused and failed files again (failed ones start with a fresh retry budget).
-    pub async fn resume_package(&self, id: i64) -> Result<(), EngineError> {
+    pub async fn resume_package(&self, id: &str) -> Result<(), EngineError> {
         self.package(id).await?;
         let from = [FileStatus::Paused, FileStatus::Failed];
         for file in
             db::transition_package_files(&self.inner.db, id, &from, FileStatus::Queued).await?
         {
-            self.inner.emit_file(file).await;
+            self.inner.emit_file(&file).await;
         }
-        self.wake();
+        self.inner.wake();
         Ok(())
     }
 
-    pub async fn set_priority(&self, id: i64, priority: i64) -> Result<(), EngineError> {
+    pub async fn set_priority(&self, id: &str, priority: i64) -> Result<(), EngineError> {
         if !db::set_package_priority(&self.inner.db, id, priority).await? {
             return Err(EngineError::NotFound);
         }
         self.inner.emit_package(id).await;
-        self.wake();
+        self.inner.wake();
         Ok(())
     }
 
     /// Removes the package; with `delete_files` also its directory on disk.
-    pub async fn remove_package(&self, id: i64, delete_files: bool) -> Result<(), EngineError> {
+    pub async fn remove_package(&self, id: &str, delete_files: bool) -> Result<(), EngineError> {
         let (tx, rx) = oneshot::channel();
         self.inner
             .cmd
             .send(Cmd::Remove {
-                id,
+                id: id.to_string(),
                 delete_files,
                 reply: tx,
             })
@@ -306,47 +304,4 @@ impl Engine {
 
 async fn exists(p: &Path) -> bool {
     tokio::fs::try_exists(p).await.unwrap_or(false)
-}
-
-/// "Show.S01.part1.rar" -> "Show.S01", "backup.7z.001" -> "backup".
-fn package_name_from(file: &str) -> String {
-    let mut name = file;
-    if let Some((stem, ext)) = name.rsplit_once('.')
-        && !stem.is_empty()
-        && ext.len() <= 4
-    {
-        name = stem;
-    }
-    loop {
-        let lower = name.to_ascii_lowercase();
-        let stripped = lower
-            .rsplit_once('.')
-            .filter(|(stem, ext)| {
-                !stem.is_empty()
-                    && (["7z", "rar", "zip", "tar"].contains(ext)
-                        || ext.strip_prefix("part").is_some_and(|n| {
-                            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
-                        }))
-            })
-            .map(|(stem, _)| stem.len());
-        match stripped {
-            Some(len) => name = &name[..len],
-            None => break,
-        }
-    }
-    name.to_string()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::package_name_from;
-
-    #[test]
-    fn package_names() {
-        assert_eq!(package_name_from("Show.S01.part1.rar"), "Show.S01");
-        assert_eq!(package_name_from("backup.7z.001"), "backup");
-        assert_eq!(package_name_from("movie.mkv"), "movie");
-        assert_eq!(package_name_from("noext"), "noext");
-        assert_eq!(package_name_from("Linux-ISO-2026.7z.002"), "Linux-ISO-2026");
-    }
 }

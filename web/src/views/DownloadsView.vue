@@ -8,7 +8,7 @@ const live = useLive()
 const filter = ref<'all' | 'active' | 'finished' | 'attention'>('all')
 
 const groups = computed(() => {
-  const all = live.list
+  const all = live.list.filter((p) => !p.staged)
   return {
     all,
     active: all.filter((p) => packageState(p).active),

@@ -32,6 +32,8 @@ pub struct SettingsPatch {
     speed_limit_kib: Option<u64>,
     max_retries: Option<u32>,
     progress_interval_ms: Option<u64>,
+    auto_confirm: Option<bool>,
+    direct_http: Option<bool>,
     hosters: Option<BTreeMap<String, HosterLimits>>,
 }
 

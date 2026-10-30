@@ -20,7 +20,8 @@ pub enum Event {
         package: PackageView,
     },
     PackageRemoved {
-        id: i64,
+        #[schema(format = Uuid)]
+        id: String,
     },
     /// A file's state changed (status, name, size, error...).
     File {
@@ -42,7 +43,8 @@ pub struct Progress {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct FileProgress {
-    pub id: i64,
+    #[schema(format = Uuid)]
+    pub id: String,
     pub bytes_done: i64,
     /// Bytes/s.
     pub speed: u64,

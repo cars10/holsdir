@@ -28,8 +28,10 @@ impl FileStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct FileView {
-    pub id: i64,
-    pub package_id: i64,
+    #[schema(format = Uuid)]
+    pub id: String,
+    #[schema(format = Uuid)]
+    pub package_id: String,
     pub url: String,
     pub hoster: String,
     pub name: String,
@@ -43,11 +45,16 @@ pub struct FileView {
     /// Unix seconds; set while `waiting`.
     pub retry_at: Option<i64>,
     pub error: Option<String>,
+    /// Link check result; null = not checked (yet).
+    pub online: Option<bool>,
+    /// How the last attempt was routed: an account's service id ("rapidgator", "realdebrid") or "free".
+    pub route: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct PackageView {
-    pub id: i64,
+    #[schema(format = Uuid)]
+    pub id: String,
     pub name: String,
     /// Directory name below the download dir.
     pub dir_name: String,
@@ -55,6 +62,8 @@ pub struct PackageView {
     pub created_at: i64,
     /// Set once every file is done and the package was moved out of `.incomplete`.
     pub finished_at: Option<i64>,
+    /// Waiting in the link grabber for confirmation.
+    pub staged: bool,
     #[sqlx(skip)]
     pub files: Vec<FileView>,
 }

@@ -65,7 +65,8 @@ pub async fn delete_sessions(db: &SqlitePool, only_expired: bool) -> sqlx::Resul
 
 #[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
 pub struct ApiToken {
-    pub id: i64,
+    #[schema(format = Uuid)]
+    pub id: String,
     pub name: String,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
@@ -73,9 +74,10 @@ pub struct ApiToken {
 
 pub async fn create_token(db: &SqlitePool, name: &str, token_hash: &str) -> sqlx::Result<ApiToken> {
     sqlx::query_as(
-        "INSERT INTO api_tokens (name, token_hash, created_at) VALUES (?, ?, ?)
+        "INSERT INTO api_tokens (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)
          RETURNING id, name, created_at, last_used_at",
     )
+    .bind(holsdir_core::new_id())
     .bind(name)
     .bind(token_hash)
     .bind(now())
@@ -84,13 +86,13 @@ pub async fn create_token(db: &SqlitePool, name: &str, token_hash: &str) -> sqlx
 }
 
 pub async fn list_tokens(db: &SqlitePool) -> sqlx::Result<Vec<ApiToken>> {
-    sqlx::query_as("SELECT id, name, created_at, last_used_at FROM api_tokens ORDER BY id")
+    sqlx::query_as("SELECT id, name, created_at, last_used_at FROM api_tokens ORDER BY rowid")
         .fetch_all(db)
         .await
 }
 
 /// Returns whether a token was deleted.
-pub async fn delete_token(db: &SqlitePool, id: i64) -> sqlx::Result<bool> {
+pub async fn delete_token(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     let res = sqlx::query("DELETE FROM api_tokens WHERE id = ?")
         .bind(id)
         .execute(db)
@@ -119,7 +121,7 @@ mod tests {
         assert!(use_token(&db, "h1").await.unwrap());
         assert!(!use_token(&db, "nope").await.unwrap());
         assert!(list_tokens(&db).await.unwrap()[0].last_used_at.is_some());
-        assert!(delete_token(&db, t.id).await.unwrap());
+        assert!(delete_token(&db, &t.id).await.unwrap());
         assert!(!use_token(&db, "h1").await.unwrap());
     }
 

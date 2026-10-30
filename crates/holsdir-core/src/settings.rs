@@ -19,6 +19,10 @@ pub struct Settings {
     pub max_retries: u32,
     /// How often live progress is pushed to clients.
     pub progress_interval_ms: u64,
+    /// Confirm added links right away instead of staging them for review.
+    pub auto_confirm: bool,
+    /// Accept plain http(s) links from hosts without a plugin.
+    pub direct_http: bool,
     /// Per-hoster limits, keyed by hoster id. They apply inside the global limits.
     pub hosters: BTreeMap<String, HosterLimits>,
 }
@@ -39,6 +43,8 @@ impl Default for Settings {
             speed_limit_kib: 0,
             max_retries: 5,
             progress_interval_ms: 1000,
+            auto_confirm: false,
+            direct_http: false,
             hosters: BTreeMap::new(),
         }
     }

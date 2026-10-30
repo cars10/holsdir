@@ -47,10 +47,12 @@ async fn serve() -> anyhow::Result<()> {
         .context("opening database")?;
     let bind = config.bind;
     let webui = config.webui.is_enabled();
-    let engine =
-        holsdir_engine::Engine::start(db.clone(), Default::default(), config.download_dir.clone())
-            .await
-            .context("starting download engine")?;
+    let vault =
+        holsdir_db::vault::Vault::load_or_create(&config.data_dir).context("loading secret key")?;
+    let engine_cfg = holsdir_engine::EngineConfig::new(config.download_dir.clone(), vault);
+    let engine = holsdir_engine::Engine::start(db.clone(), Default::default(), engine_cfg)
+        .await
+        .context("starting download engine")?;
     let state = holsdir_api::AppState::new(db, config, engine.clone()).await?;
     let shutdown = state.shutdown.clone();
 

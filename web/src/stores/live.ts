@@ -11,8 +11,8 @@ type Event = Schemas['Event']
 
 export const useLive = defineStore('live', () => {
   // shallowRef + triggerRef: one reactive update per event instead of deep proxies over every file.
-  const packages = shallowRef(new Map<number, Package>())
-  const progress = shallowRef(new Map<number, FileProgress>())
+  const packages = shallowRef(new Map<string, Package>())
+  const progress = shallowRef(new Map<string, FileProgress>())
   const totalSpeed = ref(0)
   const paused = ref(false)
   const connected = ref(false)
@@ -87,7 +87,7 @@ export const useLive = defineStore('live', () => {
     socket?.close()
   }
 
-  const list = computed(() => [...packages.value.values()].sort((a, b) => b.priority - a.priority || a.id - b.id))
+  const list = computed(() => [...packages.value.values()].sort((a, b) => b.priority - a.priority))
 
   /** Bytes done for a file: live progress while running, else the stored value. */
   function fileDone(f: Schemas['FileView']) {

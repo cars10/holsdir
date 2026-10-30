@@ -15,13 +15,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::DlError;
 use crate::transfer::{self, Job, Transfer};
-use crate::{Cmd, Inner, http};
+use crate::{Cmd, Inner, http, router};
 
 /// Running transfers persist their chunk map this often.
 const PERSIST_EVERY: Duration = Duration::from_secs(3);
 
 struct Running {
-    package_id: i64,
+    package_id: String,
     hoster: String,
     cancel: CancellationToken,
     handle: JoinHandle<()>,
@@ -31,13 +31,13 @@ struct Running {
 }
 
 struct Done {
-    file_id: i64,
+    file_id: String,
     result: Result<(String, u64), DlError>,
 }
 
 pub(crate) struct Scheduler {
     e: Arc<Inner>,
-    running: HashMap<i64, Running>,
+    running: HashMap<String, Running>,
     done_tx: mpsc::UnboundedSender<Done>,
     done_rx: mpsc::UnboundedReceiver<Done>,
     last_tick: Instant,
@@ -71,12 +71,12 @@ impl Scheduler {
                         fill = true;
                     }
                     Some(Cmd::Pause(id, reply)) => {
-                        self.pause(id).await;
+                        self.pause(&id).await;
                         let _ = reply.send(());
                         fill = true;
                     }
                     Some(Cmd::Remove { id, delete_files, reply }) => {
-                        let _ = reply.send(self.remove(id, delete_files).await);
+                        let _ = reply.send(self.remove(&id, delete_files).await);
                         fill = true;
                     }
                     Some(Cmd::Shutdown(reply)) => {
@@ -131,6 +131,7 @@ impl Scheduler {
         for r in self.running.values() {
             *per_hoster.entry(r.hoster.clone()).or_default() += 1;
         }
+        let accounts = holsdir_db::accounts::list(&self.e.db).await?;
         for file in db::runnable_files(&self.e.db).await? {
             if free == 0 {
                 break;
@@ -138,11 +139,15 @@ impl Scheduler {
             if self.running.contains_key(&file.id) {
                 continue;
             }
+            // Per-hoster cap: the user's setting and the plugin's limit, whichever is tighter.
+            let plugin_max = router::hoster_limits(&self.e, &accounts, &file.hoster).max_parallel;
+            let user_max = s.hoster(&file.hoster).max_parallel;
+            let max = [user_max.unwrap_or(0), plugin_max]
+                .into_iter()
+                .filter(|&m| m > 0)
+                .min();
             let count = per_hoster.entry(file.hoster.clone()).or_default();
-            if s.hoster(&file.hoster)
-                .max_parallel
-                .is_some_and(|max| *count >= max)
-            {
+            if max.is_some_and(|max| *count >= max) {
                 continue;
             }
             *count += 1;
@@ -153,11 +158,11 @@ impl Scheduler {
     }
 
     async fn start(&mut self, file: FileView, max_conns: u32) -> sqlx::Result<()> {
-        let Some(dir_name) = db::package_dir_name(&self.e.db, file.package_id).await? else {
+        let Some(dir_name) = db::package_dir_name(&self.e.db, &file.package_id).await? else {
             return Ok(());
         };
-        db::set_status(&self.e.db, file.id, FileStatus::Downloading).await?;
-        self.e.emit_file(file.id).await;
+        db::set_status(&self.e.db, &file.id, FileStatus::Downloading).await?;
+        self.e.emit_file(&file.id).await;
 
         let cancel = CancellationToken::new();
         let transfer = Arc::new(Transfer::default());
@@ -171,11 +176,15 @@ impl Scheduler {
             transfer.clone(),
             cancel.clone(),
         );
-        let (file_id, package_id, hoster) = (file.id, file.package_id, file.hoster.clone());
+        let (file_id, package_id, hoster) = (
+            file.id.clone(),
+            file.package_id.clone(),
+            file.hoster.clone(),
+        );
         let handle = tokio::spawn(async move {
             let result = download(&e, &file, &dir_name, t.clone(), c, buckets, max_conns).await;
             if result.is_err() {
-                save(&e, file.id, &t).await;
+                save(&e, &file.id, &t).await;
             }
             let _ = done_tx.send(Done {
                 file_id: file.id,
@@ -200,14 +209,14 @@ impl Scheduler {
     async fn finished(&mut self, done: Done) {
         let was_running = self.running.remove(&done.file_id).is_some();
         let db = &self.e.db;
-        let Ok(Some(file)) = db::get_file(db, done.file_id).await else {
+        let Ok(Some(file)) = db::get_file(db, &done.file_id).await else {
             return;
         };
         let mut finished_ok = false;
         let res = match done.result {
             Ok((name, size)) => {
                 finished_ok = true;
-                db::set_done(db, file.id, &name, size as i64).await
+                db::set_done(db, &file.id, &name, size as i64).await
             }
             // Whoever cancelled already set the status.
             Err(DlError::Cancelled) => return,
@@ -215,41 +224,60 @@ impl Scheduler {
             Err(DlError::Offline(s)) => {
                 db::set_failed(
                     db,
-                    file.id,
+                    &file.id,
                     FileStatus::Offline,
                     &format!("offline (HTTP {s})"),
                 )
                 .await
             }
-            Err(DlError::Fatal(msg)) => db::set_failed(db, file.id, FileStatus::Failed, &msg).await,
+            Err(DlError::Fatal(msg)) => {
+                db::set_failed(db, &file.id, FileStatus::Failed, &msg).await
+            }
+            Err(DlError::Wait { secs, reason }) => {
+                tracing::info!(file = file.id, "waiting {secs}s: {reason}");
+                db::set_waiting(
+                    db,
+                    &file.id,
+                    file.retries,
+                    holsdir_db::now() + secs as i64,
+                    &reason,
+                )
+                .await
+            }
             Err(DlError::Temporary(msg)) => {
                 let retries = file.retries + 1;
                 let max = self.e.settings().max_retries as i64;
                 if retries > max {
                     let msg = format!("gave up after {max} retries: {msg}");
-                    db::set_failed(db, file.id, FileStatus::Failed, &msg).await
+                    db::set_failed(db, &file.id, FileStatus::Failed, &msg).await
                 } else {
                     let wait = backoff_secs(retries);
                     tracing::info!(file = file.id, retries, "retrying in {wait}s: {msg}");
-                    db::set_waiting(db, file.id, retries, holsdir_db::now() + wait, &msg).await
+                    db::set_waiting(db, &file.id, retries, holsdir_db::now() + wait, &msg).await
                 }
             }
         };
         if let Err(e) = res {
             tracing::error!(file = file.id, "saving result: {e}");
         }
-        self.e.emit_file(file.id).await;
+        self.e.emit_file(&file.id).await;
         if finished_ok {
-            self.finish_package(file.package_id).await;
+            self.finish_package(&file.package_id).await;
         }
     }
 
     /// When every file is done, moves the package out of `.incomplete`.
-    async fn finish_package(&self, package_id: i64) {
+    async fn finish_package(&self, package_id: &str) {
         let Ok(Some(p)) = db::get_package(&self.e.db, package_id).await else {
             return;
         };
-        if p.finished_at.is_some() || !p.files.iter().all(|f| f.status == FileStatus::Done) {
+        // Offline links are skipped: the package is complete once everything else is done.
+        let complete = p
+            .files
+            .iter()
+            .all(|f| matches!(f.status, FileStatus::Done | FileStatus::Offline))
+            && p.files.iter().any(|f| f.status == FileStatus::Done);
+        if p.finished_at.is_some() || !complete {
             return;
         }
         let src = self.e.incomplete_dir().join(&p.dir_name);
@@ -266,11 +294,11 @@ impl Scheduler {
             tracing::error!(package = p.id, "moving {} failed: {e}", src.display());
             return;
         }
-        if let Err(e) = db::set_package_finished(&self.e.db, p.id, &dir_name).await {
+        if let Err(e) = db::set_package_finished(&self.e.db, &p.id, &dir_name).await {
             tracing::error!(package = p.id, "{e}");
         }
         tracing::info!(package = p.id, dir = %dir_name, "package finished");
-        self.e.emit_package(p.id).await;
+        self.e.emit_package(&p.id).await;
     }
 
     async fn tick(&mut self) {
@@ -279,7 +307,7 @@ impl Scheduler {
         self.last_tick = now;
         let mut files = Vec::with_capacity(self.running.len());
         let mut total = 0.0;
-        for (&id, r) in self.running.iter_mut() {
+        for (id, r) in self.running.iter_mut() {
             let session = r.transfer.session_bytes();
             let instant = (session - r.last_session) as f64 / dt;
             r.last_session = session;
@@ -291,7 +319,7 @@ impl Scheduler {
             };
             total += r.speed;
             files.push(FileProgress {
-                id,
+                id: id.clone(),
                 bytes_done: r.transfer.bytes_done() as i64,
                 speed: r.speed as u64,
                 connections: r.transfer.connections(),
@@ -306,7 +334,7 @@ impl Scheduler {
         }));
         if now.duration_since(self.last_persist) >= PERSIST_EVERY {
             self.last_persist = now;
-            for (&id, r) in &self.running {
+            for (id, r) in &self.running {
                 save(&self.e, id, &r.transfer).await;
             }
         }
@@ -321,7 +349,7 @@ impl Scheduler {
         self.e.bus.send(Event::QueuePaused { paused });
     }
 
-    async fn pause(&mut self, package_id: i64) {
+    async fn pause(&mut self, package_id: &str) {
         let from = [
             FileStatus::Queued,
             FileStatus::Waiting,
@@ -332,11 +360,11 @@ impl Scheduler {
             .unwrap_or_default();
         self.stop(|r| r.package_id == package_id).await;
         for id in ids {
-            self.e.emit_file(id).await;
+            self.e.emit_file(&id).await;
         }
     }
 
-    async fn remove(&mut self, id: i64, delete_files: bool) -> bool {
+    async fn remove(&mut self, id: &str, delete_files: bool) -> bool {
         let dir_name = match db::get_package(&self.e.db, id).await {
             Ok(Some(p)) => p.finished_at.map(|_| p.dir_name.clone()).ok_or(p.dir_name),
             _ => return false,
@@ -357,29 +385,31 @@ impl Scheduler {
         {
             tracing::warn!("removing {}: {e}", dir.display());
         }
-        self.e.bus.send(Event::PackageRemoved { id });
+        self.e
+            .bus
+            .send(Event::PackageRemoved { id: id.to_string() });
         true
     }
 
     /// Cancels every running transfer and puts its file back to `status`.
     async fn stop_all(&mut self, status: FileStatus) {
-        let ids: Vec<i64> = self.running.keys().copied().collect();
-        for &id in &ids {
+        let ids: Vec<String> = self.running.keys().cloned().collect();
+        for id in &ids {
             let _ = db::set_status(&self.e.db, id, status).await;
         }
         self.stop(|_| true).await;
-        for id in ids {
+        for id in &ids {
             self.e.emit_file(id).await;
         }
     }
 
     /// Cancels matching transfers and waits until they've saved their progress.
     async fn stop(&mut self, matches: impl Fn(&Running) -> bool) {
-        let ids: Vec<i64> = self
+        let ids: Vec<String> = self
             .running
             .iter()
             .filter(|(_, r)| matches(r))
-            .map(|(&id, _)| id)
+            .map(|(id, _)| id.clone())
             .collect();
         let mut handles = Vec::new();
         for id in ids {
@@ -403,7 +433,7 @@ fn backoff_secs(retries: i64) -> i64 {
     (10 * 2i64.pow((retries - 1).clamp(0, 10) as u32)).min(600)
 }
 
-async fn save(e: &Inner, file_id: i64, t: &Transfer) {
+async fn save(e: &Inner, file_id: &str, t: &Transfer) {
     if let Err(err) = db::save_progress(&e.db, file_id, t.bytes_done() as i64, &t.chunk_map()).await
     {
         tracing::warn!(file = file_id, "saving progress: {err}");
@@ -420,15 +450,29 @@ async fn download(
     buckets: Vec<Arc<crate::Bucket>>,
     max_conns: u32,
 ) -> Result<(String, u64), DlError> {
+    // Direct links expire quickly, so every attempt resolves a fresh one.
+    let resolved = tokio::select! {
+        _ = cancel.cancelled() => return Err(DlError::Cancelled),
+        r = router::resolve(e, file) => r?,
+    };
+    db::set_route(&e.db, &file.id, &resolved.route).await?;
+    let link = resolved.link;
     let probe = tokio::select! {
         _ = cancel.cancelled() => return Err(DlError::Cancelled),
-        p = http::probe(&e.client, &file.url) => p?,
+        p = http::probe(&e.client, &link.url, &link.headers) => p?,
     };
     let name = probe
         .filename
+        .or(link.name)
         .as_deref()
         .map(http::sanitize)
         .unwrap_or_else(|| file.name.clone());
+    // The tightest of: settings, hoster plugin, this particular link.
+    let max_conns = [max_conns, resolved.limits.max_conns, link.max_conns]
+        .into_iter()
+        .filter(|&c| c > 0)
+        .min()
+        .unwrap_or(1);
     let size = probe.size.map(|s| s as i64);
 
     let dir: PathBuf = e.incomplete_dir().join(dir_name);
@@ -439,7 +483,7 @@ async fn download(
     let same_file =
         probe.ranges && file.resumable && name == file.name && size.is_some() && size == file.size;
     let saved = if same_file {
-        db::load_chunks(&e.db, file.id).await?
+        db::load_chunks(&e.db, &file.id).await?
     } else {
         Vec::new()
     };
@@ -451,12 +495,13 @@ async fn download(
         transfer.restore(&saved);
     }
 
-    db::set_file_meta(&e.db, file.id, &name, size, probe.ranges).await?;
-    e.emit_file(file.id).await;
+    db::set_file_meta(&e.db, &file.id, &name, size, probe.ranges).await?;
+    e.emit_file(&file.id).await;
 
     let job = Arc::new(Job {
         client: e.client.clone(),
-        url: file.url.clone(),
+        url: link.url,
+        headers: link.headers,
         path: part.clone(),
         size: probe.size,
         ranges: probe.ranges,

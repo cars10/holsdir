@@ -4,6 +4,57 @@
  */
 
 export interface paths {
+    "/api/v1/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_accounts"];
+        put?: never;
+        /** Adds an account and checks it right away. Secrets are stored encrypted and never returned. */
+        post: operations["add_account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["remove_account"];
+        options?: never;
+        head?: never;
+        /** Changes an account; new credentials are checked right away. */
+        patch: operations["update_account"];
+        trace?: never;
+    };
+    "/api/v1/accounts/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Logs in again and refreshes status, expiry and traffic. */
+        post: operations["check_account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -72,6 +123,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/containers/dlc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Imports a DLC container. Its key is exchanged with JDownloader's service; links stay local. */
+        post: operations["add_dlc"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/packages": {
         parameters: {
             query?: never;
@@ -82,7 +150,7 @@ export interface paths {
         /** All packages with their files. */
         get: operations["list_packages"];
         put?: never;
-        /** Adds a package and queues its files. */
+        /** Adds links: checks them and groups them into packages (staged unless `autostart`). */
         post: operations["add_package"];
         delete?: never;
         options?: never;
@@ -106,6 +174,23 @@ export interface paths {
         head?: never;
         /** Changes package properties. */
         patch: operations["update_package"];
+        trace?: never;
+    };
+    "/api/v1/packages/{id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Moves a staged package into the download queue. */
+        post: operations["confirm_package"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/packages/{id}/pause": {
@@ -136,6 +221,23 @@ export interface paths {
         put?: never;
         /** Queues paused and failed files again. */
         post: operations["resume_package"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/services": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Supported hosters and debrid services, with what their account fields mean. */
+        get: operations["services"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -232,18 +334,72 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        AddPackage: {
-            /** @description Defaults to a name derived from the first file. */
+        /** @description An account as the API shows it: never includes the secret. */
+        Account: {
+            /** Format: int64 */
+            checked_at?: number | null;
+            enabled: boolean;
+            /** Format: int64 */
+            expires_at?: number | null;
+            /** Format: uuid */
+            id: string;
+            login: string;
+            premium: boolean;
+            /**
+             * Format: int64
+             * @description Higher is tried first.
+             */
+            priority: number;
+            service: string;
+            status: components["schemas"]["AccountStatus"];
+            status_message?: string | null;
+            /**
+             * Format: int64
+             * @description Bytes; null = unlimited or unknown.
+             */
+            traffic_left?: number | null;
+            /** Format: int64 */
+            unavailable_until?: number | null;
+        };
+        AccountInput: {
+            login?: string;
+            /** Format: int64 */
+            priority?: number;
+            /** @description Password, API key or token, depending on the service. */
+            secret: string;
+            /** @description Service id from `GET /services`, e.g. "rapidgator" or "realdebrid". */
+            service: string;
+        };
+        AccountPatch: {
+            enabled?: boolean | null;
+            login?: string | null;
+            /** Format: int64 */
+            priority?: number | null;
+            secret?: string | null;
+        };
+        /** @enum {string} */
+        AccountStatus: "unchecked" | "ok" | "invalid" | "expired" | "unavailable";
+        AddDlc: {
+            autostart?: boolean | null;
+            /** @description The container file's content. */
+            content: string;
+        };
+        AddLinks: {
+            /** @description Start right away instead of staging. Default: the `auto_confirm` setting. */
+            autostart?: boolean | null;
+            /** @description Put all links into one package with this name. Default: grouped by file names. */
             name?: string | null;
             /** @description Archive password, used for extraction. */
             password?: string | null;
-            urls: string[];
+            /** @description Any text; every http(s) URL in it is used. */
+            text?: string | null;
+            urls?: string[];
         };
         ApiToken: {
             /** Format: int64 */
             created_at: number;
-            /** Format: int64 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             /** Format: int64 */
             last_used_at?: number | null;
             name: string;
@@ -275,8 +431,8 @@ export interface components {
             /** @enum {string} */
             type: "package";
         } | {
-            /** Format: int64 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             /** @enum {string} */
             type: "package_removed";
         } | {
@@ -296,8 +452,8 @@ export interface components {
             bytes_done: number;
             /** Format: int32 */
             connections: number;
-            /** Format: int64 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             /**
              * Format: int64
              * @description Bytes/s.
@@ -314,11 +470,13 @@ export interface components {
             bytes_done: number;
             error?: string | null;
             hoster: string;
-            /** Format: int64 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             name: string;
-            /** Format: int64 */
-            package_id: number;
+            /** @description Link check result; null = not checked (yet). */
+            online?: boolean | null;
+            /** Format: uuid */
+            package_id: string;
             /** @description False when the server doesn't support range requests; a restart begins from zero. */
             resumable: boolean;
             /** Format: int64 */
@@ -328,6 +486,8 @@ export interface components {
              * @description Unix seconds; set while `waiting`.
              */
             retry_at?: number | null;
+            /** @description How the last attempt was routed: an account's service id ("rapidgator", "realdebrid") or "free". */
+            route?: string | null;
             /**
              * Format: int64
              * @description Total size in bytes, once known.
@@ -345,6 +505,11 @@ export interface components {
              */
             speed_limit_kib?: number | null;
         };
+        IntakeResult: {
+            packages: components["schemas"]["PackageView"][];
+            /** @description Links that were not added, with the reason. */
+            rejected: components["schemas"]["Rejected"][];
+        };
         LoginRequest: {
             password: string;
         };
@@ -359,11 +524,13 @@ export interface components {
              * @description Set once every file is done and the package was moved out of `.incomplete`.
              */
             finished_at?: number | null;
-            /** Format: int64 */
-            id: number;
+            /** Format: uuid */
+            id: string;
             name: string;
             /** Format: int64 */
             priority: number;
+            /** @description Waiting in the link grabber for confirmation. */
+            staged: boolean;
         };
         Progress: {
             files: components["schemas"]["FileProgress"][];
@@ -373,7 +540,35 @@ export interface components {
              */
             total_speed: number;
         };
+        Rejected: {
+            reason: string;
+            url: string;
+        };
+        /** @description Describes a service for the UI: what the account fields mean, what is supported. */
+        ServiceInfo: {
+            id: string;
+            kind: components["schemas"]["ServiceKind"];
+            /** @description Label for the login field; `None` = not used. */
+            login_label?: string | null;
+            name: string;
+            /** @description Where users find the secret (API key pages etc.). */
+            secret_help?: string | null;
+            secret_label: string;
+            supports_free: boolean;
+        };
+        /** @enum {string} */
+        ServiceKind: "hoster" | "debrid";
         Settings: {
+            /**
+             * @description Confirm added links right away instead of staging them for review.
+             * @default false
+             */
+            auto_confirm: boolean;
+            /**
+             * @description Accept plain http(s) links from hosts without a plugin.
+             * @default false
+             */
+            direct_http: boolean;
             /**
              * @description Per-hoster limits, keyed by hoster id. They apply inside the global limits.
              * @default {}
@@ -421,6 +616,8 @@ export interface components {
          *     unknown keys can be rejected.
          */
         SettingsPatch: {
+            auto_confirm?: boolean | null;
+            direct_http?: boolean | null;
             hosters?: {
                 [key: string]: components["schemas"]["HosterLimits"];
             } | null;
@@ -449,6 +646,9 @@ export interface components {
             webui_enabled: boolean;
         };
         UpdatePackage: {
+            name?: string | null;
+            /** @description Archive/file password; an empty string clears it. */
+            password?: string | null;
             /**
              * Format: int64
              * @description Higher runs first.
@@ -464,6 +664,145 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_accounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Account"][];
+                };
+            };
+        };
+    };
+    add_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Account"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Account"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    check_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Account"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     login: {
         parameters: {
             query?: never;
@@ -569,6 +908,37 @@ export interface operations {
             };
         };
     };
+    add_dlc: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddDlc"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_packages: {
         parameters: {
             query?: never;
@@ -597,7 +967,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AddPackage"];
+                "application/json": components["schemas"]["AddLinks"];
             };
         };
         responses: {
@@ -606,7 +976,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PackageView"];
+                    "application/json": components["schemas"]["IntakeResult"];
                 };
             };
             400: {
@@ -624,7 +994,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -656,7 +1026,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -683,7 +1053,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -711,12 +1081,47 @@ export interface operations {
             };
         };
     };
+    confirm_package: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     pause_package: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -743,7 +1148,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                id: number;
+                id: string;
             };
             cookie?: never;
         };
@@ -761,6 +1166,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    services: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceInfo"][];
                 };
             };
         };
@@ -889,7 +1313,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                id: number;
+                id: string;
             };
             cookie?: never;
         };

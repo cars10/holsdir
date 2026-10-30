@@ -150,12 +150,22 @@ impl Transfer {
 pub struct Job {
     pub client: Client,
     pub url: String,
+    /// Extra headers the file server expects (cookies, referer).
+    pub headers: Vec<(String, String)>,
     pub path: PathBuf,
     pub size: Option<u64>,
     pub ranges: bool,
     pub max_conns: u32,
     pub buckets: Vec<Arc<Bucket>>,
     pub cancel: CancellationToken,
+}
+
+impl Job {
+    fn request(&self) -> reqwest::RequestBuilder {
+        self.headers
+            .iter()
+            .fold(self.client.get(&self.url), |r, (k, v)| r.header(k, v))
+    }
 }
 
 /// Downloads into `job.path` and returns the final size. On error or cancel the progress in
@@ -276,8 +286,7 @@ async fn fetch_range(
         return Ok(());
     }
     let req = job
-        .client
-        .get(&job.url)
+        .request()
         .header(RANGE, format!("bytes={pos}-{}", end - 1));
     let res = tokio::select! {
         _ = job.cancel.cancelled() => return Err(DlError::Cancelled),
@@ -363,7 +372,7 @@ async fn run_stream(job: Arc<Job>, t: Arc<Transfer>) -> Result<u64, DlError> {
 
     let res = tokio::select! {
         _ = job.cancel.cancelled() => return Err(DlError::Cancelled),
-        r = job.client.get(&job.url).send() => r?,
+        r = job.request().send() => r?,
     };
     if !res.status().is_success() {
         return Err(DlError::from_status(res.status()));

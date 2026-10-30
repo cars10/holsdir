@@ -2,11 +2,12 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use holsdir_core::model::PackageView;
-use holsdir_engine::NewPackage;
+use holsdir_engine::{Intake, IntakeResult};
 use serde::Deserialize;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
+use uuid::Uuid;
 
 use crate::error::ApiResult;
 use crate::state::AppState;
@@ -15,6 +16,8 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_packages, add_package))
         .routes(routes!(get_package, update_package, remove_package))
+        .routes(routes!(confirm_package))
+        .routes(routes!(add_dlc))
         .routes(routes!(pause_package))
         .routes(routes!(resume_package))
 }
@@ -27,60 +30,108 @@ async fn list_packages(State(state): State<AppState>) -> ApiResult<Json<Vec<Pack
 }
 
 #[derive(Deserialize, ToSchema)]
-pub struct AddPackage {
-    /// Defaults to a name derived from the first file.
-    pub name: Option<String>,
+pub struct AddLinks {
+    /// Any text; every http(s) URL in it is used.
+    pub text: Option<String>,
+    #[serde(default)]
     pub urls: Vec<String>,
+    /// Put all links into one package with this name. Default: grouped by file names.
+    pub name: Option<String>,
     /// Archive password, used for extraction.
     pub password: Option<String>,
+    /// Start right away instead of staging. Default: the `auto_confirm` setting.
+    pub autostart: Option<bool>,
 }
 
-/// Adds a package and queues its files.
-#[utoipa::path(post, path = "/packages", tag = "packages", request_body = AddPackage,
-    responses((status = 201, body = PackageView), (status = 400, body = crate::error::ErrorBody)))]
+/// Adds links: checks them and groups them into packages (staged unless `autostart`).
+#[utoipa::path(post, path = "/packages", tag = "packages", request_body = AddLinks,
+    responses((status = 201, body = IntakeResult), (status = 400, body = crate::error::ErrorBody)))]
 async fn add_package(
     State(state): State<AppState>,
-    Json(req): Json<AddPackage>,
-) -> ApiResult<(StatusCode, Json<PackageView>)> {
-    let p = state
-        .engine
-        .add_package(NewPackage {
-            name: req.name,
-            urls: req.urls,
-            password: req.password,
-        })
-        .await?;
-    Ok((StatusCode::CREATED, Json(p)))
+    Json(req): Json<AddLinks>,
+) -> ApiResult<(StatusCode, Json<IntakeResult>)> {
+    let intake = Intake {
+        text: req.text,
+        urls: req.urls,
+        name: req.name,
+        password: req.password,
+        autostart: req.autostart,
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(state.engine.add_links(intake).await?),
+    ))
 }
 
-#[utoipa::path(get, path = "/packages/{id}", tag = "packages", params(("id" = i64, Path)),
+#[derive(Deserialize, ToSchema)]
+pub struct AddDlc {
+    /// The container file's content.
+    pub content: String,
+    pub autostart: Option<bool>,
+}
+
+/// Imports a DLC container. Its key is exchanged with JDownloader's service; links stay local.
+#[utoipa::path(post, path = "/containers/dlc", tag = "packages", request_body = AddDlc,
+    responses((status = 201, body = IntakeResult), (status = 400, body = crate::error::ErrorBody)))]
+async fn add_dlc(
+    State(state): State<AppState>,
+    Json(req): Json<AddDlc>,
+) -> ApiResult<(StatusCode, Json<IntakeResult>)> {
+    let res = state.engine.add_dlc(&req.content, req.autostart).await?;
+    Ok((StatusCode::CREATED, Json(res)))
+}
+
+/// Moves a staged package into the download queue.
+#[utoipa::path(post, path = "/packages/{id}/confirm", tag = "packages", params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 400, body = crate::error::ErrorBody), (status = 404, body = crate::error::ErrorBody)))]
+async fn confirm_package(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    state.engine.confirm_package(&id.to_string()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/packages/{id}", tag = "packages", params(("id" = Uuid, Path)),
     responses((status = 200, body = PackageView), (status = 404, body = crate::error::ErrorBody)))]
 async fn get_package(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(id): Path<Uuid>,
 ) -> ApiResult<Json<PackageView>> {
-    Ok(Json(state.engine.package(id).await?))
+    Ok(Json(state.engine.package(&id.to_string()).await?))
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct UpdatePackage {
     /// Higher runs first.
     pub priority: Option<i64>,
+    pub name: Option<String>,
+    /// Archive/file password; an empty string clears it.
+    pub password: Option<String>,
 }
 
 /// Changes package properties.
-#[utoipa::path(patch, path = "/packages/{id}", tag = "packages", params(("id" = i64, Path)),
+#[utoipa::path(patch, path = "/packages/{id}", tag = "packages", params(("id" = Uuid, Path)),
     request_body = UpdatePackage,
     responses((status = 200, body = PackageView), (status = 404, body = crate::error::ErrorBody)))]
 async fn update_package(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(id): Path<Uuid>,
     Json(req): Json<UpdatePackage>,
 ) -> ApiResult<Json<PackageView>> {
-    if let Some(priority) = req.priority {
-        state.engine.set_priority(id, priority).await?;
+    if let Some(name) = &req.name {
+        state.engine.rename_package(&id.to_string(), name).await?;
     }
-    Ok(Json(state.engine.package(id).await?))
+    if let Some(password) = &req.password {
+        state
+            .engine
+            .set_password(&id.to_string(), Some(password))
+            .await?;
+    }
+    if let Some(priority) = req.priority {
+        state.engine.set_priority(&id.to_string(), priority).await?;
+    }
+    Ok(Json(state.engine.package(&id.to_string()).await?))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -92,35 +143,38 @@ pub struct RemoveQuery {
 
 /// Removes a package, stopping its downloads.
 #[utoipa::path(delete, path = "/packages/{id}", tag = "packages",
-    params(("id" = i64, Path), RemoveQuery),
+    params(("id" = Uuid, Path), RemoveQuery),
     responses((status = 204), (status = 404, body = crate::error::ErrorBody)))]
 async fn remove_package(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(id): Path<Uuid>,
     Query(q): Query<RemoveQuery>,
 ) -> ApiResult<StatusCode> {
-    state.engine.remove_package(id, q.delete_files).await?;
+    state
+        .engine
+        .remove_package(&id.to_string(), q.delete_files)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Stops the package's downloads; progress is kept.
-#[utoipa::path(post, path = "/packages/{id}/pause", tag = "packages", params(("id" = i64, Path)),
+#[utoipa::path(post, path = "/packages/{id}/pause", tag = "packages", params(("id" = Uuid, Path)),
     responses((status = 204), (status = 404, body = crate::error::ErrorBody)))]
 async fn pause_package(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    state.engine.pause_package(id).await?;
+    state.engine.pause_package(&id.to_string()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Queues paused and failed files again.
-#[utoipa::path(post, path = "/packages/{id}/resume", tag = "packages", params(("id" = i64, Path)),
+#[utoipa::path(post, path = "/packages/{id}/resume", tag = "packages", params(("id" = Uuid, Path)),
     responses((status = 204), (status = 404, body = crate::error::ErrorBody)))]
 async fn resume_package(
     State(state): State<AppState>,
-    Path(id): Path<i64>,
+    Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    state.engine.resume_package(id).await?;
+    state.engine.resume_package(&id.to_string()).await?;
     Ok(StatusCode::NO_CONTENT)
 }

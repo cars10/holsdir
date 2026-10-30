@@ -35,7 +35,8 @@ function filePct(f: Schemas['FileView']) {
 
 function fileNote(f: Schemas['FileView']) {
   const p = live.progress.get(f.id)
-  if (f.status === 'downloading' && p) return `${p.connections} conn · ${speed(p.speed)}`
+  const via = f.route ? ` · via ${f.route}` : ''
+  if (f.status === 'downloading' && p) return `${p.connections} conn · ${speed(p.speed)}${via}`
   if (f.status === 'waiting' && f.retry_at) return `retry in ${duration(f.retry_at - Date.now() / 1000)} · ${f.error ?? ''}`
   if (f.error) return f.error
   return f.status

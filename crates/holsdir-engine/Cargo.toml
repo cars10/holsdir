@@ -7,19 +7,25 @@ license.workspace = true
 [dependencies]
 holsdir-core.workspace = true
 holsdir-db.workspace = true
+holsdir-hosters.workspace = true
 
 bytes.workspace = true
 futures-util.workspace = true
 percent-encoding.workspace = true
+regex.workspace = true
 reqwest.workspace = true
+serde.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 url.workspace = true
+utoipa.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
+holsdir-hosters = { workspace = true, features = ["testing"] }
 axum.workspace = true
 sha2.workspace = true
 tracing-subscriber.workspace = true

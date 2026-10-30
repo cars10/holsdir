@@ -5,9 +5,11 @@ use std::time::Duration;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
+pub mod accounts;
 pub mod auth;
 pub mod packages;
 pub mod settings;
+pub mod vault;
 
 pub use sqlx::Error;
 

@@ -6,6 +6,9 @@ pub enum DlError {
     /// Network trouble, 5xx, 429, truncated body. Retried with backoff.
     #[error("temporary: {0}")]
     Temporary(String),
+    /// The hoster asked us to wait (free-mode timers, limits). Doesn't count as a retry.
+    #[error("waiting: {reason}")]
+    Wait { secs: u64, reason: String },
     /// 404/410: the file is gone. Not retried.
     #[error("file offline ({0})")]
     Offline(StatusCode),

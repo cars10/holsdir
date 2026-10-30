@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
+use uuid::Uuid;
 
 use crate::auth::{random_token, sha256_hex};
 use crate::error::{ApiError, ApiResult};
@@ -55,10 +56,13 @@ async fn create_token(
 
 /// Revokes an API token.
 #[utoipa::path(delete, path = "/tokens/{id}", tag = "tokens",
-    params(("id" = i64, Path)),
+    params(("id" = Uuid, Path)),
     responses((status = 204), (status = 404, body = crate::error::ErrorBody)))]
-async fn delete_token(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    match db::delete_token(&state.db, id).await? {
+async fn delete_token(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    match db::delete_token(&state.db, &id.to_string()).await? {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(ApiError::NotFound),
     }

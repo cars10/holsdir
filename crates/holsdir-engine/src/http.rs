@@ -27,8 +27,15 @@ pub struct Probe {
 }
 
 /// Asks for the first byte to learn size, range support and the server's file name.
-pub async fn probe(client: &Client, url: &str) -> Result<Probe, DlError> {
-    let res = client.get(url).header(RANGE, "bytes=0-0").send().await?;
+pub async fn probe(
+    client: &Client,
+    url: &str,
+    headers: &[(String, String)],
+) -> Result<Probe, DlError> {
+    let req = headers
+        .iter()
+        .fold(client.get(url), |r, (k, v)| r.header(k, v));
+    let res = req.header(RANGE, "bytes=0-0").send().await?;
     let status = res.status();
     if !status.is_success() {
         return Err(DlError::from_status(status));

@@ -1,0 +1,43 @@
+name: Hoster canary
+
+# Runs the plugins against the real services every night and opens an issue when one breaks.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Live plugin tests
+        id: live
+        env:
+          HOLSDIR_LIVE_RAPIDGATOR: ${{ secrets.HOLSDIR_LIVE_RAPIDGATOR }}
+          HOLSDIR_LIVE_RAPIDGATOR_URL: ${{ vars.HOLSDIR_LIVE_RAPIDGATOR_URL }}
+          HOLSDIR_LIVE_1FICHIER_KEY: ${{ secrets.HOLSDIR_LIVE_1FICHIER_KEY }}
+          HOLSDIR_LIVE_1FICHIER_URL: ${{ vars.HOLSDIR_LIVE_1FICHIER_URL }}
+          HOLSDIR_LIVE_NITROFLARE: ${{ secrets.HOLSDIR_LIVE_NITROFLARE }}
+          HOLSDIR_LIVE_NITROFLARE_URL: ${{ vars.HOLSDIR_LIVE_NITROFLARE_URL }}
+          HOLSDIR_LIVE_DDOWNLOAD: ${{ secrets.HOLSDIR_LIVE_DDOWNLOAD }}
+          HOLSDIR_LIVE_DDOWNLOAD_URL: ${{ vars.HOLSDIR_LIVE_DDOWNLOAD_URL }}
+          HOLSDIR_LIVE_REALDEBRID_TOKEN: ${{ secrets.HOLSDIR_LIVE_REALDEBRID_TOKEN }}
+        run: cargo test -p holsdir-hosters --test live -- --ignored --nocapture 2>&1 | tee canary.log; exit ${PIPESTATUS[0]}
+      - name: Open issue on failure
+        if: failure() && steps.live.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=$(grep -E "^test .* FAILED" canary.log | sed 's/^test //; s/ \.\.\. FAILED//' | paste -sd, -)
+          title="Hoster canary failed: ${failed:-see log}"
+          if ! gh issue list --label plugin-broken --state open --search "$title" --json number --jq '.[0].number' | grep -q .; then
+            gh issue create --label plugin-broken --title "$title" \
+              --body "Nightly live check failed. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi

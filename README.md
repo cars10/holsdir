@@ -2,7 +2,7 @@
 
 A fast, lightweight, self-hosted download manager for share hosters. Rust backend, SQLite, optional Vue web UI. One Docker image or one static binary.
 
-> Early development: M0 (foundation) and M1 (download engine) are done; hoster plugins arrive in M2. See the [design doc](https://claude.ai/artifact/HMCucWV1H1Dmc74XLao4Jn) and `docs/mockups/`.
+> Early development: M0 (foundation), M1 (download engine) and M2 (hosters, accounts, link intake) are done. Pre-release: the database schema may still be reset between milestones. See the [design doc](https://claude.ai/artifact/HMCucWV1H1Dmc74XLao4Jn) and `docs/mockups/`.
 
 ## Run
 
@@ -27,6 +27,20 @@ Bootstrap settings come from environment variables, which override an optional `
 | `HOLSDIR_AUTH` | `enabled` | `disabled` only behind an authenticating reverse proxy |
 | `HOLSDIR_LOG` | `info` | Log filter, e.g. `info,holsdir=debug` |
 
+## Hosters and accounts
+
+| Service | Premium | Free mode |
+| --- | --- | --- |
+| Rapidgator | account (email + password, API v2) | needs captcha — not supported |
+| 1fichier | API key (premium accounts) | yes (one file at a time, wait times) |
+| NitroFlare | email + premium key | needs captcha — not supported |
+| DDownload | username + password | needs captcha — not supported |
+| Real-Debrid | API token (covers many hosters) | — |
+
+Downloads are routed premium account → debrid → free mode. Accounts are checked when added and every 6 hours; credentials are encrypted with a key stored outside the database (`HOLSDIR_SECRET_KEY`, `HOLSDIR_SECRET_KEY_FILE`, or `<data dir>/secret.key` — back it up with the database).
+
+Added links are checked and grouped into packages in a staging area (Add links page) until confirmed; enable *auto confirm* in Settings or pass `autostart: true` to skip that. DLC containers can be uploaded there too.
+
 ## API
 
 REST under `/api/v1`, documented at `/api/docs` (OpenAPI at `/api/openapi.json`). Create a token under Settings → API tokens, then:
@@ -43,10 +57,11 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/system
 | `make run` / `make web` | Same without Docker, in two terminals |
 | `make test`, `make lint` | Rust tests + clippy + fmt, Vue typecheck |
 | `make api` | Regenerate `web/openapi.json` and the TS client types after API changes |
+| `cargo test -p holsdir-hosters --test live -- --ignored` | Live plugin canary; credentials via env or `.env.test` (see `crates/holsdir-hosters/tests/live.rs`) |
 | `make build`, `make image` | Release binary with embedded UI / production image |
 | `cargo run -p holsdir-engine --example testserver` | Local file server for engine testing (range/no-range, throttling, drops, errors) |
 
-Layout: `crates/holsdir` (binary, embeds `web/dist`), `holsdir-api` (axum routes, auth, WebSocket, OpenAPI), `holsdir-engine` (scheduler, chunked downloads, rate limits), `holsdir-db` (SQLite, migrations), `holsdir-core` (config, settings, events, shared types), `web/` (Vue 3 + Vite + Tailwind).
+Layout: `crates/holsdir` (binary, embeds `web/dist`), `holsdir-api` (axum routes, auth, WebSocket, OpenAPI), `holsdir-engine` (scheduler, chunked downloads, rate limits, routing, link intake), `holsdir-hosters` (hoster/debrid plugins, DLC), `holsdir-db` (SQLite, migrations), `holsdir-core` (config, settings, events, shared types), `web/` (Vue 3 + Vite + Tailwind).
 
 ## License
 

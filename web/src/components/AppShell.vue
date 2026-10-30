@@ -14,7 +14,7 @@ const nav = [
   { label: 'Dashboard', icon: 'dashboard', to: '/' },
   { label: 'Downloads', icon: 'downloads', to: '/downloads' },
   { label: 'Add links', icon: 'add', to: '/add' },
-  { label: 'Accounts', icon: 'accounts' },
+  { label: 'Accounts', icon: 'accounts', to: '/accounts' },
   { label: 'History', icon: 'history' },
   { label: 'Logs', icon: 'logs' },
   { label: 'Settings', icon: 'settings', to: '/settings' },

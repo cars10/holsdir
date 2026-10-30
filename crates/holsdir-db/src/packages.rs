@@ -4,14 +4,18 @@ use holsdir_core::model::{FileStatus, FileView, PackageView};
 use sqlx::SqlitePool;
 
 use crate::now;
+use holsdir_core::new_id;
 
-const FILE_COLS: &str = "id, package_id, url, hoster, name, size, bytes_done, status, resumable, retries, retry_at, error";
-const PACKAGE_COLS: &str = "id, name, dir_name, priority, created_at, finished_at";
+const FILE_COLS: &str = "id, package_id, url, hoster, name, size, bytes_done, status, resumable, retries, \
+                         retry_at, error, online, route";
+const PACKAGE_COLS: &str = "id, name, dir_name, priority, created_at, finished_at, staged";
 
 pub struct NewFile {
     pub url: String,
     pub hoster: String,
     pub name: String,
+    pub size: Option<i64>,
+    pub online: Option<bool>,
 }
 
 pub async fn dir_name_taken(db: &SqlitePool, dir_name: &str) -> sqlx::Result<bool> {
@@ -27,27 +31,41 @@ pub async fn create_package(
     name: &str,
     dir_name: &str,
     password: Option<&str>,
+    staged: bool,
     files: &[NewFile],
-) -> sqlx::Result<i64> {
+) -> sqlx::Result<String> {
     let mut tx = db.begin().await?;
     let now = now();
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO packages (name, dir_name, password, created_at) VALUES (?, ?, ?, ?) RETURNING id",
+    let id = new_id();
+    sqlx::query(
+        "INSERT INTO packages (id, name, dir_name, password, staged, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
+    .bind(&id)
     .bind(name)
     .bind(dir_name)
     .bind(password)
+    .bind(staged)
     .bind(now)
-    .fetch_one(&mut *tx)
+    .execute(&mut *tx)
     .await?;
     for f in files {
         sqlx::query(
-            "INSERT INTO files (package_id, url, hoster, name, created_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO files (id, package_id, url, hoster, name, size, online, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(id)
+        .bind(new_id())
+        .bind(&id)
         .bind(&f.url)
         .bind(&f.hoster)
         .bind(&f.name)
+        .bind(f.size)
+        .bind(f.online)
+        // Known-offline links never start.
+        .bind(if f.online == Some(false) {
+            FileStatus::Offline
+        } else {
+            FileStatus::Queued
+        })
         .bind(now)
         .execute(&mut *tx)
         .await?;
@@ -59,18 +77,18 @@ pub async fn create_package(
 /// All packages with their files, oldest first.
 pub async fn list_packages(db: &SqlitePool) -> sqlx::Result<Vec<PackageView>> {
     let mut packages: Vec<PackageView> = sqlx::query_as(&format!(
-        "SELECT {PACKAGE_COLS} FROM packages ORDER BY priority DESC, id"
+        "SELECT {PACKAGE_COLS} FROM packages ORDER BY priority DESC, rowid"
     ))
     .fetch_all(db)
     .await?;
     let files: Vec<FileView> =
-        sqlx::query_as(&format!("SELECT {FILE_COLS} FROM files ORDER BY id"))
+        sqlx::query_as(&format!("SELECT {FILE_COLS} FROM files ORDER BY rowid"))
             .fetch_all(db)
             .await?;
-    let index: std::collections::HashMap<i64, usize> = packages
+    let index: std::collections::HashMap<String, usize> = packages
         .iter()
         .enumerate()
-        .map(|(i, p)| (p.id, i))
+        .map(|(i, p)| (p.id.clone(), i))
         .collect();
     for f in files {
         if let Some(&i) = index.get(&f.package_id) {
@@ -81,7 +99,7 @@ pub async fn list_packages(db: &SqlitePool) -> sqlx::Result<Vec<PackageView>> {
 }
 
 /// The package with its files.
-pub async fn get_package(db: &SqlitePool, id: i64) -> sqlx::Result<Option<PackageView>> {
+pub async fn get_package(db: &SqlitePool, id: &str) -> sqlx::Result<Option<PackageView>> {
     let Some(mut p): Option<PackageView> =
         sqlx::query_as(&format!("SELECT {PACKAGE_COLS} FROM packages WHERE id = ?"))
             .bind(id)
@@ -94,30 +112,30 @@ pub async fn get_package(db: &SqlitePool, id: i64) -> sqlx::Result<Option<Packag
     Ok(Some(p))
 }
 
-pub async fn package_dir_name(db: &SqlitePool, id: i64) -> sqlx::Result<Option<String>> {
+pub async fn package_dir_name(db: &SqlitePool, id: &str) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar("SELECT dir_name FROM packages WHERE id = ?")
         .bind(id)
         .fetch_optional(db)
         .await
 }
 
-pub async fn package_files(db: &SqlitePool, package_id: i64) -> sqlx::Result<Vec<FileView>> {
+pub async fn package_files(db: &SqlitePool, package_id: &str) -> sqlx::Result<Vec<FileView>> {
     sqlx::query_as(&format!(
-        "SELECT {FILE_COLS} FROM files WHERE package_id = ? ORDER BY id"
+        "SELECT {FILE_COLS} FROM files WHERE package_id = ? ORDER BY rowid"
     ))
     .bind(package_id)
     .fetch_all(db)
     .await
 }
 
-pub async fn get_file(db: &SqlitePool, id: i64) -> sqlx::Result<Option<FileView>> {
+pub async fn get_file(db: &SqlitePool, id: &str) -> sqlx::Result<Option<FileView>> {
     sqlx::query_as(&format!("SELECT {FILE_COLS} FROM files WHERE id = ?"))
         .bind(id)
         .fetch_optional(db)
         .await
 }
 
-pub async fn delete_package(db: &SqlitePool, id: i64) -> sqlx::Result<bool> {
+pub async fn delete_package(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     let res = sqlx::query("DELETE FROM packages WHERE id = ?")
         .bind(id)
         .execute(db)
@@ -125,7 +143,7 @@ pub async fn delete_package(db: &SqlitePool, id: i64) -> sqlx::Result<bool> {
     Ok(res.rows_affected() > 0)
 }
 
-pub async fn set_package_finished(db: &SqlitePool, id: i64, dir_name: &str) -> sqlx::Result<()> {
+pub async fn set_package_finished(db: &SqlitePool, id: &str, dir_name: &str) -> sqlx::Result<()> {
     sqlx::query("UPDATE packages SET finished_at = ?, dir_name = ? WHERE id = ?")
         .bind(now())
         .bind(dir_name)
@@ -135,7 +153,80 @@ pub async fn set_package_finished(db: &SqlitePool, id: i64, dir_name: &str) -> s
     Ok(())
 }
 
-pub async fn set_package_priority(db: &SqlitePool, id: i64, priority: i64) -> sqlx::Result<bool> {
+pub async fn package_password(db: &SqlitePool, id: &str) -> sqlx::Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar::<_, Option<String>>("SELECT password FROM packages WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+            .flatten(),
+    )
+}
+
+/// Moves a staged package into the queue. Returns false if it wasn't staged.
+pub async fn confirm_package(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+    let res = sqlx::query("UPDATE packages SET staged = 0 WHERE id = ? AND staged = 1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn rename_package(db: &SqlitePool, id: &str, name: &str) -> sqlx::Result<bool> {
+    let res = sqlx::query("UPDATE packages SET name = ? WHERE id = ?")
+        .bind(name)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn set_package_password(
+    db: &SqlitePool,
+    id: &str,
+    password: Option<&str>,
+) -> sqlx::Result<bool> {
+    let res = sqlx::query("UPDATE packages SET password = ? WHERE id = ?")
+        .bind(password)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Stores a link check result (only fields that were found).
+pub async fn set_file_check(
+    db: &SqlitePool,
+    id: &str,
+    name: Option<&str>,
+    size: Option<i64>,
+    online: Option<bool>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE files SET name = COALESCE(?, name), size = COALESCE(?, size), online = COALESCE(?, online),
+            status = CASE WHEN ? = 0 AND status = 'queued' THEN 'offline' ELSE status END
+         WHERE id = ?",
+    )
+    .bind(name)
+    .bind(size)
+    .bind(online)
+    .bind(online)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn set_route(db: &SqlitePool, id: &str, route: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE files SET route = ? WHERE id = ?")
+        .bind(route)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_package_priority(db: &SqlitePool, id: &str, priority: i64) -> sqlx::Result<bool> {
     let res = sqlx::query("UPDATE packages SET priority = ? WHERE id = ?")
         .bind(priority)
         .bind(id)
@@ -148,8 +239,8 @@ pub async fn set_package_priority(db: &SqlitePool, id: i64, priority: i64) -> sq
 pub async fn runnable_files(db: &SqlitePool) -> sqlx::Result<Vec<FileView>> {
     sqlx::query_as(&format!(
         "SELECT {} FROM files f JOIN packages p ON p.id = f.package_id
-         WHERE f.status = 'queued' OR (f.status = 'waiting' AND f.retry_at <= ?)
-         ORDER BY p.priority DESC, p.id, f.id",
+         WHERE p.staged = 0 AND (f.status = 'queued' OR (f.status = 'waiting' AND f.retry_at <= ?))
+         ORDER BY p.priority DESC, p.rowid, f.rowid",
         FILE_COLS
             .split(", ")
             .map(|c| format!("f.{c}"))
@@ -176,7 +267,7 @@ pub async fn reset_running(db: &SqlitePool) -> sqlx::Result<()> {
     Ok(())
 }
 
-pub async fn set_status(db: &SqlitePool, id: i64, status: FileStatus) -> sqlx::Result<()> {
+pub async fn set_status(db: &SqlitePool, id: &str, status: FileStatus) -> sqlx::Result<()> {
     sqlx::query("UPDATE files SET status = ?, retry_at = NULL WHERE id = ?")
         .bind(status)
         .bind(id)
@@ -188,16 +279,16 @@ pub async fn set_status(db: &SqlitePool, id: i64, status: FileStatus) -> sqlx::R
 /// Moves the package's files from one of `from` to `to`. Returns affected file ids.
 pub async fn transition_package_files(
     db: &SqlitePool,
-    package_id: i64,
+    package_id: &str,
     from: &[FileStatus],
     to: FileStatus,
-) -> sqlx::Result<Vec<i64>> {
+) -> sqlx::Result<Vec<String>> {
     let mut ids = Vec::new();
     for f in package_files(db, package_id).await? {
         if from.contains(&f.status) {
             sqlx::query("UPDATE files SET status = ?, retry_at = NULL, error = NULL, retries = 0 WHERE id = ?")
                 .bind(to)
-                .bind(f.id)
+                .bind(&f.id)
                 .execute(db)
                 .await?;
             ids.push(f.id);
@@ -208,7 +299,7 @@ pub async fn transition_package_files(
 
 pub async fn set_file_meta(
     db: &SqlitePool,
-    id: i64,
+    id: &str,
     name: &str,
     size: Option<i64>,
     resumable: bool,
@@ -225,7 +316,7 @@ pub async fn set_file_meta(
 
 pub async fn set_waiting(
     db: &SqlitePool,
-    id: i64,
+    id: &str,
     retries: i64,
     retry_at: i64,
     error: &str,
@@ -244,7 +335,7 @@ pub async fn set_waiting(
 
 pub async fn set_failed(
     db: &SqlitePool,
-    id: i64,
+    id: &str,
     status: FileStatus,
     error: &str,
 ) -> sqlx::Result<()> {
@@ -257,7 +348,7 @@ pub async fn set_failed(
     Ok(())
 }
 
-pub async fn set_done(db: &SqlitePool, id: i64, name: &str, size: i64) -> sqlx::Result<()> {
+pub async fn set_done(db: &SqlitePool, id: &str, name: &str, size: i64) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE files SET status = 'done', name = ?, size = ?, bytes_done = ?, error = NULL, retry_at = NULL
          WHERE id = ?",
@@ -276,7 +367,7 @@ pub async fn set_done(db: &SqlitePool, id: i64, name: &str, size: i64) -> sqlx::
 }
 
 /// Chunk ranges `(start, pos, end)` of a partially downloaded file.
-pub async fn load_chunks(db: &SqlitePool, file_id: i64) -> sqlx::Result<Vec<(i64, i64, i64)>> {
+pub async fn load_chunks(db: &SqlitePool, file_id: &str) -> sqlx::Result<Vec<(i64, i64, i64)>> {
     sqlx::query_as(r#"SELECT start, pos, "end" FROM chunks WHERE file_id = ? ORDER BY start"#)
         .bind(file_id)
         .fetch_all(db)
@@ -286,7 +377,7 @@ pub async fn load_chunks(db: &SqlitePool, file_id: i64) -> sqlx::Result<Vec<(i64
 /// Replaces the chunk map and the file's byte count in one transaction.
 pub async fn save_progress(
     db: &SqlitePool,
-    file_id: i64,
+    file_id: &str,
     bytes_done: i64,
     chunks: &[(i64, i64, i64)],
 ) -> sqlx::Result<()> {
@@ -321,18 +412,22 @@ mod tests {
             url: url.into(),
             hoster: "example.com".into(),
             name: "f".into(),
+            size: None,
+            online: None,
         }
     }
 
     #[tokio::test]
     async fn queue_order_and_retry() {
         let db = crate::connect_memory().await;
-        let a = create_package(&db, "a", "a", None, &[file("u1"), file("u2")])
+        let a = create_package(&db, "a", "a", None, false, &[file("u1"), file("u2")])
             .await
             .unwrap();
-        let b = create_package(&db, "b", "b", None, &[file("u3")])
+        let a = a.as_str();
+        let b = create_package(&db, "b", "b", None, false, &[file("u3")])
             .await
             .unwrap();
+        let b = b.as_str();
         set_package_priority(&db, b, 5).await.unwrap();
 
         let urls: Vec<_> = runnable_files(&db)
@@ -343,8 +438,19 @@ mod tests {
             .collect();
         assert_eq!(urls, ["u3", "u1", "u2"]);
 
+        // Staged packages don't run until confirmed.
+        let staged = create_package(&db, "c", "c", None, true, &[file("u4")])
+            .await
+            .unwrap();
+        let staged = staged.as_str();
+        assert_eq!(runnable_files(&db).await.unwrap().len(), 3);
+        assert!(confirm_package(&db, staged).await.unwrap());
+        assert!(!confirm_package(&db, staged).await.unwrap());
+        assert_eq!(runnable_files(&db).await.unwrap().len(), 4);
+        delete_package(&db, staged).await.unwrap();
+
         let p = get_package(&db, a).await.unwrap().unwrap();
-        set_waiting(&db, p.files[0].id, 1, now() + 60, "timeout")
+        set_waiting(&db, &p.files[0].id, 1, now() + 60, "timeout")
             .await
             .unwrap();
         let urls: Vec<_> = runnable_files(&db)
@@ -371,10 +477,14 @@ mod tests {
     #[tokio::test]
     async fn chunks_roundtrip_and_cascade() {
         let db = crate::connect_memory().await;
-        let p = create_package(&db, "a", "a", None, &[file("u")])
+        let p = create_package(&db, "a", "a", None, false, &[file("u")])
             .await
             .unwrap();
-        let f = get_package(&db, p).await.unwrap().unwrap().files[0].id;
+        let p = p.as_str();
+        let f = get_package(&db, p).await.unwrap().unwrap().files[0]
+            .id
+            .clone();
+        let f = f.as_str();
         save_progress(&db, f, 30, &[(0, 10, 50), (50, 70, 100)])
             .await
             .unwrap();

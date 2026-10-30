@@ -26,7 +26,7 @@ async function create() {
   await load()
 }
 
-async function revoke(id: number) {
+async function revoke(id: string) {
   await api.DELETE('/api/v1/tokens/{id}', { params: { path: { id } } })
   await load()
 }

@@ -9,7 +9,9 @@ use tower::ServiceExt;
 async fn app(auth: Toggle) -> (Router, AppState) {
     let db = holsdir_db::connect_memory().await;
     let downloads = std::env::temp_dir().join(format!("holsdir-api-test-{}", std::process::id()));
-    let engine = holsdir_engine::Engine::start(db.clone(), Default::default(), downloads)
+    let vault = holsdir_db::vault::Vault::from_key(&[3; 32]);
+    let engine_cfg = holsdir_engine::EngineConfig::new(downloads, vault);
+    let engine = holsdir_engine::Engine::start(db.clone(), Default::default(), engine_cfg)
         .await
         .unwrap();
     let config = Config {
@@ -121,7 +123,7 @@ async fn setup_session_and_tokens() {
     let (s, _, body) = send(&app, req).await;
     assert_eq!(s, StatusCode::CREATED);
     let token = body["token"].as_str().unwrap().to_string();
-    let id = body["id"].as_i64().unwrap();
+    let id = body["id"].as_str().unwrap().to_string();
 
     // Bearer token works without cookie or CSRF header, also for writes.
     let bearer = format!("Bearer {token}");
@@ -225,27 +227,60 @@ fn json_req(method: &str, uri: &str, body: Value) -> Request<Body> {
 async fn packages_and_settings() {
     let (app, _) = app(Toggle::Disabled).await;
 
+    // Links without a plugin are rejected, not added.
     let (s, _, body) = send(
         &app,
-        json_req("POST", "/api/v1/packages", json!({"urls": ["ftp://x/y"]})),
-    )
-    .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
-
-    // Port 9 (discard) refuses connections, so the file just retries in the background.
-    let urls = [
-        "http://127.0.0.1:9/a/Show.part1.rar",
-        "http://127.0.0.1:9/a/Show.part2.rar",
-    ];
-    let (s, _, body) = send(
-        &app,
-        json_req("POST", "/api/v1/packages", json!({"urls": urls})),
+        json_req(
+            "POST",
+            "/api/v1/packages",
+            json!({"urls": ["ftp://x/y", "http://127.0.0.1:9/a/f.bin"]}),
+        ),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{body}");
-    assert_eq!(body["name"], "Show");
-    assert_eq!(body["files"].as_array().unwrap().len(), 2);
-    let id = body["id"].as_i64().unwrap();
+    assert_eq!(body["packages"].as_array().unwrap().len(), 0);
+    assert_eq!(body["rejected"].as_array().unwrap().len(), 2);
+
+    // With direct links allowed, pasted text becomes a staged package.
+    let (s, _, _) = send(
+        &app,
+        json_req("PATCH", "/api/v1/settings", json!({"direct_http": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    // Port 9 (discard) refuses connections, so the file just retries in the background.
+    let text =
+        "part 1: http://127.0.0.1:9/a/Show.part1.rar\npart 2: http://127.0.0.1:9/a/Show.part2.rar";
+    let (s, _, body) = send(
+        &app,
+        json_req("POST", "/api/v1/packages", json!({"text": text})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let pkg = &body["packages"][0];
+    assert_eq!(pkg["name"], "Show");
+    assert_eq!(pkg["staged"], true);
+    assert_eq!(pkg["files"].as_array().unwrap().len(), 2);
+    let id = pkg["id"].as_str().unwrap().to_string();
+
+    // Ids are UUIDs; anything else is rejected before reaching the handler.
+    assert!(uuid::Uuid::parse_str(&id).is_ok());
+    let (s, _, _) = send(
+        &app,
+        Request::get("/api/v1/packages/42")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let confirm = || {
+        Request::post(format!("/api/v1/packages/{id}/confirm"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(send(&app, confirm()).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(send(&app, confirm()).await.0, StatusCode::BAD_REQUEST);
 
     let (s, _, body) = send(
         &app,
@@ -328,4 +363,66 @@ async fn packages_and_settings() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(body["speed_limit_kib"], 1024);
     assert_eq!(body["max_parallel_downloads"], 3);
+}
+
+#[tokio::test]
+async fn services_and_account_validation() {
+    let (app, _) = app(Toggle::Disabled).await;
+    let (s, _, body) = send(
+        &app,
+        Request::get("/api/v1/services")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let ids: Vec<&str> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "rapidgator",
+            "1fichier",
+            "nitroflare",
+            "ddownload",
+            "realdebrid"
+        ]
+    );
+
+    let (s, _, _) = send(
+        &app,
+        json_req(
+            "POST",
+            "/api/v1/accounts",
+            json!({"service": "nope", "secret": "x"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _, body) = send(
+        &app,
+        json_req(
+            "POST",
+            "/api/v1/accounts",
+            json!({"service": "realdebrid", "secret": " "}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "API token is required");
+    let (s, _, body) = send(
+        &app,
+        json_req(
+            "POST",
+            "/api/v1/accounts",
+            json!({"service": "rapidgator", "secret": "pw"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Email is required");
 }
