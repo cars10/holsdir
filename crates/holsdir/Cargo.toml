@@ -8,6 +8,7 @@ license.workspace = true
 holsdir-api.workspace = true
 holsdir-core.workspace = true
 holsdir-db.workspace = true
+holsdir-engine.workspace = true
 
 anyhow.workspace = true
 axum.workspace = true

@@ -1,0 +1,54 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import PackageRow from '../components/PackageRow.vue'
+import { packageState } from '../packageState'
+import { useLive } from '../stores/live'
+
+const live = useLive()
+const filter = ref<'all' | 'active' | 'finished' | 'attention'>('all')
+
+const groups = computed(() => {
+  const all = live.list
+  return {
+    all,
+    active: all.filter((p) => packageState(p).active),
+    finished: all.filter((p) => p.finished_at),
+    attention: all.filter((p) => ['red'].includes(packageState(p).tone)),
+  }
+})
+const shown = computed(() => groups.value[filter.value])
+const tabs = [
+  { key: 'all', label: 'All' },
+  { key: 'active', label: 'Active' },
+  { key: 'attention', label: 'Needs attention' },
+  { key: 'finished', label: 'Finished' },
+] as const
+</script>
+
+<template>
+  <div class="flex flex-wrap items-center gap-2">
+    <button
+      v-for="t in tabs"
+      :key="t.key"
+      class="inline-flex h-[30px] items-center gap-1.5 rounded-lg border px-3 font-medium"
+      :class="filter === t.key ? 'border-line-2 bg-panel text-text shadow-sm' : 'border-line bg-panel text-muted'"
+      @click="filter = t.key"
+    >
+      {{ t.label }} <span class="num text-[11px] text-faint">{{ groups[t.key].length }}</span>
+    </button>
+    <div class="flex-1" />
+    <RouterLink to="/add" class="btn btn-primary hidden md:inline-flex">Add links</RouterLink>
+  </div>
+
+  <div class="card overflow-hidden">
+    <div class="hidden h-[38px] grid-cols-[minmax(0,1fr)_150px_180px_160px_90px_70px_120px] items-center gap-4 border-b border-line bg-panel-2 px-4 text-[11.5px] font-semibold tracking-wide text-faint uppercase md:grid">
+      <span class="pl-6">Package</span><span>Status</span><span>Progress</span><span class="text-right">Size</span><span class="text-right">Speed</span><span class="text-right">ETA</span><span />
+    </div>
+    <PackageRow v-for="p in shown" :key="p.id" :pkg="p" />
+    <div v-if="!shown.length" class="px-4 py-10 text-center text-muted">
+      <template v-if="!live.connected">Connecting…</template>
+      <template v-else-if="filter === 'all'">No downloads yet. <RouterLink to="/add" class="text-accent">Add links</RouterLink> to get started.</template>
+      <template v-else>Nothing here.</template>
+    </div>
+  </div>
+</template>

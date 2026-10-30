@@ -8,15 +8,15 @@ use tower::ServiceExt;
 
 async fn app(auth: Toggle) -> (Router, AppState) {
     let db = holsdir_db::connect_memory().await;
-    let state = AppState::new(
-        db,
-        Config {
-            auth,
-            ..Config::default()
-        },
-    )
-    .await
-    .unwrap();
+    let downloads = std::env::temp_dir().join(format!("holsdir-api-test-{}", std::process::id()));
+    let engine = holsdir_engine::Engine::start(db.clone(), Default::default(), downloads)
+        .await
+        .unwrap();
+    let config = Config {
+        auth,
+        ..Config::default()
+    };
+    let state = AppState::new(db, config, engine).await.unwrap();
     (holsdir_api::router(state.clone()), state)
 }
 
@@ -210,4 +210,122 @@ async fn openapi_lists_all_routes() {
     ] {
         assert!(paths.iter().any(|x| x == p), "missing {p} in {paths:?}");
     }
+}
+
+fn json_req(method: &str, uri: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn packages_and_settings() {
+    let (app, _) = app(Toggle::Disabled).await;
+
+    let (s, _, body) = send(
+        &app,
+        json_req("POST", "/api/v1/packages", json!({"urls": ["ftp://x/y"]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+
+    // Port 9 (discard) refuses connections, so the file just retries in the background.
+    let urls = [
+        "http://127.0.0.1:9/a/Show.part1.rar",
+        "http://127.0.0.1:9/a/Show.part2.rar",
+    ];
+    let (s, _, body) = send(
+        &app,
+        json_req("POST", "/api/v1/packages", json!({"urls": urls})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(body["name"], "Show");
+    assert_eq!(body["files"].as_array().unwrap().len(), 2);
+    let id = body["id"].as_i64().unwrap();
+
+    let (s, _, body) = send(
+        &app,
+        json_req(
+            "PATCH",
+            &format!("/api/v1/packages/{id}"),
+            json!({"priority": 3}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["priority"], 3);
+
+    let (s, _, _) = send(
+        &app,
+        Request::post(format!("/api/v1/packages/{id}/pause"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, _, body) = send(
+        &app,
+        Request::get(format!("/api/v1/packages/{id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        body["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["status"] == "paused"),
+        "{body}"
+    );
+
+    let (s, _, _) = send(
+        &app,
+        Request::delete(format!("/api/v1/packages/{id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _, _) = send(
+        &app,
+        Request::get(format!("/api/v1/packages/{id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, _, _) = send(
+        &app,
+        json_req("PATCH", "/api/v1/settings", json!({"bogus": 1})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _, _) = send(
+        &app,
+        json_req(
+            "PATCH",
+            "/api/v1/settings",
+            json!({"max_parallel_downloads": 0}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _, body) = send(
+        &app,
+        json_req(
+            "PATCH",
+            "/api/v1/settings",
+            json!({"speed_limit_kib": 1024}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["speed_limit_kib"], 1024);
+    assert_eq!(body["max_parallel_downloads"], 3);
 }

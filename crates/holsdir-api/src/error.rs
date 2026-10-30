@@ -50,3 +50,15 @@ impl IntoResponse for ApiError {
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
+
+impl From<holsdir_engine::EngineError> for ApiError {
+    fn from(e: holsdir_engine::EngineError) -> Self {
+        use holsdir_engine::EngineError as E;
+        match e {
+            E::Invalid(msg) => ApiError::BadRequest(msg),
+            E::NotFound => ApiError::NotFound,
+            E::Db(e) => ApiError::Db(e),
+            E::Stopped => ApiError::Internal,
+        }
+    }
+}

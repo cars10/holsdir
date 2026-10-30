@@ -123,6 +123,331 @@
         }
       }
     },
+    "/api/v1/packages": {
+      "get": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "All packages with their files.",
+        "operationId": "list_packages",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PackageView"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Adds a package and queues its files.",
+        "operationId": "add_package",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddPackage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}": {
+      "get": {
+        "tags": [
+          "packages"
+        ],
+        "operationId": "get_package",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Removes a package, stopping its downloads.",
+        "operationId": "remove_package",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "delete_files",
+            "in": "query",
+            "description": "Also delete the finished package's directory. Partial downloads are always deleted.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Changes package properties.",
+        "operationId": "update_package",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePackage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageView"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/pause": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Stops the package's downloads; progress is kept.",
+        "operationId": "pause_package",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/resume": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Queues paused and failed files again.",
+        "operationId": "resume_package",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/settings": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "get_settings",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Updates any subset of settings. Changes apply immediately.",
+        "operationId": "patch_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system": {
       "get": {
         "tags": [
@@ -241,10 +566,59 @@
           }
         }
       }
+    },
+    "/api/v1/ws": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "WebSocket stream of `Event`s (JSON text frames).",
+        "operationId": "ws",
+        "responses": {
+          "101": {
+            "description": "Switching to WebSocket; frames are Event objects",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Event"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "AddPackage": {
+        "type": "object",
+        "required": [
+          "urls"
+        ],
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Defaults to a name derived from the first file."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Archive password, used for extraction."
+          },
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "ApiToken": {
         "type": "object",
         "required": [
@@ -335,6 +709,269 @@
           }
         }
       },
+      "Event": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Full state; sent on connect and after a client fell behind.",
+            "required": [
+              "packages",
+              "paused",
+              "type"
+            ],
+            "properties": {
+              "packages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PackageView"
+                }
+              },
+              "paused": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A package was added or changed (priority, finished). Includes its files.",
+            "required": [
+              "package",
+              "type"
+            ],
+            "properties": {
+              "package": {
+                "$ref": "#/components/schemas/PackageView"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "package"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "package_removed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A file's state changed (status, name, size, error...).",
+            "required": [
+              "file",
+              "type"
+            ],
+            "properties": {
+              "file": {
+                "$ref": "#/components/schemas/FileView"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "file"
+                ]
+              }
+            }
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Progress",
+                "description": "Periodic progress of running files."
+              },
+              {
+                "type": "object",
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "progress"
+                    ]
+                  }
+                }
+              }
+            ],
+            "description": "Periodic progress of running files."
+          },
+          {
+            "type": "object",
+            "required": [
+              "paused",
+              "type"
+            ],
+            "properties": {
+              "paused": {
+                "type": "boolean"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "queue_paused"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "FileProgress": {
+        "type": "object",
+        "required": [
+          "id",
+          "bytes_done",
+          "speed",
+          "connections"
+        ],
+        "properties": {
+          "bytes_done": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "connections": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "speed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes/s.",
+            "minimum": 0
+          }
+        }
+      },
+      "FileStatus": {
+        "type": "string",
+        "description": "Lifecycle of a single file. Stored as lowercase text.",
+        "enum": [
+          "queued",
+          "downloading",
+          "waiting",
+          "paused",
+          "done",
+          "offline",
+          "failed"
+        ]
+      },
+      "FileView": {
+        "type": "object",
+        "required": [
+          "id",
+          "package_id",
+          "url",
+          "hoster",
+          "name",
+          "bytes_done",
+          "status",
+          "resumable",
+          "retries"
+        ],
+        "properties": {
+          "bytes_done": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hoster": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "package_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "resumable": {
+            "type": "boolean",
+            "description": "False when the server doesn't support range requests; a restart begins from zero."
+          },
+          "retries": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "retry_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Unix seconds; set while `waiting`."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Total size in bytes, once known."
+          },
+          "status": {
+            "$ref": "#/components/schemas/FileStatus"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "HosterLimits": {
+        "type": "object",
+        "properties": {
+          "max_parallel": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "speed_limit_kib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "KiB/s, 0 or absent = unlimited.",
+            "minimum": 0
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -343,6 +980,192 @@
         "properties": {
           "password": {
             "type": "string"
+          }
+        }
+      },
+      "PackageView": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "dir_name",
+          "priority",
+          "created_at",
+          "files"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "dir_name": {
+            "type": "string",
+            "description": "Directory name below the download dir."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileView"
+            }
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Set once every file is done and the package was moved out of `.incomplete`."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Progress": {
+        "type": "object",
+        "required": [
+          "total_speed",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileProgress"
+            }
+          },
+          "total_speed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes/s across all downloads.",
+            "minimum": 0
+          }
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "properties": {
+          "hosters": {
+            "type": "object",
+            "description": "Per-hoster limits, keyed by hoster id. They apply inside the global limits.",
+            "default": {},
+            "additionalProperties": {
+              "$ref": "#/components/schemas/HosterLimits"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "max_conns_per_file": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Upper bound for connections per file; hoster plugins may lower it.",
+            "default": 4,
+            "minimum": 0
+          },
+          "max_parallel_downloads": {
+            "type": "integer",
+            "format": "int32",
+            "default": 3,
+            "minimum": 0
+          },
+          "max_retries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Retries for temporary errors before a file fails.",
+            "default": 5,
+            "minimum": 0
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "Global pause: running downloads stop, nothing new starts.",
+            "default": false
+          },
+          "progress_interval_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How often live progress is pushed to clients.",
+            "default": 1000,
+            "minimum": 0
+          },
+          "speed_limit_kib": {
+            "type": "integer",
+            "format": "int64",
+            "description": "KiB/s across all downloads, 0 = unlimited.",
+            "default": 0,
+            "minimum": 0
+          }
+        }
+      },
+      "SettingsPatch": {
+        "type": "object",
+        "description": "Any subset of `Settings`. Documentation only: the handler merges raw JSON so that\nunknown keys can be rejected.",
+        "properties": {
+          "hosters": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "$ref": "#/components/schemas/HosterLimits"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "max_conns_per_file": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_parallel_downloads": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_retries": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "paused": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "progress_interval_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "speed_limit_kib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -384,6 +1207,19 @@
           },
           "webui_enabled": {
             "type": "boolean"
+          }
+        }
+      },
+      "UpdatePackage": {
+        "type": "object",
+        "properties": {
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Higher runs first."
           }
         }
       }

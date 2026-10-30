@@ -9,6 +9,8 @@ export const router = createRouter({
       component: () => import('./components/AppShell.vue'),
       children: [
         { path: '', name: 'dashboard', component: () => import('./views/DashboardView.vue') },
+        { path: 'downloads', name: 'downloads', component: () => import('./views/DownloadsView.vue') },
+        { path: 'add', name: 'add links', component: () => import('./views/AddView.vue') },
         { path: 'settings', name: 'settings', component: () => import('./views/SettingsView.vue') },
       ],
     },

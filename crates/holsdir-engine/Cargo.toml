@@ -1,0 +1,26 @@
+[package]
+name = "holsdir-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+holsdir-core.workspace = true
+holsdir-db.workspace = true
+
+bytes.workspace = true
+futures-util.workspace = true
+percent-encoding.workspace = true
+reqwest.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+sha2.workspace = true
+tracing-subscriber.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

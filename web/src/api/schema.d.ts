@@ -72,6 +72,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** All packages with their files. */
+        get: operations["list_packages"];
+        put?: never;
+        /** Adds a package and queues its files. */
+        post: operations["add_package"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/packages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_package"];
+        put?: never;
+        post?: never;
+        /** Removes a package, stopping its downloads. */
+        delete: operations["remove_package"];
+        options?: never;
+        head?: never;
+        /** Changes package properties. */
+        patch: operations["update_package"];
+        trace?: never;
+    };
+    "/api/v1/packages/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops the package's downloads; progress is kept. */
+        post: operations["pause_package"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/packages/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queues paused and failed files again. */
+        post: operations["resume_package"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_settings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Updates any subset of settings. Changes apply immediately. */
+        patch: operations["patch_settings"];
+        trace?: never;
+    };
     "/api/v1/system": {
         parameters: {
             query?: never;
@@ -124,10 +211,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ws": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** WebSocket stream of `Event`s (JSON text frames). */
+        get: operations["ws"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AddPackage: {
+            /** @description Defaults to a name derived from the first file. */
+            name?: string | null;
+            /** @description Archive password, used for extraction. */
+            password?: string | null;
+            urls: string[];
+        };
         ApiToken: {
             /** Format: int64 */
             created_at: number;
@@ -154,8 +265,176 @@ export interface components {
         ErrorBody: {
             error: string;
         };
+        Event: {
+            packages: components["schemas"]["PackageView"][];
+            paused: boolean;
+            /** @enum {string} */
+            type: "snapshot";
+        } | {
+            package: components["schemas"]["PackageView"];
+            /** @enum {string} */
+            type: "package";
+        } | {
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            type: "package_removed";
+        } | {
+            file: components["schemas"]["FileView"];
+            /** @enum {string} */
+            type: "file";
+        } | (components["schemas"]["Progress"] & {
+            /** @enum {string} */
+            type: "progress";
+        }) | {
+            paused: boolean;
+            /** @enum {string} */
+            type: "queue_paused";
+        };
+        FileProgress: {
+            /** Format: int64 */
+            bytes_done: number;
+            /** Format: int32 */
+            connections: number;
+            /** Format: int64 */
+            id: number;
+            /**
+             * Format: int64
+             * @description Bytes/s.
+             */
+            speed: number;
+        };
+        /**
+         * @description Lifecycle of a single file. Stored as lowercase text.
+         * @enum {string}
+         */
+        FileStatus: "queued" | "downloading" | "waiting" | "paused" | "done" | "offline" | "failed";
+        FileView: {
+            /** Format: int64 */
+            bytes_done: number;
+            error?: string | null;
+            hoster: string;
+            /** Format: int64 */
+            id: number;
+            name: string;
+            /** Format: int64 */
+            package_id: number;
+            /** @description False when the server doesn't support range requests; a restart begins from zero. */
+            resumable: boolean;
+            /** Format: int64 */
+            retries: number;
+            /**
+             * Format: int64
+             * @description Unix seconds; set while `waiting`.
+             */
+            retry_at?: number | null;
+            /**
+             * Format: int64
+             * @description Total size in bytes, once known.
+             */
+            size?: number | null;
+            status: components["schemas"]["FileStatus"];
+            url: string;
+        };
+        HosterLimits: {
+            /** Format: int32 */
+            max_parallel?: number | null;
+            /**
+             * Format: int64
+             * @description KiB/s, 0 or absent = unlimited.
+             */
+            speed_limit_kib?: number | null;
+        };
         LoginRequest: {
             password: string;
+        };
+        PackageView: {
+            /** Format: int64 */
+            created_at: number;
+            /** @description Directory name below the download dir. */
+            dir_name: string;
+            files: components["schemas"]["FileView"][];
+            /**
+             * Format: int64
+             * @description Set once every file is done and the package was moved out of `.incomplete`.
+             */
+            finished_at?: number | null;
+            /** Format: int64 */
+            id: number;
+            name: string;
+            /** Format: int64 */
+            priority: number;
+        };
+        Progress: {
+            files: components["schemas"]["FileProgress"][];
+            /**
+             * Format: int64
+             * @description Bytes/s across all downloads.
+             */
+            total_speed: number;
+        };
+        Settings: {
+            /**
+             * @description Per-hoster limits, keyed by hoster id. They apply inside the global limits.
+             * @default {}
+             */
+            hosters: {
+                [key: string]: components["schemas"]["HosterLimits"];
+            };
+            /**
+             * Format: int32
+             * @description Upper bound for connections per file; hoster plugins may lower it.
+             * @default 4
+             */
+            max_conns_per_file: number;
+            /**
+             * Format: int32
+             * @default 3
+             */
+            max_parallel_downloads: number;
+            /**
+             * Format: int32
+             * @description Retries for temporary errors before a file fails.
+             * @default 5
+             */
+            max_retries: number;
+            /**
+             * @description Global pause: running downloads stop, nothing new starts.
+             * @default false
+             */
+            paused: boolean;
+            /**
+             * Format: int64
+             * @description How often live progress is pushed to clients.
+             * @default 1000
+             */
+            progress_interval_ms: number;
+            /**
+             * Format: int64
+             * @description KiB/s across all downloads, 0 = unlimited.
+             * @default 0
+             */
+            speed_limit_kib: number;
+        };
+        /**
+         * @description Any subset of `Settings`. Documentation only: the handler merges raw JSON so that
+         *     unknown keys can be rejected.
+         */
+        SettingsPatch: {
+            hosters?: {
+                [key: string]: components["schemas"]["HosterLimits"];
+            } | null;
+            /** Format: int32 */
+            max_conns_per_file?: number | null;
+            /** Format: int32 */
+            max_parallel_downloads?: number | null;
+            /** Format: int32 */
+            max_retries?: number | null;
+            paused?: boolean | null;
+            /** Format: int64 */
+            progress_interval_ms?: number | null;
+            /** Format: int64 */
+            speed_limit_kib?: number | null;
         };
         SetupRequest: {
             password: string;
@@ -168,6 +447,13 @@ export interface components {
             uptime_secs: number;
             version: string;
             webui_enabled: boolean;
+        };
+        UpdatePackage: {
+            /**
+             * Format: int64
+             * @description Higher runs first.
+             */
+            priority?: number | null;
         };
     };
     responses: never;
@@ -283,6 +569,252 @@ export interface operations {
             };
         };
     };
+    list_packages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageView"][];
+                };
+            };
+        };
+    };
+    add_package: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddPackage"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_package: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_package: {
+        parameters: {
+            query?: {
+                /** @description Also delete the finished package's directory. Partial downloads are always deleted. */
+                delete_files?: boolean;
+            };
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_package: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePackage"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    pause_package: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    resume_package: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Settings"];
+                };
+            };
+        };
+    };
+    patch_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingsPatch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Settings"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     system: {
         parameters: {
             query?: never;
@@ -375,6 +907,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    ws: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switching to WebSocket; frames are Event objects */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Event"];
                 };
             };
         };

@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import Icon from '../components/Icon.vue'
+import LimitsCard from '../components/LimitsCard.vue'
 
 const tokens = ref<Schemas['ApiToken'][]>([])
 const name = ref('')
@@ -38,6 +39,7 @@ onMounted(load)
 </script>
 
 <template>
+  <LimitsCard />
   <div class="card max-w-3xl">
     <div class="px-4 pt-4 font-semibold">API tokens</div>
     <p class="px-4 pt-1 text-muted">

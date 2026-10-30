@@ -9,15 +9,19 @@ use utoipa_scalar::{Scalar, Servable};
 
 pub mod auth;
 mod error;
+mod packages;
+mod settings;
 mod state;
 mod system;
 mod tokens;
+mod ws;
 
 pub use state::AppState;
 
 #[derive(utoipa::OpenApi)]
 #[openapi(
     info(title = "holsdir", description = "holsdir download manager API"),
+    components(schemas(holsdir_core::events::Event)),
     modifiers(&SecuritySchemes),
     security(("bearer" = []), ("session" = []))
 )]
@@ -44,7 +48,11 @@ fn public() -> OpenApiRouter<AppState> {
 }
 
 fn protected() -> OpenApiRouter<AppState> {
-    system::router().merge(tokens::router())
+    system::router()
+        .merge(tokens::router())
+        .merge(packages::router())
+        .merge(settings::router())
+        .merge(ws::router())
 }
 
 /// The full OpenAPI document; also used by `holsdir openapi` to generate the TS client.

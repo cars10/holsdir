@@ -1,0 +1,98 @@
+// Live state from the WebSocket: packages, files and per-file progress.
+// The server sends a full snapshot on connect, then deltas.
+
+import { defineStore } from 'pinia'
+import { computed, ref, shallowRef, triggerRef } from 'vue'
+import type { Schemas } from '../api/client'
+
+type Package = Schemas['PackageView']
+type FileProgress = Schemas['FileProgress']
+type Event = Schemas['Event']
+
+export const useLive = defineStore('live', () => {
+  // shallowRef + triggerRef: one reactive update per event instead of deep proxies over every file.
+  const packages = shallowRef(new Map<number, Package>())
+  const progress = shallowRef(new Map<number, FileProgress>())
+  const totalSpeed = ref(0)
+  const paused = ref(false)
+  const connected = ref(false)
+
+  let socket: WebSocket | null = null
+  let retry = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let wanted = false
+
+  function apply(ev: Event) {
+    switch (ev.type) {
+      case 'snapshot':
+        packages.value = new Map(ev.packages.map((p) => [p.id, p]))
+        progress.value = new Map()
+        paused.value = ev.paused
+        break
+      case 'package':
+        packages.value.set(ev.package.id, ev.package)
+        triggerRef(packages)
+        break
+      case 'package_removed':
+        packages.value.delete(ev.id)
+        triggerRef(packages)
+        break
+      case 'file': {
+        const p = packages.value.get(ev.file.package_id)
+        if (!p) break
+        const files = p.files.map((f) => (f.id === ev.file.id ? ev.file : f))
+        packages.value.set(p.id, { ...p, files })
+        if (ev.file.status !== 'downloading') progress.value.delete(ev.file.id)
+        triggerRef(packages)
+        break
+      }
+      case 'progress':
+        progress.value = new Map(ev.files.map((f) => [f.id, f]))
+        totalSpeed.value = ev.total_speed
+        break
+      case 'queue_paused':
+        paused.value = ev.paused
+        if (ev.paused) {
+          progress.value = new Map()
+          totalSpeed.value = 0
+        }
+        break
+    }
+  }
+
+  function connect() {
+    wanted = true
+    if (socket) return
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+    socket = new WebSocket(`${proto}://${location.host}/api/v1/ws`)
+    socket.onopen = () => {
+      connected.value = true
+      retry = 0
+    }
+    socket.onmessage = (m) => apply(JSON.parse(m.data) as Event)
+    socket.onclose = () => {
+      socket = null
+      connected.value = false
+      totalSpeed.value = 0
+      if (wanted) {
+        // Back off up to 10s; the snapshot on reconnect restores everything.
+        timer = setTimeout(connect, Math.min(10_000, 500 * 2 ** retry++))
+      }
+    }
+  }
+
+  function disconnect() {
+    wanted = false
+    clearTimeout(timer)
+    socket?.close()
+  }
+
+  const list = computed(() => [...packages.value.values()].sort((a, b) => b.priority - a.priority || a.id - b.id))
+
+  /** Bytes done for a file: live progress while running, else the stored value. */
+  function fileDone(f: Schemas['FileView']) {
+    return progress.value.get(f.id)?.bytes_done ?? f.bytes_done
+  }
+
+  return { packages, progress, totalSpeed, paused, connected, list, connect, disconnect, fileDone }
+})

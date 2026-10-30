@@ -7,6 +7,9 @@ license.workspace = true
 [dependencies]
 figment.workspace = true
 serde.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+utoipa.workspace = true
 
 [dev-dependencies]
 figment = { workspace = true, features = ["test"] }

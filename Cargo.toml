@@ -12,24 +12,31 @@ rust-version = "1.85"
 holsdir-core = { path = "crates/holsdir-core" }
 holsdir-db = { path = "crates/holsdir-db" }
 holsdir-api = { path = "crates/holsdir-api" }
+holsdir-engine = { path = "crates/holsdir-engine" }
 
 anyhow = "1"
 argon2 = "0.5"
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive"] }
+bytes = "1"
 figment = { version = "0.10", features = ["toml", "env"] }
+futures-util = "0.3"
 hex = "0.4"
 mime_guess = "2"
+percent-encoding = "2"
 rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 rust-embed = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync", "time", "fs"] }
+tokio-util = "0.7"
 tower = "0.5"
 tracing = "0.1"
+url = "2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 utoipa = { version = "5", features = ["axum_extras"] }
 utoipa-axum = "0.2"

@@ -47,7 +47,12 @@ async fn serve() -> anyhow::Result<()> {
         .context("opening database")?;
     let bind = config.bind;
     let webui = config.webui.is_enabled();
-    let state = holsdir_api::AppState::new(db, config).await?;
+    let engine =
+        holsdir_engine::Engine::start(db.clone(), Default::default(), config.download_dir.clone())
+            .await
+            .context("starting download engine")?;
+    let state = holsdir_api::AppState::new(db, config, engine.clone()).await?;
+    let shutdown = state.shutdown.clone();
 
     let mut app = holsdir_api::router(state);
     if webui {
@@ -59,8 +64,13 @@ async fn serve() -> anyhow::Result<()> {
         .with_context(|| format!("binding {bind}"))?;
     tracing::info!(version = holsdir_core::VERSION, %bind, webui, "holsdir listening");
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            tracing::info!("shutting down");
+            shutdown.cancel();
+        })
         .await?;
+    engine.shutdown().await;
     tracing::info!("shut down");
     Ok(())
 }

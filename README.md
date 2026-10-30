@@ -2,7 +2,7 @@
 
 A fast, lightweight, self-hosted download manager for share hosters. Rust backend, SQLite, optional Vue web UI. One Docker image or one static binary.
 
-> Early development: milestone M0 (foundation) is done. Downloads arrive in M1/M2. See the [design doc](https://claude.ai/artifact/HMCucWV1H1Dmc74XLao4Jn) and `docs/mockups/`.
+> Early development: M0 (foundation) and M1 (download engine) are done; hoster plugins arrive in M2. See the [design doc](https://claude.ai/artifact/HMCucWV1H1Dmc74XLao4Jn) and `docs/mockups/`.
 
 ## Run
 
@@ -44,8 +44,9 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/system
 | `make test`, `make lint` | Rust tests + clippy + fmt, Vue typecheck |
 | `make api` | Regenerate `web/openapi.json` and the TS client types after API changes |
 | `make build`, `make image` | Release binary with embedded UI / production image |
+| `cargo run -p holsdir-engine --example testserver` | Local file server for engine testing (range/no-range, throttling, drops, errors) |
 
-Layout: `crates/holsdir` (binary, embeds `web/dist`), `holsdir-api` (axum routes, auth, OpenAPI), `holsdir-db` (SQLite, migrations), `holsdir-core` (config, shared types), `web/` (Vue 3 + Vite + Tailwind).
+Layout: `crates/holsdir` (binary, embeds `web/dist`), `holsdir-api` (axum routes, auth, WebSocket, OpenAPI), `holsdir-engine` (scheduler, chunked downloads, rate limits), `holsdir-db` (SQLite, migrations), `holsdir-core` (config, settings, events, shared types), `web/` (Vue 3 + Vite + Tailwind).
 
 ## License
 

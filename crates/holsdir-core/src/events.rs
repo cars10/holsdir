@@ -1,0 +1,74 @@
+//! Events on the in-process bus. The WebSocket forwards them as JSON; hooks and stats
+//! subscribe to the same stream.
+
+use serde::Serialize;
+use tokio::sync::broadcast;
+use utoipa::ToSchema;
+
+use crate::model::{FileView, PackageView};
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    /// Full state; sent on connect and after a client fell behind.
+    Snapshot {
+        packages: Vec<PackageView>,
+        paused: bool,
+    },
+    /// A package was added or changed (priority, finished). Includes its files.
+    Package {
+        package: PackageView,
+    },
+    PackageRemoved {
+        id: i64,
+    },
+    /// A file's state changed (status, name, size, error...).
+    File {
+        file: FileView,
+    },
+    /// Periodic progress of running files.
+    Progress(Progress),
+    QueuePaused {
+        paused: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Progress {
+    /// Bytes/s across all downloads.
+    pub total_speed: u64,
+    pub files: Vec<FileProgress>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct FileProgress {
+    pub id: i64,
+    pub bytes_done: i64,
+    /// Bytes/s.
+    pub speed: u64,
+    pub connections: u32,
+}
+
+/// Sends never fail: no subscribers simply means nobody is listening.
+#[derive(Clone)]
+pub struct Bus(broadcast::Sender<Event>);
+
+impl Bus {
+    pub fn new() -> Self {
+        Self(broadcast::channel(1024).0)
+    }
+
+    pub fn send(&self, event: Event) {
+        let _ = self.0.send(event);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.0.subscribe()
+    }
+}
+
+impl Default for Bus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
