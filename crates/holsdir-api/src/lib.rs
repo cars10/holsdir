@@ -10,6 +10,7 @@ use utoipa_scalar::{Scalar, Servable};
 mod accounts;
 pub mod auth;
 mod error;
+mod extraction;
 mod packages;
 mod settings;
 mod state;
@@ -53,6 +54,7 @@ fn protected() -> OpenApiRouter<AppState> {
         .merge(tokens::router())
         .merge(packages::router())
         .merge(accounts::router())
+        .merge(extraction::router())
         .merge(settings::router())
         .merge(ws::router())
 }

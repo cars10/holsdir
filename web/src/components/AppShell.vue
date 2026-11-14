@@ -16,7 +16,7 @@ const nav = [
   { label: 'Add links', icon: 'add', to: '/add' },
   { label: 'Accounts', icon: 'accounts', to: '/accounts' },
   { label: 'History', icon: 'history' },
-  { label: 'Logs', icon: 'logs' },
+  { label: 'Logs', icon: 'logs', to: '/logs' },
   { label: 'Settings', icon: 'settings', to: '/settings' },
 ] as const
 

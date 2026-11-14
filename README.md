@@ -1,8 +1,10 @@
 # holsdir
 
+claude --resume d1621cd1-fa46-4477-a766-6ef97cc7ab21
+
 A fast, lightweight, self-hosted download manager for share hosters. Rust backend, SQLite, optional Vue web UI. One Docker image or one static binary.
 
-> Early development: M0 (foundation), M1 (download engine) and M2 (hosters, accounts, link intake) are done. Pre-release: the database schema may still be reset between milestones. See the [design doc](https://claude.ai/artifact/HMCucWV1H1Dmc74XLao4Jn) and `docs/mockups/`.
+> Early development: M0 (foundation), M1 (download engine), M2 (hosters, accounts, link intake) and M3 (extraction, hooks) are done. Pre-release: the database schema may still be reset between milestones. See the [design doc](https://claude.ai/artifact/HMCucWV1H1Dmc74XLao4Jn) and `docs/mockups/`.
 
 ## Run
 
@@ -31,15 +33,20 @@ Bootstrap settings come from environment variables, which override an optional `
 
 | Service | Premium | Free mode |
 | --- | --- | --- |
-| Rapidgator | account (email + password, API v2) | needs captcha — not supported |
 | 1fichier | API key (premium accounts) | yes (one file at a time, wait times) |
-| NitroFlare | email + premium key | needs captcha — not supported |
 | DDownload | username + password | needs captcha — not supported |
-| Real-Debrid | API token (covers many hosters) | — |
 
 Downloads are routed premium account → debrid → free mode. Accounts are checked when added and every 6 hours; credentials are encrypted with a key stored outside the database (`HOLSDIR_SECRET_KEY`, `HOLSDIR_SECRET_KEY_FILE`, or `<data dir>/secret.key` — back it up with the database).
 
 Added links are checked and grouped into packages in a staging area (Add links page) until confirmed; enable *auto confirm* in Settings or pass `autostart: true` to skip that. DLC containers can be uploaded there too.
+
+## Extraction and hooks
+
+Archives (multi-part RAR, split 7z/zip, single archives) are extracted as soon as all their parts are downloaded, archives inside archives too (default depth 5). Passwords are tried in this order: the package password, then the global list (Settings → Extraction), most recently successful first. Archive parts are deleted afterwards (or kept / moved to `.trash`). Archives with paths escaping the package folder are refused.
+
+Extraction uses 7-Zip (`7zz`, or `7z` with the RAR codec). The Docker image ships Debian's `7zip` + `7zip-rar`; for the standalone binary install 7-Zip yourself (e.g. `apt install 7zip 7zip-rar` from Debian non-free).
+
+Hooks run shell commands on events (package finished, extraction failed, …) — see [`examples/hooks`](examples/hooks) for the event list and ready-made scripts (ntfy, Sonarr/Radarr rescan, permissions).
 
 ## API
 
@@ -57,7 +64,7 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/system
 | `make run` / `make web` | Same without Docker, in two terminals |
 | `make test`, `make lint` | Rust tests + clippy + fmt, Vue typecheck |
 | `make api` | Regenerate `web/openapi.json` and the TS client types after API changes |
-| `cargo test -p holsdir-hosters --test live -- --ignored` | Live plugin canary; credentials via env or `.env.test` (see `crates/holsdir-hosters/tests/live.rs`) |
+| `cargo test -p holsdir-hosters --test live -- --ignored` | Live plugin tests against the real services; credentials via env or `.env.test` (see `crates/holsdir-hosters/tests/live.rs`) |
 | `make build`, `make image` | Release binary with embedded UI / production image |
 | `cargo run -p holsdir-engine --example testserver` | Local file server for engine testing (range/no-range, throttling, drops, errors) |
 

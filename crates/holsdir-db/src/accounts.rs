@@ -114,13 +114,15 @@ pub async fn update(db: &SqlitePool, id: &str, u: AccountUpdate<'_>) -> sqlx::Re
             secret_enc = COALESCE(?, secret_enc),
             enabled = COALESCE(?, enabled),
             priority = COALESCE(?, priority),
-            status = CASE WHEN ? THEN 'unchecked' ELSE status END
+            status = CASE WHEN ? THEN 'unchecked' ELSE status END,
+            plugin_state_enc = CASE WHEN ? THEN NULL ELSE plugin_state_enc END
          WHERE id = ?",
     )
     .bind(u.login)
     .bind(u.secret_enc)
     .bind(u.enabled)
     .bind(u.priority)
+    .bind(creds_changed)
     .bind(creds_changed)
     .bind(id)
     .execute(db)
@@ -134,6 +136,24 @@ pub async fn delete(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
         .execute(db)
         .await?;
     Ok(res.rows_affected() > 0)
+}
+
+/// The plugin's saved state for the account (encrypted), if any.
+pub async fn plugin_state(db: &SqlitePool, id: &str) -> sqlx::Result<Option<Vec<u8>>> {
+    Ok(sqlx::query_scalar("SELECT plugin_state_enc FROM accounts WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .flatten())
+}
+
+pub async fn set_plugin_state(db: &SqlitePool, id: &str, state_enc: Option<&[u8]>) -> sqlx::Result<()> {
+    sqlx::query("UPDATE accounts SET plugin_state_enc = ? WHERE id = ?")
+        .bind(state_enc)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 pub struct CheckResult<'a> {
@@ -209,6 +229,8 @@ mod tests {
         set_unavailable(&db, id, now() - 1, "quota").await.unwrap();
         assert!(get(&db, id).await.unwrap().unwrap().usable());
 
+        set_plugin_state(&db, id, Some(b"token")).await.unwrap();
+        assert_eq!(plugin_state(&db, id).await.unwrap().unwrap(), b"token");
         set_invalid(&db, id, "wrong password").await.unwrap();
         assert!(!get(&db, id).await.unwrap().unwrap().usable());
         // New credentials reset the status.
@@ -227,6 +249,8 @@ mod tests {
         let a = get(&db, id).await.unwrap().unwrap();
         assert_eq!((a.status, a.priority), (AccountStatus::Unchecked, 5));
         assert_eq!(secret(&db, id).await.unwrap().unwrap(), b"new");
+        // ...and drop what the plugin saved for the old ones.
+        assert_eq!(plugin_state(&db, id).await.unwrap(), None);
         assert!(delete(&db, id).await.unwrap());
     }
 }

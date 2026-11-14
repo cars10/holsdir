@@ -1,5 +1,13 @@
 //! DDownload (XFileSharing site): premium via website login cookies. Free mode needs a
 //! captcha (unsupported). One connection per file, per the site's limits.
+//!
+//! The site treats download managers differently by User-Agent: with JDownloader's, the
+//! login form has no Turnstile captcha (JDownloader's plugin sets it "re by admin"). So
+//! every request here goes out with that User-Agent instead of the shared browser one.
+//!
+//! Account info (expiry, traffic) comes from the JSON API the official app uses, not from
+//! the account page's HTML. That API needs no API key (which accounts only have as
+//! affiliates): a password login returns a device token.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -7,6 +15,7 @@ use std::sync::{LazyLock, Mutex};
 use async_trait::async_trait;
 use regex::Regex;
 
+use super::{cookies, location};
 use crate::{
     AccountInfo, Credentials, Ctx, DirectLink, FileInfo, HostError, HostResult, Hoster, Limits,
     ServiceInfo, ServiceKind, html,
@@ -18,29 +27,53 @@ static LINK: LazyLock<Regex> = LazyLock::new(|| {
 });
 static DIRECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)href="(https?://[a-z0-9.-]+(?::\d+)?/d/[^"]+)""#).unwrap());
-static EXPIRES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)Premium(?:\s+account)?\s+expire.*?(\d{1,2}\s+[A-Za-z]+\s+\d{4})").unwrap()
+static NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)class="dk-dl-name"[^>]*>\s*([^<]+?)\s*<"#).unwrap());
+static SIZE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)class="dk-dl-size"[^>]*>\s*([\d.,]+\s*[KMGT]?B)\s*<"#).unwrap()
 });
-static SIZE_CELL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)>\s*([\d.,]+\s*[KMGT]?B)\s*<").unwrap());
+
+/// Requests spent looking for the backend that holds a session before calling it expired.
+const BACKEND_ATTEMPTS: usize = 12;
+const USER_AGENT: &str = "JDownloader2";
 
 pub struct Ddownload {
     web: String,
+    /// Base URL of the app API.
+    api: String,
+    /// App API device token per account id. Persisted through [`Hoster::state`]: each API
+    /// login adds an entry to the account's "Apps and TVs" list on the site.
+    tokens: Mutex<HashMap<String, String>>,
+    /// Own client: like the shared one, but with [`USER_AGENT`].
+    ctx: Ctx,
     /// Login cookies per account id.
     sessions: Mutex<HashMap<String, String>>,
+    /// Backend affinity cookie (`srv=...`) per account. DDownload spreads requests over
+    /// several backends and only the one holding the session accepts it; browsers keep
+    /// this cookie, so we do too.
+    backends: Mutex<HashMap<String, String>>,
 }
 
 impl Default for Ddownload {
     fn default() -> Self {
-        Self::with_base("https://ddownload.com")
+        Self {
+            api: "https://api-v2.ddownload.com/api".into(),
+            ..Self::with_base("https://ddownload.com")
+        }
     }
 }
 
 impl Ddownload {
+    /// For tests: website at `web`, app API at `web/api`.
     pub fn with_base(web: &str) -> Self {
+        let web = web.trim_end_matches('/');
         Self {
-            web: web.trim_end_matches('/').into(),
+            web: web.into(),
+            api: format!("{web}/api"),
+            tokens: Mutex::default(),
+            ctx: Ctx::with_user_agent(USER_AGENT),
             sessions: Mutex::default(),
+            backends: Mutex::default(),
         }
     }
 
@@ -48,37 +81,160 @@ impl Ddownload {
         LINK.captures(url).map(|c| c[1].to_ascii_lowercase())
     }
 
+    /// One app API call; returns the whole JSON envelope (`status`, `msg`, `result`).
+    async fn api_call(&self, req: reqwest::RequestBuilder) -> HostResult<serde_json::Value> {
+        let body = req.header("Accept", "application/json").send().await?.text().await?;
+        serde_json::from_str(&body)
+            .map_err(|_| HostError::PluginBroken("ddownload: API answer is not JSON".into()))
+    }
+
+    async fn api_login(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<String> {
+        let form = [
+            ("login", creds.login.as_str()),
+            ("password", creds.secret.as_str()),
+            ("auth_mode", "device"),
+        ];
+        let res = self
+            .api_call(ctx.client.post(format!("{}/auth/login", self.api)).form(&form))
+            .await?;
+        let msg = res["msg"].as_str().unwrap_or("no message");
+        match (res["status"].as_i64(), res["result"]["device_token"].as_str()) {
+            (Some(200), Some(token)) if !token.is_empty() => {
+                self.tokens
+                    .lock()
+                    .unwrap()
+                    .insert(creds.account_id.clone(), token.into());
+                Ok(token.into())
+            }
+            (Some(403), _) => Err(HostError::AuthFailed("wrong username or password".into())),
+            _ => Err(HostError::Temporary(format!("ddownload: API login failed ({msg})"))),
+        }
+    }
+
+    async fn api_account_info(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo> {
+        let cached = self.tokens.lock().unwrap().get(&creds.account_id).cloned();
+        let mut fresh = cached.is_none();
+        let mut token = match cached {
+            Some(t) => t,
+            None => self.api_login(ctx, creds).await?,
+        };
+        let res = loop {
+            let url = format!("{}/account/info", self.api);
+            let res = self
+                .api_call(ctx.client.get(url).query(&[("dtoken", &token)]))
+                .await?;
+            match res["status"].as_i64() {
+                Some(200) => break res,
+                // Token revoked ("Sign out everywhere"): log in again once.
+                Some(403) if !fresh => {
+                    fresh = true;
+                    token = self.api_login(ctx, creds).await?;
+                }
+                _ => {
+                    let msg = res["msg"].as_str().unwrap_or("no message");
+                    return Err(HostError::Temporary(format!("ddownload: account info failed ({msg})")));
+                }
+            }
+        };
+        let info = &res["result"];
+        // Server local time read as UTC: an hour or two off, irrelevant for an expiry date.
+        let expires_at = info["premium_expire"].as_str().and_then(super::parse_datetime);
+        // Daily Ultimate traffic plus bought extra traffic, both in MB.
+        let mb = |key: &str| match &info[key] {
+            serde_json::Value::String(s) => s.parse::<i64>().ok(),
+            v => v.as_i64(),
+        };
+        let traffic_left = mb("traffic_left").map(|t| mb_to_bytes(t + mb("premium_traffic_left").unwrap_or(0)));
+        Ok(AccountInfo {
+            premium: expires_at.is_some_and(|e| e > super::now()),
+            expires_at,
+            traffic_left,
+        })
+    }
+
+    /// Submits the site's login form (with its hidden `token`/`rand` fields), like a browser.
     async fn login(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<String> {
+        let page_res = ctx.client.get(format!("{}/login", self.web)).send().await?;
+        let mut jar = cookies(&page_res);
+        let page = page_res.text().await?;
+        let form = html::forms(&page)
+            .into_iter()
+            .find(|f| f.inputs.get("op").is_some_and(|op| op == "login"));
+        let (action, mut inputs) = match form {
+            Some(f) => (f.action, f.inputs),
+            None => (
+                String::new(),
+                [("op".to_string(), "login".to_string())].into(),
+            ),
+        };
+        inputs.insert("login".into(), creds.login.clone());
+        inputs.insert("password".into(), creds.secret.clone());
+        let action = if action.starts_with("http") {
+            action
+        } else {
+            format!("{}/", self.web)
+        };
         let res = ctx
             .client
-            .post(format!("{}/", self.web))
-            .form(&[
-                ("op", "login"),
-                ("login", &creds.login),
-                ("password", &creds.secret),
-                ("redirect", ""),
-            ])
+            .post(action)
+            .header("Cookie", jar.join("; "))
+            .form(&inputs)
             .send()
             .await?;
-        let cookies: Vec<String> = res
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .filter_map(|v| v.to_str().ok()?.split(';').next().map(String::from))
-            .filter(|c| c.starts_with("xfss=") || c.starts_with("login="))
-            .collect();
-        if !cookies
-            .iter()
-            .any(|c| c.starts_with("xfss=") && c.len() > 5)
-        {
+        jar.extend(cookies(&res));
+        if !jar.iter().any(|c| c.starts_with("xfss=") && c.len() > 5) {
+            let body = res.text().await.unwrap_or_default();
+            // The site may demand a Cloudflare Turnstile check; we don't solve captchas.
+            if body.contains("cf-turnstile") && !body.to_lowercase().contains("incorrect") {
+                return Err(HostError::AccountUnavailable {
+                    secs: 3600,
+                    reason: "DDownload asked for a captcha at login".into(),
+                });
+            }
             return Err(HostError::AuthFailed("wrong username or password".into()));
         }
-        let cookie = cookies.join("; ");
+        let cookie = jar
+            .into_iter()
+            .filter(|c| c.starts_with("xfss=") || c.starts_with("login="))
+            .collect::<Vec<_>>()
+            .join("; ");
         self.sessions
             .lock()
             .unwrap()
             .insert(creds.account_id.clone(), cookie.clone());
         Ok(cookie)
+    }
+
+    fn with_backend(&self, creds: &Credentials, cookie: &str) -> String {
+        match self.backends.lock().unwrap().get(&creds.account_id) {
+            Some(srv) => format!("{cookie}; {srv}"),
+            None => cookie.to_string(),
+        }
+    }
+
+    /// Finds and pins the backend that knows the session, by asking for the account page.
+    /// `false` means no backend accepted the session: it really expired.
+    async fn pin_backend(&self, ctx: &Ctx, creds: &Credentials, cookie: &str) -> HostResult<bool> {
+        for attempt in 0..BACKEND_ATTEMPTS {
+            let res = ctx
+                .client
+                .get(format!("{}/?op=my_account", self.web))
+                .header("Cookie", self.with_backend(creds, cookie))
+                .send()
+                .await?;
+            let srv = cookies(&res).into_iter().find(|c| c.starts_with("srv="));
+            let page = if res.status().is_redirection() { String::new() } else { res.text().await? };
+            if logged_in(&page) {
+                if let Some(srv) = srv {
+                    self.backends.lock().unwrap().insert(creds.account_id.clone(), srv);
+                }
+                return Ok(true);
+            }
+            // Wrong backend (or expired): forget the pin and let the next try land elsewhere.
+            self.backends.lock().unwrap().remove(&creds.account_id);
+            tracing::debug!(attempt, "ddownload: session not accepted by this backend");
+        }
+        Ok(false)
     }
 
     async fn session(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<String> {
@@ -101,29 +257,18 @@ impl Ddownload {
         cookie: &str,
     ) -> HostResult<Option<DirectLink>> {
         let page_url = format!("{}/{id}", self.web);
-        let res = ctx
-            .client
-            .get(&page_url)
-            .header("Cookie", cookie)
-            .send()
-            .await?;
+        let res = ctx.client.get(&page_url).header("Cookie", cookie).send().await?;
         if let Some(loc) = location(&res) {
-            return Ok(Some(direct(loc, cookie)));
+            return self.follow(ctx, loc, cookie).await.map(Some);
         }
         let page = res.text().await?;
         page_errors(&page)?;
-        let Some(form) = html::forms(&page)
+        // The file page looks the same with and without a session; only the answer to the
+        // download form tells them apart (premium: redirect to the file server).
+        let form = html::forms(&page)
             .into_iter()
             .find(|f| f.inputs.get("op").is_some_and(|op| op == "download2"))
-        else {
-            // No form: either the session is gone (login page) or the layout changed.
-            if page.contains("op=login") || page.contains("name=\"password\"") {
-                return Ok(None);
-            }
-            return Err(HostError::PluginBroken(
-                "ddownload: download form not found".into(),
-            ));
-        };
+            .ok_or_else(|| HostError::PluginBroken("ddownload: download form not found".into()))?;
         let res = ctx
             .client
             .post(&page_url)
@@ -132,33 +277,109 @@ impl Ddownload {
             .send()
             .await?;
         if let Some(loc) = location(&res) {
-            return Ok(Some(direct(loc, cookie)));
+            return self.follow(ctx, loc, cookie).await.map(Some);
         }
         let body = res.text().await?;
+        if let Some(c) = DIRECT.captures(&body) {
+            return Ok(Some(direct(html::decode_entities(&c[1]), cookie)));
+        }
+        // The free-download page (countdown/captcha): the session is gone or not premium.
+        if body.contains("Countdown") || body.contains("cf-turnstile") || body.contains("h-captcha") {
+            let account = ctx
+                .client
+                .get(format!("{}/?op=my_account", self.web))
+                .header("Cookie", cookie)
+                .send()
+                .await?
+                .text()
+                .await?;
+            if !logged_in(&account) {
+                return Ok(None);
+            }
+            return Err(HostError::PremiumRequired);
+        }
         page_errors(&body)?;
-        DIRECT
-            .captures(&body)
-            .map(|c| Some(direct(html::decode_entities(&c[1]), cookie)))
-            .ok_or_else(|| HostError::PluginBroken("ddownload: direct link not found".into()))
+        // Seen occasionally right after another link was generated; retrying soon works.
+        Err(HostError::Temporary(format!(
+            "ddownload: no download link in response ({})",
+            title(&body)
+        )))
+    }
+
+    /// Follows redirects within ddownload.com until a file server URL appears.
+    async fn follow(&self, ctx: &Ctx, mut loc: String, cookie: &str) -> HostResult<DirectLink> {
+        let own_host = url::Url::parse(&self.web).ok().and_then(|u| u.host_str().map(String::from));
+        for _ in 0..4 {
+            let abs = url::Url::parse(&self.web)
+                .and_then(|base| base.join(&loc))
+                .map_err(|_| HostError::PluginBroken(format!("ddownload: bad redirect {loc}")))?;
+            if abs.host_str().map(String::from) != own_host || abs.path().contains("/d/") {
+                return Ok(direct(abs.to_string(), cookie));
+            }
+            let res = ctx.client.get(abs.as_str()).header("Cookie", cookie).send().await?;
+            match location(&res) {
+                Some(next) => loc = next,
+                None => {
+                    let body = res.text().await?;
+                    page_errors(&body)?;
+                    return DIRECT
+                        .captures(&body)
+                        .map(|c| direct(html::decode_entities(&c[1]), cookie))
+                        .ok_or_else(|| {
+                            HostError::Temporary(format!("ddownload: no download link after redirect ({})", title(&body)))
+                        });
+                }
+            }
+        }
+        Err(HostError::Temporary("ddownload: too many redirects".into()))
     }
 }
 
-fn location(res: &reqwest::Response) -> Option<String> {
-    res.status()
-        .is_redirection()
-        .then(|| {
-            res.headers()
-                .get("location")?
-                .to_str()
-                .ok()
-                .map(String::from)
+/// The page title, for error messages.
+fn title(html: &str) -> String {
+    html.split_once("<title>")
+        .and_then(|(_, t)| t.split_once("</title>"))
+        .map(|(t, _)| t.trim().chars().take(80).collect())
+        .unwrap_or_else(|| "no title".into())
+}
+
+impl Ddownload {
+    async fn check_page(&self, ctx: &Ctx, url: &str) -> HostResult<FileInfo> {
+        let Some(id) = Self::file_id(url) else {
+            return Ok(FileInfo {
+                online: Some(false),
+                ..Default::default()
+            });
+        };
+        let page = ctx
+            .client
+            .get(format!("{}/{id}", self.web))
+            .send()
+            .await?
+            .text()
+            .await?;
+        // Deleted files answer 200 with an error page.
+        if page.contains("File Not Found") || page.contains("no longer available") {
+            return Ok(FileInfo {
+                online: Some(false),
+                ..Default::default()
+            });
+        }
+        let name = NAME.captures(&page).map(|c| html::decode_entities(&c[1]));
+        let size = SIZE.captures(&page).and_then(|c| html::parse_size(&c[1]));
+        Ok(FileInfo {
+            online: name.as_ref().map(|_| true),
+            name,
+            size,
+            md5: None,
         })
-        .flatten()
+    }
 }
 
 fn direct(url: String, cookie: &str) -> DirectLink {
     let mut d = DirectLink::new(url, 1);
     d.headers.push(("Cookie".into(), cookie.into()));
+    d.headers.push(("User-Agent".into(), USER_AGENT.into()));
     d
 }
 
@@ -212,108 +433,69 @@ impl Hoster for Ddownload {
         }
     }
 
-    async fn check(&self, ctx: &Ctx, urls: &[String]) -> Vec<HostResult<FileInfo>> {
-        let list = urls
-            .iter()
-            .map(|u| self.normalize(u))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let page = async {
-            let res = ctx
-                .client
-                .post(format!("{}/", self.web))
-                .form(&[
-                    ("op", "checkfiles"),
-                    ("process", "Check URLs"),
-                    ("list", &list),
-                ])
-                .send()
-                .await?;
-            Ok::<_, HostError>(res.text().await?)
+    /// DDownload has no public link checker, so each file page is read.
+    async fn check(&self, _ctx: &Ctx, urls: &[String]) -> Vec<HostResult<FileInfo>> {
+        let ctx = &self.ctx;
+        let mut out = Vec::with_capacity(urls.len());
+        for url in urls {
+            out.push(self.check_page(ctx, url).await);
         }
-        .await;
-        urls.iter()
-            .map(|u| {
-                let page = page.as_ref().map_err(Clone::clone)?;
-                let id = Self::file_id(u).unwrap_or_default();
-                // Each link gets a table row: <tr><td>link</td><td ...>Found|Not found</td><td>size</td></tr>
-                let row = page
-                    .split("<tr")
-                    .find(|r| r.to_ascii_lowercase().contains(&id))
-                    .unwrap_or("");
-                let lower = row.to_ascii_lowercase();
-                let online = if lower.contains("not found") {
-                    Some(false)
-                } else if lower.contains("found") {
-                    Some(true)
-                } else {
-                    None
-                };
-                let size = SIZE_CELL
-                    .captures(row)
-                    .and_then(|c| html::parse_size(&c[1]));
-                Ok(FileInfo {
-                    online,
-                    size,
-                    name: None,
-                    md5: None,
-                })
-            })
-            .collect()
+        out
     }
 
-    async fn account_info(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo> {
-        let cookie = self.login(ctx, creds).await?;
-        let page = ctx
-            .client
-            .get(format!("{}/?op=my_account", self.web))
-            .header("Cookie", &cookie)
-            .send()
-            .await?
-            .text()
-            .await?;
-        let expires_at = EXPIRES
-            .captures(&page)
-            .and_then(|c| parse_day_month_year(&c[1]));
-        Ok(AccountInfo {
-            premium: expires_at.is_some_and(|e| e > super::now()),
-            expires_at,
-            traffic_left: None,
-        })
+    async fn account_info(&self, _ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo> {
+        let ctx = &self.ctx;
+        self.api_account_info(ctx, creds).await
+    }
+
+    fn state(&self, account_id: &str) -> Option<String> {
+        self.tokens.lock().unwrap().get(account_id).cloned()
+    }
+
+    fn restore_state(&self, account_id: &str, state: Option<&str>) {
+        let mut tokens = self.tokens.lock().unwrap();
+        match state {
+            Some(token) => tokens.insert(account_id.into(), token.into()),
+            None => tokens.remove(account_id),
+        };
     }
 
     async fn resolve(
         &self,
-        ctx: &Ctx,
+        _ctx: &Ctx,
         url: &str,
         creds: Option<&Credentials>,
         _password: Option<&str>,
     ) -> HostResult<DirectLink> {
+        let ctx = &self.ctx;
         let Some(creds) = creds else {
             return Err(HostError::CaptchaRequired);
         };
         let id = Self::file_id(url).ok_or(HostError::Offline)?;
         let cookie = self.session(ctx, creds).await?;
-        if let Some(link) = self.try_resolve(ctx, &id, &cookie).await? {
+        if self.pin_backend(ctx, creds, &cookie).await?
+            && let Some(link) = self.try_resolve(ctx, &id, &self.with_backend(creds, &cookie)).await?
+        {
             return Ok(link);
         }
         // Session expired: log in again once.
+        let rejected = || HostError::AuthFailed("session rejected after login".into());
         let cookie = self.login(ctx, creds).await?;
-        self.try_resolve(ctx, &id, &cookie)
+        if !self.pin_backend(ctx, creds, &cookie).await? {
+            return Err(rejected());
+        }
+        self.try_resolve(ctx, &id, &self.with_backend(creds, &cookie))
             .await?
-            .ok_or_else(|| HostError::AuthFailed("session rejected after login".into()))
+            .ok_or_else(rejected)
     }
 }
 
-/// "12 March 2027" -> unix seconds.
-fn parse_day_month_year(s: &str) -> Option<i64> {
-    const MONTHS: [&str; 12] = [
-        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
-    ];
-    let mut p = s.split_whitespace();
-    let day: u32 = p.next()?.parse().ok()?;
-    let month = p.next()?.to_ascii_lowercase();
-    let m = MONTHS.iter().position(|x| month.starts_with(x))? + 1;
-    let year: u32 = p.next()?.parse().ok()?;
-    super::parse_datetime(&format!("{year:04}-{m:02}-{day:02}"))
+/// The site counts traffic in MB and shows MB/1000 as GB; pyLoad converts it the same way.
+fn mb_to_bytes(mb: i64) -> i64 {
+    mb * (1 << 30) / 1000
+}
+
+/// Logged-in pages link to the logout action.
+fn logged_in(page: &str) -> bool {
+    page.contains("op=logout") || page.contains("/logout")
 }

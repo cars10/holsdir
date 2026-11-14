@@ -233,21 +233,15 @@ async fn packages_and_settings() {
         json_req(
             "POST",
             "/api/v1/packages",
-            json!({"urls": ["ftp://x/y", "http://127.0.0.1:9/a/f.bin"]}),
+            json!({"urls": ["ftp://x/y"]}),
         ),
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "{body}");
     assert_eq!(body["packages"].as_array().unwrap().len(), 0);
-    assert_eq!(body["rejected"].as_array().unwrap().len(), 2);
+    assert_eq!(body["rejected"].as_array().unwrap().len(), 1);
 
-    // With direct links allowed, pasted text becomes a staged package.
-    let (s, _, _) = send(
-        &app,
-        json_req("PATCH", "/api/v1/settings", json!({"direct_http": true})),
-    )
-    .await;
-    assert_eq!(s, StatusCode::OK);
+    // Plain http links need no plugin: pasted text becomes a staged package.
     // Port 9 (discard) refuses connections, so the file just retries in the background.
     let text =
         "part 1: http://127.0.0.1:9/a/Show.part1.rar\npart 2: http://127.0.0.1:9/a/Show.part2.rar";
@@ -384,13 +378,7 @@ async fn services_and_account_validation() {
         .collect();
     assert_eq!(
         ids,
-        [
-            "rapidgator",
-            "1fichier",
-            "nitroflare",
-            "ddownload",
-            "realdebrid"
-        ]
+        ["1fichier", "ddownload"]
     );
 
     let (s, _, _) = send(
@@ -408,21 +396,21 @@ async fn services_and_account_validation() {
         json_req(
             "POST",
             "/api/v1/accounts",
-            json!({"service": "realdebrid", "secret": " "}),
+            json!({"service": "1fichier", "secret": " "}),
         ),
     )
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "API token is required");
+    assert_eq!(body["error"], "API key is required");
     let (s, _, body) = send(
         &app,
         json_req(
             "POST",
             "/api/v1/accounts",
-            json!({"service": "rapidgator", "secret": "pw"}),
+            json!({"service": "ddownload", "secret": "pw"}),
         ),
     )
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "Email is required");
+    assert_eq!(body["error"], "Username is required");
 }

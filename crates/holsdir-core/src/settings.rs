@@ -21,11 +21,59 @@ pub struct Settings {
     pub progress_interval_ms: u64,
     /// Confirm added links right away instead of staging them for review.
     pub auto_confirm: bool,
-    /// Accept plain http(s) links from hosts without a plugin.
-    pub direct_http: bool,
+    /// Extract archives automatically once all their parts are downloaded.
+    pub extract: bool,
+    /// What happens to archive parts after a successful extraction.
+    pub extract_cleanup: Cleanup,
+    /// How deep archives inside archives are extracted (0 = only downloaded ones).
+    pub extract_max_depth: u32,
+    pub max_parallel_extractions: u32,
+    /// Shell commands run on events (see examples/hooks).
+    pub hooks: Vec<Hook>,
+    /// Hook processes are killed after this long.
+    pub hook_timeout_secs: u64,
     /// Per-hoster limits, keyed by hoster id. They apply inside the global limits.
     pub hosters: BTreeMap<String, HosterLimits>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Cleanup {
+    /// Delete archive parts.
+    Delete,
+    /// Keep everything.
+    Keep,
+    /// Move parts to `<download dir>/.trash/<package dir>`.
+    Trash,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct Hook {
+    /// Event name (e.g. `package_finished`) or `*` for all events.
+    pub event: String,
+    /// Run with `sh -c`; context in `HOLSDIR_*` env vars and JSON on stdin.
+    pub command: String,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+/// Events hooks can subscribe to.
+pub const HOOK_EVENTS: &[&str] = &[
+    "links_added",
+    "package_queued",
+    "download_started",
+    "file_done",
+    "download_done",
+    "extraction_done",
+    "extraction_failed",
+    "package_finished",
+    "package_failed",
+    "queue_empty",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct HosterLimits {
@@ -44,7 +92,12 @@ impl Default for Settings {
             max_retries: 5,
             progress_interval_ms: 1000,
             auto_confirm: false,
-            direct_http: false,
+            extract: true,
+            extract_cleanup: Cleanup::Delete,
+            extract_max_depth: 5,
+            max_parallel_extractions: 1,
+            hooks: Vec::new(),
+            hook_timeout_secs: 600,
             hosters: BTreeMap::new(),
         }
     }
@@ -60,6 +113,23 @@ impl Settings {
         }
         if !(250..=4000).contains(&self.progress_interval_ms) {
             return Err("progress_interval_ms must be 250-4000".into());
+        }
+        if !(1..=8).contains(&self.max_parallel_extractions) {
+            return Err("max_parallel_extractions must be 1-8".into());
+        }
+        if self.extract_max_depth > 10 {
+            return Err("extract_max_depth must be at most 10".into());
+        }
+        if !(1..=86400).contains(&self.hook_timeout_secs) {
+            return Err("hook_timeout_secs must be 1-86400".into());
+        }
+        for h in &self.hooks {
+            if h.event != "*" && !HOOK_EVENTS.contains(&h.event.as_str()) {
+                return Err(format!("unknown hook event: {}", h.event));
+            }
+            if h.command.trim().is_empty() {
+                return Err("hook command must not be empty".into());
+            }
         }
         if self.max_retries > 100 {
             return Err("max_retries must be at most 100".into());

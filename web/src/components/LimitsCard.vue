@@ -14,9 +14,9 @@ onMounted(async () => {
 async function save() {
   if (!form.value) return
   error.value = null
-  const { max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm, direct_http } = form.value
+  const { max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm } = form.value
   const { data, error: err } = await api.PATCH('/api/v1/settings', {
-    body: { max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm, direct_http },
+    body: { max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm },
   })
   if (err) {
     error.value = errorMessage(err)
@@ -48,7 +48,6 @@ const fields = [
     </div>
     <div class="flex flex-col gap-2 px-4 pb-4 text-muted">
       <label class="flex items-center gap-2"><input v-model="form.auto_confirm" type="checkbox" class="accent-accent" /> Start added links immediately (skip review)</label>
-      <label class="flex items-center gap-2"><input v-model="form.direct_http" type="checkbox" class="accent-accent" /> Accept plain http(s) links from hosts without a plugin</label>
     </div>
     <div class="flex items-center gap-3 px-4 pb-4">
       <button class="btn btn-primary">Save</button>

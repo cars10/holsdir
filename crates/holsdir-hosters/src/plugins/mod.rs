@@ -1,37 +1,26 @@
 mod ddownload;
 mod direct;
-mod nitroflare;
 mod onefichier;
-mod rapidgator;
-mod realdebrid;
 
 use std::sync::Arc;
 
 pub use ddownload::Ddownload;
 pub use direct::Direct;
-pub use nitroflare::Nitroflare;
 pub use onefichier::OneFichier;
-pub use rapidgator::Rapidgator;
-pub use realdebrid::RealDebrid;
 
 use crate::Registry;
 
-/// The built-in plugins. `direct_http` adds a catch-all plugin for plain http(s) links.
-pub fn registry(direct_http: bool) -> Registry {
+/// The built-in plugins. `Direct` comes last: it takes any http(s) link the others don't.
+pub fn registry() -> Registry {
     let onefichier = Arc::new(OneFichier::default());
-    let mut hosters: Vec<Arc<dyn crate::Hoster>> = vec![
-        Arc::new(Rapidgator::default()),
-        onefichier.clone(),
-        Arc::new(Nitroflare::default()),
-        Arc::new(Ddownload::default()),
-    ];
-    if direct_http {
-        hosters.push(Arc::new(Direct));
-    }
     Registry {
-        hosters,
+        hosters: vec![
+            onefichier.clone(),
+            Arc::new(Ddownload::default()),
+            Arc::new(Direct),
+        ],
         crawlers: vec![onefichier],
-        debrids: vec![Arc::new(RealDebrid::default())],
+        debrids: vec![],
     }
 }
 
@@ -73,6 +62,29 @@ pub(crate) fn now() -> i64 {
 /// Value as u64 whether the JSON has a number or a numeric string.
 pub(crate) fn json_u64(v: &serde_json::Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.trim().parse().ok())
+}
+
+/// `name=value` pairs from Set-Cookie headers.
+pub(crate) fn cookies(res: &reqwest::Response) -> Vec<String> {
+    res.headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok()?.split(';').next().map(String::from))
+        .collect()
+}
+
+/// The redirect target, if the response is a redirect.
+pub(crate) fn location(res: &reqwest::Response) -> Option<String> {
+    res.status()
+        .is_redirection()
+        .then(|| {
+            res.headers()
+                .get("location")?
+                .to_str()
+                .ok()
+                .map(String::from)
+        })
+        .flatten()
 }
 
 #[cfg(test)]

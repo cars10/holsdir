@@ -95,6 +95,11 @@ pub async fn list_packages(db: &SqlitePool) -> sqlx::Result<Vec<PackageView>> {
             packages[i].files.push(f);
         }
     }
+    for a in crate::archives::all(db).await? {
+        if let Some(&i) = index.get(&a.package_id) {
+            packages[i].archives.push(a);
+        }
+    }
     Ok(packages)
 }
 
@@ -109,6 +114,7 @@ pub async fn get_package(db: &SqlitePool, id: &str) -> sqlx::Result<Option<Packa
         return Ok(None);
     };
     p.files = package_files(db, id).await?;
+    p.archives = crate::archives::for_package(db, id).await?;
     Ok(Some(p))
 }
 

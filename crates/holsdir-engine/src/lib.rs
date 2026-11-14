@@ -5,8 +5,11 @@
 mod accounts;
 mod bucket;
 mod error;
+pub mod extract;
+mod hooks;
 pub mod http;
 mod intake;
+mod package;
 mod router;
 mod scheduler;
 mod transfer;
@@ -48,15 +51,18 @@ pub struct EngineConfig {
     pub vault: Vault,
     /// JDownloader's DLC key service; overridable for tests.
     pub dlc_service: String,
+    /// 7-Zip for extraction; `None` disables extraction.
+    pub sevenzip: Option<extract::sevenzip::SevenZip>,
 }
 
 impl EngineConfig {
     pub fn new(download_dir: PathBuf, vault: Vault) -> Self {
         Self {
             download_dir,
-            registry: holsdir_hosters::registry(true),
+            registry: holsdir_hosters::registry(),
             vault,
             dlc_service: holsdir_hosters::dlc::SERVICE_URL.into(),
+            sevenzip: extract::sevenzip::SevenZip::find(),
         }
     }
 }
@@ -87,6 +93,8 @@ struct Inner {
     global_bucket: Arc<Bucket>,
     hoster_buckets: Mutex<HashMap<String, Arc<Bucket>>>,
     router: router::RouterState,
+    sevenzip: Option<extract::sevenzip::SevenZip>,
+    extract: extract::ExtractState,
 }
 
 impl Inner {
@@ -131,6 +139,20 @@ impl Inner {
     fn wake(&self) {
         let _ = self.cmd.send(Cmd::Wake);
     }
+
+    /// Where the package's files are right now.
+    fn package_dir(&self, p: &PackageView) -> PathBuf {
+        match p.finished_at {
+            Some(_) => self.download_dir.join(&p.dir_name),
+            None => self.incomplete_dir().join(&p.dir_name),
+        }
+    }
+
+    async fn log(&self, package_id: Option<&str>, level: &str, message: &str) {
+        if let Err(err) = holsdir_db::log::add(&self.db, package_id, level, message).await {
+            tracing::warn!("writing package log: {err}");
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -142,6 +164,10 @@ impl Engine {
     /// Recovers state from the database and starts the scheduler and account checks.
     pub async fn start(db: SqlitePool, bus: Bus, cfg: EngineConfig) -> Result<Self, EngineError> {
         db::reset_running(&db).await?;
+        holsdir_db::archives::reset_running(&db).await?;
+        if cfg.sevenzip.is_none() {
+            tracing::warn!("7-Zip (7zz or 7z) not found in PATH: archives won't be extracted");
+        }
         let settings = holsdir_db::settings::load(&db).await?;
         let download_dir = cfg.download_dir;
         tokio::fs::create_dir_all(download_dir.join(".incomplete"))
@@ -164,9 +190,12 @@ impl Engine {
             cmd: tx,
             hoster_buckets: Mutex::default(),
             router: router::RouterState::default(),
+            sevenzip: cfg.sevenzip,
+            extract: extract::ExtractState::default(),
         });
         tokio::spawn(scheduler::Scheduler::new(inner.clone()).run(rx));
         tokio::spawn(accounts::check_loop(Arc::downgrade(&inner)));
+        tokio::spawn(extract::worker(Arc::downgrade(&inner)));
         let engine = Self { inner };
         engine.inner.wake();
         Ok(engine)
@@ -219,6 +248,9 @@ impl Engine {
             return Err(EngineError::Invalid("package is not staged".into()));
         }
         self.inner.emit_package(id).await;
+        if let Ok(p) = self.package(id).await {
+            hooks::fire(&self.inner, "package_queued", Some(&p), &[]);
+        }
         self.inner.wake();
         Ok(())
     }
@@ -291,6 +323,59 @@ impl Engine {
             true => Ok(()),
             false => Err(EngineError::NotFound),
         }
+    }
+
+    /// Retries failed or password-blocked extractions, optionally with a new password.
+    pub async fn retry_extraction(
+        &self,
+        id: &str,
+        password: Option<&str>,
+    ) -> Result<(), EngineError> {
+        self.package(id).await?;
+        if let Some(pw) = password.map(str::trim).filter(|p| !p.is_empty()) {
+            db::set_package_password(&self.inner.db, id, Some(pw)).await?;
+        }
+        if holsdir_db::archives::retry_package(&self.inner.db, id).await? == 0 {
+            return Err(EngineError::Invalid("no failed extraction to retry".into()));
+        }
+        self.inner.emit_package(id).await;
+        self.inner.extract.notify.notify_one();
+        Ok(())
+    }
+
+    pub async fn passwords(&self) -> Result<Vec<String>, EngineError> {
+        Ok(holsdir_db::archives::passwords(&self.inner.db).await?)
+    }
+
+    pub async fn set_passwords(&self, list: Vec<String>) -> Result<Vec<String>, EngineError> {
+        let mut clean: Vec<String> = Vec::new();
+        for p in list
+            .into_iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+        {
+            if !clean.contains(&p) {
+                clean.push(p);
+            }
+        }
+        holsdir_db::archives::set_passwords(&self.inner.db, &clean).await?;
+        self.passwords().await
+    }
+
+    pub async fn log(
+        &self,
+        package_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<holsdir_core::model::LogEntry>, EngineError> {
+        Ok(holsdir_db::log::list(&self.inner.db, package_id, limit.clamp(1, 1000)).await?)
+    }
+
+    /// The 7-Zip binary in use, if any.
+    pub fn extractor(&self) -> Option<String> {
+        self.inner
+            .sevenzip
+            .as_ref()
+            .map(|t| t.path.display().to_string())
     }
 
     /// Stops all transfers, saving their progress, and ends the scheduler.

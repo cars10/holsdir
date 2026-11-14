@@ -140,6 +140,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The log across all packages, newest first. */
+        get: operations["log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/packages": {
         parameters: {
             query?: never;
@@ -193,6 +210,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/packages/{id}/extract": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retries failed or password-blocked extractions of a package. */
+        post: operations["retry_extraction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/packages/{id}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A package's log, newest first: downloads, extraction, hook output. */
+        get: operations["package_log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/packages/{id}/pause": {
         parameters: {
             query?: never;
@@ -221,6 +272,24 @@ export interface paths {
         put?: never;
         /** Queues paused and failed files again. */
         post: operations["resume_package"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/passwords": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The archive password list, most useful first. */
+        get: operations["get_passwords"];
+        /** Replaces the archive password list (usage statistics of kept passwords are preserved). */
+        put: operations["set_passwords"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -367,7 +436,7 @@ export interface components {
             priority?: number;
             /** @description Password, API key or token, depending on the service. */
             secret: string;
-            /** @description Service id from `GET /services`, e.g. "rapidgator" or "realdebrid". */
+            /** @description Service id from `GET /services`, e.g. "1fichier" or "ddownload". */
             service: string;
         };
         AccountPatch: {
@@ -404,6 +473,27 @@ export interface components {
             last_used_at?: number | null;
             name: string;
         };
+        /** @enum {string} */
+        ArchiveStatus: "pending" | "extracting" | "done" | "failed" | "needs_password";
+        ArchiveView: {
+            /** Format: int64 */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description 0 = downloaded archive, 1+ = found inside another archive.
+             */
+            depth: number;
+            error?: string | null;
+            /** Format: int64 */
+            finished_at?: number | null;
+            /** @description First part, relative to the package directory. */
+            first_part: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            package_id: string;
+            status: components["schemas"]["ArchiveStatus"];
+        };
         AuthStatus: {
             /** @description False when auth is disabled via `HOLSDIR_AUTH=disabled`. */
             auth_enabled: boolean;
@@ -411,6 +501,8 @@ export interface components {
             /** @description True until the admin password has been set. */
             setup_required: boolean;
         };
+        /** @enum {string} */
+        Cleanup: "delete" | "keep" | "trash";
         CreateTokenRequest: {
             name: string;
         };
@@ -446,6 +538,19 @@ export interface components {
             paused: boolean;
             /** @enum {string} */
             type: "queue_paused";
+        } | {
+            archive: components["schemas"]["ArchiveView"];
+            /** @enum {string} */
+            type: "archive";
+        } | {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            package_id: string;
+            /** Format: int32 */
+            percent: number;
+            /** @enum {string} */
+            type: "archive_progress";
         };
         FileProgress: {
             /** Format: int64 */
@@ -486,7 +591,7 @@ export interface components {
              * @description Unix seconds; set while `waiting`.
              */
             retry_at?: number | null;
-            /** @description How the last attempt was routed: an account's service id ("rapidgator", "realdebrid") or "free". */
+            /** @description How the last attempt was routed: an account's service id ("1fichier", "ddownload") or "free". */
             route?: string | null;
             /**
              * Format: int64
@@ -495,6 +600,13 @@ export interface components {
             size?: number | null;
             status: components["schemas"]["FileStatus"];
             url: string;
+        };
+        Hook: {
+            /** @description Run with `sh -c`; context in `HOLSDIR_*` env vars and JSON on stdin. */
+            command: string;
+            enabled?: boolean;
+            /** @description Event name (e.g. `package_finished`) or `*` for all events. */
+            event: string;
         };
         HosterLimits: {
             /** Format: int32 */
@@ -510,10 +622,21 @@ export interface components {
             /** @description Links that were not added, with the reason. */
             rejected: components["schemas"]["Rejected"][];
         };
+        LogEntry: {
+            /** @description info | warn | error | hook */
+            level: string;
+            message: string;
+            /** Format: uuid */
+            package_id?: string | null;
+            /** Format: int64 */
+            ts: number;
+        };
         LoginRequest: {
             password: string;
         };
         PackageView: {
+            /** @description Archive sets found in this package and their extraction state. */
+            archives: components["schemas"]["ArchiveView"][];
             /** Format: int64 */
             created_at: number;
             /** @description Directory name below the download dir. */
@@ -544,6 +667,10 @@ export interface components {
             reason: string;
             url: string;
         };
+        RetryExtraction: {
+            /** @description Saved as the package password before retrying. */
+            password?: string | null;
+        };
         /** @description Describes a service for the UI: what the account fields mean, what is supported. */
         ServiceInfo: {
             id: string;
@@ -565,10 +692,29 @@ export interface components {
              */
             auto_confirm: boolean;
             /**
-             * @description Accept plain http(s) links from hosts without a plugin.
-             * @default false
+             * @description Extract archives automatically once all their parts are downloaded.
+             * @default true
              */
-            direct_http: boolean;
+            extract: boolean;
+            /** @default delete */
+            extract_cleanup: components["schemas"]["Cleanup"];
+            /**
+             * Format: int32
+             * @description How deep archives inside archives are extracted (0 = only downloaded ones).
+             * @default 5
+             */
+            extract_max_depth: number;
+            /**
+             * Format: int64
+             * @description Hook processes are killed after this long.
+             * @default 600
+             */
+            hook_timeout_secs: number;
+            /**
+             * @description Shell commands run on events (see examples/hooks).
+             * @default []
+             */
+            hooks: components["schemas"]["Hook"][];
             /**
              * @description Per-hoster limits, keyed by hoster id. They apply inside the global limits.
              * @default {}
@@ -587,6 +733,11 @@ export interface components {
              * @default 3
              */
             max_parallel_downloads: number;
+            /**
+             * Format: int32
+             * @default 1
+             */
+            max_parallel_extractions: number;
             /**
              * Format: int32
              * @description Retries for temporary errors before a file fails.
@@ -617,7 +768,13 @@ export interface components {
          */
         SettingsPatch: {
             auto_confirm?: boolean | null;
-            direct_http?: boolean | null;
+            extract?: boolean | null;
+            extract_cleanup?: null | components["schemas"]["Cleanup"];
+            /** Format: int32 */
+            extract_max_depth?: number | null;
+            /** Format: int64 */
+            hook_timeout_secs?: number | null;
+            hooks?: components["schemas"]["Hook"][] | null;
             hosters?: {
                 [key: string]: components["schemas"]["HosterLimits"];
             } | null;
@@ -625,6 +782,8 @@ export interface components {
             max_conns_per_file?: number | null;
             /** Format: int32 */
             max_parallel_downloads?: number | null;
+            /** Format: int32 */
+            max_parallel_extractions?: number | null;
             /** Format: int32 */
             max_retries?: number | null;
             paused?: boolean | null;
@@ -640,6 +799,8 @@ export interface components {
         };
         SystemInfo: {
             auth_enabled: boolean;
+            /** @description The 7-Zip binary used for extraction; null if none was found. */
+            extractor?: string | null;
             /** Format: int64 */
             uptime_secs: number;
             version: string;
@@ -939,6 +1100,28 @@ export interface operations {
             };
         };
     };
+    log: {
+        parameters: {
+            query?: {
+                /** @description Default 200, at most 1000. */
+                limit?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogEntry"][];
+                };
+            };
+        };
+    };
     list_packages: {
         parameters: {
             query?: never;
@@ -1116,6 +1299,69 @@ export interface operations {
             };
         };
     };
+    retry_extraction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryExtraction"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    package_log: {
+        parameters: {
+            query?: {
+                /** @description Default 200, at most 1000. */
+                limit?: number | null;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogEntry"][];
+                };
+            };
+        };
+    };
     pause_package: {
         parameters: {
             query?: never;
@@ -1166,6 +1412,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_passwords: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
+                };
+            };
+        };
+    };
+    set_passwords: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": string[];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
                 };
             };
         };

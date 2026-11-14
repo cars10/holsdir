@@ -47,7 +47,7 @@ pub struct FileView {
     pub error: Option<String>,
     /// Link check result; null = not checked (yet).
     pub online: Option<bool>,
-    /// How the last attempt was routed: an account's service id ("rapidgator", "realdebrid") or "free".
+    /// How the last attempt was routed: an account's service id ("1fichier", "ddownload") or "free".
     pub route: Option<String>,
 }
 
@@ -66,4 +66,52 @@ pub struct PackageView {
     pub staged: bool,
     #[sqlx(skip)]
     pub files: Vec<FileView>,
+    /// Archive sets found in this package and their extraction state.
+    #[sqlx(skip)]
+    pub archives: Vec<ArchiveView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+pub enum ArchiveStatus {
+    /// Waiting for its parts or for a free extraction slot.
+    Pending,
+    Extracting,
+    Done,
+    Failed,
+    /// No known password worked; set one on the package and retry.
+    NeedsPassword,
+}
+
+impl ArchiveStatus {
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Pending | Self::Extracting)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ArchiveView {
+    #[schema(format = Uuid)]
+    pub id: String,
+    #[schema(format = Uuid)]
+    pub package_id: String,
+    /// First part, relative to the package directory.
+    pub first_part: String,
+    /// 0 = downloaded archive, 1+ = found inside another archive.
+    pub depth: i64,
+    pub status: ArchiveStatus,
+    pub error: Option<String>,
+    pub created_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
+pub struct LogEntry {
+    #[schema(format = Uuid)]
+    pub package_id: Option<String>,
+    pub ts: i64,
+    /// info | warn | error | hook
+    pub level: String,
+    pub message: String,
 }

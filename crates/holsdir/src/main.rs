@@ -18,6 +18,8 @@ enum Command {
     Serve,
     /// Print the OpenAPI document as JSON.
     Openapi,
+    /// Exit 0 if the local server answers /healthz (for container health checks).
+    Health,
 }
 
 #[tokio::main]
@@ -28,6 +30,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Serve => serve().await,
+        Command::Health => health(),
     }
 }
 
@@ -74,6 +77,26 @@ async fn serve() -> anyhow::Result<()> {
         .await?;
     engine.shutdown().await;
     tracing::info!("shut down");
+    Ok(())
+}
+
+fn health() -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    let config = Config::load().context("loading config")?;
+    let port = config.bind.port();
+    let mut s = std::net::TcpStream::connect_timeout(
+        &([127, 0, 0, 1], port).into(),
+        std::time::Duration::from_secs(3),
+    )?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+    s.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
+    let mut res = String::new();
+    s.read_to_string(&mut res)?;
+    anyhow::ensure!(
+        res.starts_with("HTTP/1.1 200") || res.starts_with("HTTP/1.0 200"),
+        "unhealthy: {}",
+        res.lines().next().unwrap_or("")
+    );
     Ok(())
 }
 

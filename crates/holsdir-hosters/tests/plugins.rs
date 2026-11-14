@@ -1,6 +1,6 @@
 //! Plugin tests against a mock server that mimics each service's responses, as documented
-//! in their API references and observed by JDownloader/pyLoad. The nightly live canary
-//! (tests/live.rs) covers the real services.
+//! in their API references and observed by JDownloader/pyLoad. The manual live tests
+//! (tests/live.rs) cover the real services.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,18 +8,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Form, Path, Query, RawQuery, State};
+use axum::extract::{Form, Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use holsdir_hosters::plugins::{Ddownload, Nitroflare, OneFichier, Rapidgator, RealDebrid};
-use holsdir_hosters::{Crawler, Credentials, Ctx, Debrid, HostError, Hoster};
+use holsdir_hosters::plugins::{Ddownload, OneFichier};
+use holsdir_hosters::{Crawler, Credentials, Ctx, HostError, Hoster};
 use serde_json::{Value, json};
 
 #[derive(Clone)]
 struct Mock {
     base: String,
-    rg_logins: Arc<AtomicU32>,
+    dd_unpinned: Arc<AtomicU32>,
 }
 
 async fn mock() -> (String, Mock) {
@@ -27,30 +27,20 @@ async fn mock() -> (String, Mock) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let state = Mock {
         base: base.clone(),
-        rg_logins: Arc::default(),
+        dd_unpinned: Arc::default(),
     };
     let app = Router::new()
-        // Real-Debrid
-        .route("/rd/user", get(rd_user))
-        .route(
-            "/rd/hosts/domains",
-            get(|| async { axum::Json(json!(["rapidgator.net", "1fichier.com"])) }),
-        )
-        .route("/rd/unrestrict/link", post(rd_unrestrict))
-        // Rapidgator
-        .route("/rg/api/v2/user/login", get(rg_login))
-        .route("/rg/api/v2/file/{method}", get(rg_file))
-        .route("/rg/file/{id}", get(rg_page))
         // 1fichier
         .route("/1f/check_links.pl", post(of_check))
         .route("/1f/v1/download/get_token.cgi", post(of_token))
         .route("/1f/v1/user/info.cgi", post(of_user))
         .route("/1f/", get(of_page).post(of_post))
         .route("/1f/dir/{id}", get(of_dir))
-        // NitroFlare
-        .route("/nf/{method}", get(nf_api))
         // DDownload
-        .route("/dd/", post(dd_root))
+        .route("/dd/", get(dd_account).post(dd_root))
+        .route("/dd/login", get(dd_login_page))
+        .route("/dd/api/auth/login", axum::routing::post(dd_api_login))
+        .route("/dd/api/account/info", get(dd_api_account))
         .route("/dd/{id}", get(dd_page).post(dd_post))
         .with_state(state.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -70,172 +60,6 @@ fn bearer(h: &HeaderMap) -> &str {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .trim_start_matches("Bearer ")
-}
-
-// ---------- Real-Debrid ----------
-
-async fn rd_user(h: HeaderMap) -> Response {
-    if bearer(&h) != "good" {
-        return (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(json!({"error": "bad_token", "error_code": 8})),
-        )
-            .into_response();
-    }
-    axum::Json(json!({"id": 1, "username": "u", "type": "premium", "premium": 86400, "expiration": "2027-01-01T00:00:00.000Z"}))
-        .into_response()
-}
-
-async fn rd_unrestrict(h: HeaderMap, Form(f): Form<HashMap<String, String>>) -> Response {
-    if bearer(&h) != "good" {
-        return (
-            StatusCode::UNAUTHORIZED,
-            axum::Json(json!({"error": "bad_token", "error_code": 8})),
-        )
-            .into_response();
-    }
-    match f["link"].as_str() {
-        l if l.contains("offline") => (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({"error": "unavailable_file", "error_code": 24}))).into_response(),
-        l if l.contains("quota") => (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({"error": "traffic_exhausted", "error_code": 23}))).into_response(),
-        _ => axum::Json(json!({"id": "X", "filename": "a.rar", "filesize": 1000, "download": "https://dl.rd/x/a.rar", "chunks": 16})).into_response(),
-    }
-}
-
-#[tokio::test]
-async fn realdebrid() {
-    let (base, _) = mock().await;
-    let rd = RealDebrid::with_base(&format!("{base}/rd"));
-    let ctx = Ctx::new();
-    let good = creds("", "good");
-
-    let info = rd.account_info(&ctx, &good).await.unwrap();
-    assert!(info.premium && info.expires_at.is_some());
-    assert!(matches!(
-        rd.account_info(&ctx, &creds("", "bad")).await,
-        Err(HostError::AuthFailed(_))
-    ));
-    assert_eq!(
-        rd.supported_domains(&ctx, &good).await.unwrap(),
-        ["rapidgator.net", "1fichier.com"]
-    );
-
-    let link = rd
-        .resolve(&ctx, "https://rapidgator.net/file/abc", &good, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        (link.url.as_str(), link.max_conns, link.size),
-        ("https://dl.rd/x/a.rar", 16, Some(1000))
-    );
-    assert_eq!(
-        rd.resolve(&ctx, "https://h/offline", &good, None).await,
-        Err(HostError::Offline)
-    );
-    assert_eq!(
-        rd.resolve(&ctx, "https://h/quota", &good, None).await,
-        Err(HostError::QuotaExceeded)
-    );
-}
-
-// ---------- Rapidgator ----------
-
-async fn rg_login(State(m): State<Mock>, Query(q): Query<HashMap<String, String>>) -> Response {
-    if q.get("password").map(String::as_str) != Some("pw") {
-        return axum::Json(json!({"response": null, "status": 401, "details": "Error: Login or password is wrong"})).into_response();
-    }
-    let n = m.rg_logins.fetch_add(1, Ordering::SeqCst);
-    axum::Json(json!({"response": {"token": format!("tok{n}"), "user": {"is_premium": true, "premium_end_time": 1900000000, "traffic": {"total": null, "left": 5000}}}, "status": 200, "details": null}))
-        .into_response()
-}
-
-async fn rg_file(Path(method): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
-    // tok0 is treated as expired to exercise the re-login path.
-    if q["token"] == "tok0" {
-        return axum::Json(
-            json!({"response": null, "status": 401, "details": "Error: Session doesn't exist"}),
-        )
-        .into_response();
-    }
-    if q["file_id"] == "gone" {
-        return axum::Json(
-            json!({"response": null, "status": 404, "details": "Error: File not found"}),
-        )
-        .into_response();
-    }
-    match method.as_str() {
-        "info" => axum::Json(json!({"response": {"file": {"name": "movie.mkv", "size": 50000000, "hash": "abc"}}, "status": 200, "details": null})),
-        _ => axum::Json(json!({"response": {"download_url": "http://pr3.rapidgator.net/?r=download&s=1", "delay": 0}, "status": 200, "details": null})),
-    }
-    .into_response()
-}
-
-async fn rg_page(Path(id): Path<String>) -> Response {
-    if id == "gone" {
-        return (StatusCode::NOT_FOUND, "404 File not found").into_response();
-    }
-    "<html><title>Download file movie.mkv</title><div>File size: <strong>47.68 MB</strong></div></html>".into_response()
-}
-
-#[tokio::test]
-async fn rapidgator() {
-    let (base, m) = mock().await;
-    let rg = Rapidgator::with_base(&format!("{base}/rg"));
-    let ctx = Ctx::new();
-    let c = creds("me@x.y", "pw");
-
-    assert!(rg.matches("https://rapidgator.net/file/abc123/movie.mkv.html"));
-    assert!(rg.matches("https://rg.to/file/abc123"));
-    assert!(!rg.matches("https://rapidgator.net/folder/1/x.html"));
-    assert_eq!(
-        rg.normalize("https://rg.to/file/ABC123/x"),
-        "https://rapidgator.net/file/abc123"
-    );
-
-    // The first token (tok0) is "expired": the plugin must log in again and retry.
-    let link = rg
-        .resolve(&ctx, "https://rapidgator.net/file/abc123", Some(&c), None)
-        .await
-        .unwrap();
-    assert_eq!(link.url, "https://pr3.rapidgator.net/?r=download&s=1");
-    assert_eq!(
-        (link.name.as_deref(), link.size, link.max_conns),
-        (Some("movie.mkv"), Some(50000000), 5)
-    );
-    assert_eq!(m.rg_logins.load(Ordering::SeqCst), 2);
-
-    assert_eq!(
-        rg.resolve(&ctx, "https://rapidgator.net/file/gone", Some(&c), None)
-            .await,
-        Err(HostError::Offline)
-    );
-    assert_eq!(
-        rg.resolve(&ctx, "https://rapidgator.net/file/abc", None, None)
-            .await,
-        Err(HostError::CaptchaRequired)
-    );
-    assert!(matches!(
-        rg.account_info(&ctx, &creds("me@x.y", "nope")).await,
-        Err(HostError::AuthFailed(_))
-    ));
-    let info = rg.account_info(&ctx, &c).await.unwrap();
-    assert_eq!((info.premium, info.traffic_left), (true, Some(5000)));
-
-    let checked = rg
-        .check(
-            &ctx,
-            &[
-                "https://rapidgator.net/file/abc".into(),
-                "https://rapidgator.net/file/gone".into(),
-            ],
-        )
-        .await;
-    let ok = checked[0].as_ref().unwrap();
-    assert_eq!(
-        (ok.name.as_deref(), ok.online),
-        (Some("movie.mkv"), Some(true))
-    );
-    assert!(ok.size.unwrap() > 49_000_000);
-    assert_eq!(checked[1].as_ref().unwrap().online, Some(false));
 }
 
 // ---------- 1fichier ----------
@@ -276,6 +100,7 @@ async fn of_user() -> axum::Json<Value> {
     )
 }
 
+/// Free mode like the real site: a cookie, then two forms, then the link.
 async fn of_page(State(m): State<Mock>, RawQuery(q): RawQuery) -> Response {
     let id = q
         .unwrap_or_default()
@@ -285,18 +110,32 @@ async fn of_page(State(m): State<Mock>, RawQuery(q): RawQuery) -> Response {
         .to_string();
     match id.as_str() {
         "waitid1" => "<div>Warning ! Without premium, you must wait between downloads. You must wait 7 minutes</div>".into_response(),
-        _ => format!(
-            r#"<form method="post" action="{}/1f/?{id}"><input type="hidden" name="adz" value="1.23"><input type="submit" name="save" value="Download"></form>"#,
-            m.base
+        "countid1" => "<script>var count = 45;</script>".into_response(),
+        _ => (
+            [(header::SET_COOKIE, "AF=1; path=/")],
+            format!(
+                r#"<form method="post" action="{}/1f/?{id}"><input type="hidden" name="adz" value="1.23"><input type="submit" name="save" value="Download"></form>"#,
+                m.base
+            ),
         )
-        .into_response(),
+            .into_response(),
     }
 }
 
-async fn of_post(Form(f): Form<HashMap<String, String>>) -> Response {
-    assert_eq!(f.get("adz").map(String::as_str), Some("1.23"));
+async fn of_post(State(m): State<Mock>, h: HeaderMap, RawQuery(q): RawQuery, Form(f): Form<HashMap<String, String>>) -> Response {
+    let cookie = h.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
+    assert!(cookie.contains("LG=en") && cookie.contains("AF=1"), "cookies must be kept: {cookie}");
     assert!(!f.contains_key("save"));
-    r#"<a href="https://a-7.1fichier.com/c123/archive.part1.rar" style="x">Click here to download the file</a>"#.into_response()
+    if f.get("step").map(String::as_str) == Some("2") {
+        return r#"<a href="https://a-7.1fichier.com/c123/archive.part1.rar" style="x">Click here to download the file</a>"#.into_response();
+    }
+    assert_eq!(f.get("adz").map(String::as_str), Some("1.23"));
+    format!(
+        r#"<form method="post" action="{}/1f/?{}"><input type="hidden" name="step" value="2"><input type="submit" name="save" value="Show the download link"></form>"#,
+        m.base,
+        q.unwrap_or_default()
+    )
+    .into_response()
 }
 
 async fn of_dir(Path(id): Path<String>) -> axum::Json<Value> {
@@ -384,7 +223,8 @@ async fn onefichier() {
             .premium
     );
 
-    // Free mode: page -> form -> link; wait notices become IP blocks with the given time.
+    // Free mode: page -> form -> form -> link, cookies kept; wait notices become IP blocks
+    // with the given time, a countdown becomes a wait.
     let free = of
         .resolve(&ctx, "https://1fichier.com/?aaaaa11111", None, None)
         .await
@@ -398,6 +238,11 @@ async fn onefichier() {
             .await,
         Err(HostError::IpBlocked { secs: 420 })
     );
+    assert!(free.headers.iter().any(|(k, v)| k == "Cookie" && v.contains("AF=1")));
+    assert!(matches!(
+        of.resolve(&ctx, "https://1fichier.com/?countid1", None, None).await,
+        Err(HostError::Wait { secs: 45, .. })
+    ));
 
     let files = of
         .crawl(&ctx, "https://1fichier.com/dir/Xk42Pq", None)
@@ -410,113 +255,102 @@ async fn onefichier() {
     );
 }
 
-// ---------- NitroFlare ----------
-
-async fn nf_api(
-    Path(method): Path<String>,
-    Query(q): Query<HashMap<String, String>>,
-) -> axum::Json<Value> {
-    axum::Json(match method.as_str() {
-        "getFileInfo" => json!({"type": "success", "result": {"files": {
-            "AAA111": {"status": "online", "name": "x.rar", "size": "2048", "url": "https://nitroflare.com/view/AAA111/x.rar"},
-            "BBB222": {"status": "offline"}
-        }}}),
-        "getKeyInfo" if q["premiumKey"] == "key" => {
-            json!({"type": "success", "result": {"status": "active", "expiryDate": "2099-01-01 00:00:00", "trafficLeft": 1000}})
-        }
-        "getKeyInfo" => json!({"type": "error", "message": "Wrong login", "code": 8}),
-        "getDownloadLink" if q["premiumKey"] == "captcha" => {
-            json!({"type": "error", "message": "Captcha required", "code": 12})
-        }
-        "getDownloadLink" if q["file"] == "BBB222" => {
-            json!({"type": "error", "message": "File doesn't exist", "code": 4})
-        }
-        "getDownloadLink" => {
-            json!({"type": "success", "result": {"url": "https://s1.nitroflare.com/d/x.rar", "name": "x.rar", "size": "2048"}})
-        }
-        _ => json!({"type": "error", "message": "?", "code": 99}),
-    })
-}
-
-#[tokio::test]
-async fn nitroflare() {
-    let (base, _) = mock().await;
-    let nf = Nitroflare::with_base(&format!("{base}/nf"));
-    let ctx = Ctx::new();
-    let urls = [
-        "https://nitroflare.com/view/AAA111/x.rar".to_string(),
-        "https://nitro.download/view/BBB222".to_string(),
-    ];
-    let res = nf.check(&ctx, &urls).await;
-    assert_eq!(res[0].as_ref().unwrap().size, Some(2048));
-    assert_eq!(res[1].as_ref().unwrap().online, Some(false));
-
-    let c = creds("me", "key");
-    assert_eq!(
-        nf.resolve(&ctx, &urls[0], Some(&c), None)
-            .await
-            .unwrap()
-            .url,
-        "https://s1.nitroflare.com/d/x.rar"
-    );
-    assert_eq!(
-        nf.resolve(&ctx, &urls[1], Some(&c), None).await,
-        Err(HostError::Offline)
-    );
-    assert!(matches!(
-        nf.resolve(&ctx, &urls[0], Some(&creds("me", "captcha")), None)
-            .await,
-        Err(HostError::AccountUnavailable { .. })
-    ));
-    assert!(matches!(
-        nf.account_info(&ctx, &creds("me", "bad")).await,
-        Err(HostError::AuthFailed(_))
-    ));
-    assert_eq!(
-        nf.account_info(&ctx, &c).await.unwrap().traffic_left,
-        Some(1000)
-    );
-}
-
 // ---------- DDownload ----------
 
+async fn dd_login_page(State(m): State<Mock>) -> Response {
+    let form = format!(
+        r#"<form method="POST" action="{}/dd/" name="FL"><input type="hidden" name="op" value="login"><input type="hidden" name="token" value="tok42"><input type="hidden" name="rand" value="r1"><input type="text" name="login" value=""><input type="password" name="password"></form>"#,
+        m.base
+    );
+    ([(header::SET_COOKIE, "lang=english; path=/")], form).into_response()
+}
+
 async fn dd_root(Form(f): Form<HashMap<String, String>>) -> Response {
+    // The real form carries hidden fields that must be sent back.
+    if f.get("op").map(String::as_str) == Some("login")
+        && f.get("token").map(String::as_str) != Some("tok42")
+    {
+        return "<b>Session expired, reload the page</b>".into_response();
+    }
     match f["op"].as_str() {
-        "login" if f["password"] == "pw" => {
-            (axum::response::AppendHeaders([(header::SET_COOKIE, "xfss=sess1; path=/"), (header::SET_COOKIE, "login=me; path=/")]), "ok").into_response()
+        // An account whose session only one of several backends knows (see dd_account).
+        "login" if f["password"] == "multi" => {
+            ([(header::SET_COOKIE, "xfss=multi; path=/")], "ok").into_response()
         }
+        "login" if f["password"] == "pw" => (
+            axum::response::AppendHeaders([
+                (header::SET_COOKIE, "xfss=sess1; path=/"),
+                (header::SET_COOKIE, "login=me; path=/"),
+            ]),
+            "ok",
+        )
+            .into_response(),
         "login" => "<b>Incorrect Login or Password</b>".into_response(),
-        "checkfiles" => r#"<table><tr><td>https://ddownload.com/aaaaaaaaaaaa</td><td style="color:green">Found</td><td>1.5 GB</td></tr>
-            <tr><td>https://ddownload.com/bbbbbbbbbbbb</td><td style="color:red">Not found!</td><td></td></tr></table>"#.into_response(),
         _ => StatusCode::BAD_REQUEST.into_response(),
     }
 }
 
-async fn dd_page(Path(id): Path<String>, h: HeaderMap) -> Response {
-    let cookie = h
-        .get(header::COOKIE)
+fn dd_session(h: &HeaderMap) -> bool {
+    h.get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !cookie.contains("xfss=sess1") {
-        return r#"<form><input name="op" value="login"><input name="password"></form>"#
-            .into_response();
-    }
-    if id == "bbbbbbbbbbbb" {
-        return "<h2>File Not Found</h2>".into_response();
-    }
-    format!(r#"<form method="POST"><input type="hidden" name="op" value="download2"><input type="hidden" name="id" value="{id}"><input name="rand" value="r1"></form>"#).into_response()
+        .is_some_and(|c| c.contains("xfss=sess1") || (c.contains("xfss=multi") && c.contains("srv=b2")))
 }
 
-async fn dd_post(Form(f): Form<HashMap<String, String>>) -> Response {
-    assert_eq!(f["op"], "download2");
-    (
-        StatusCode::FOUND,
-        [(
-            header::LOCATION,
-            "https://s12.ddownload.com:183/d/token/file.rar",
-        )],
+/// Like the real site: the file page looks the same with or without a session (details +
+/// download form, no logout link); only the form's answer differs.
+async fn dd_page(Path(id): Path<String>) -> Response {
+    if id == "bbbbbbbbbbbb" {
+        return r#"<h1 class="dk-err-title">File Not Found</h1>"#.into_response();
+    }
+    format!(
+        r#"<h2 class="dk-dl-name" title="file.rar">file.rar</h2><p class="dk-dl-size">1.5 GB</p>
+        <form name="F1" method="POST" action=""><input type="hidden" name="op" value="download2"><input type="hidden" name="id" value="{id}"><input type="hidden" name="rand" value="r1"><input type="hidden" name="method_premium" value=""></form>"#
     )
-        .into_response()
+    .into_response()
+}
+
+async fn dd_post(h: HeaderMap, Form(f): Form<HashMap<String, String>>) -> Response {
+    assert_eq!(f["op"], "download2");
+    if !dd_session(&h) {
+        // Free users get the countdown + captcha page.
+        return r#"<span id="dk2CountdownNum">30</span><div class="cf-turnstile"></div>"#.into_response();
+    }
+    (StatusCode::FOUND, [(header::LOCATION, "https://s12.ddownload.com:183/d/token/file.rar")]).into_response()
+}
+
+/// Several backends: a request without the `srv` pin reaches the backend holding the session
+/// only every third time; pinned requests always do.
+async fn dd_account(State(m): State<Mock>, h: HeaderMap) -> Response {
+    let cookie = h.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if cookie.contains("xfss=multi") {
+        let pinned = cookie.contains("srv=b2");
+        let hit = m.dd_unpinned.fetch_add(1, Ordering::SeqCst);
+        if pinned || hit % 3 == 2 {
+            return ([(header::SET_COOKIE, "srv=b2; Max-Age=2592000")], r#"<a href="/?op=logout">Logout</a>"#).into_response();
+        }
+        return (StatusCode::FOUND, [(header::SET_COOKIE, "srv=b1; Max-Age=2592000"), (header::LOCATION, "/login.html")]).into_response();
+    }
+    if dd_session(&h) {
+        r#"<a href="/?op=logout">Logout</a><span class="ma-ultimate-pill">Ultimate</span>"#.into_response()
+    } else {
+        (StatusCode::FOUND, [(header::LOCATION, "/login")]).into_response()
+    }
+}
+
+/// The app API: a password login returns a device token, which account/info accepts.
+async fn dd_api_login(Form(f): Form<HashMap<String, String>>) -> Response {
+    assert_eq!(f["auth_mode"], "device");
+    if f["password"] != "pw" {
+        return r#"{"msg":"Wrong login or password","status":403}"#.into_response();
+    }
+    r#"{"status":200,"msg":"OK","result":{"device_token":"dt1","api_key":""}}"#.into_response()
+}
+
+async fn dd_api_account(axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Response {
+    if q.get("dtoken").map(String::as_str) != Some("dt1") {
+        return r#"{"msg":"Wrong auth","status":403}"#.into_response();
+    }
+    r#"{"msg":"OK","status":200,"result":{"premium_expire":"2099-04-26 19:46:09","premium_traffic_left":1000,"traffic_left":2000,"traffic_used":"137947"}}"#.into_response()
 }
 
 #[tokio::test]
@@ -532,6 +366,7 @@ async fn ddownload() {
 
     let res = dd.check(&ctx, &urls).await;
     assert_eq!(res[0].as_ref().unwrap().online, Some(true));
+    assert_eq!(res[0].as_ref().unwrap().name.as_deref(), Some("file.rar"));
     assert_eq!(res[0].as_ref().unwrap().size, Some(1610612736));
     assert_eq!(res[1].as_ref().unwrap().online, Some(false));
 
@@ -548,10 +383,22 @@ async fn ddownload() {
         dd.resolve(&ctx, &urls[1], Some(&c), None).await,
         Err(HostError::Offline)
     );
+    // Account info comes from the app API, not from the account page.
+    let info = dd.account_info(&ctx, &c).await.unwrap();
+    assert!(info.premium);
+    assert_eq!(info.expires_at, Some(4080915969));
+    assert_eq!(info.traffic_left, Some(3000 * (1 << 30) / 1000));
     let bad = Credentials {
         account_id: "2".into(),
         ..creds("me", "bad")
     };
+    assert!(matches!(dd.account_info(&ctx, &bad).await, Err(HostError::AuthFailed(_))));
+    // The device token is offered for persisting; a restored one is used without a login
+    // (which would fail here).
+    assert_eq!(dd.state("1").as_deref(), Some("dt1"));
+    assert_eq!(dd.state("2"), None);
+    dd.restore_state("2", Some("dt1"));
+    assert!(dd.account_info(&ctx, &bad).await.is_ok());
     assert!(matches!(
         dd.resolve(&ctx, &urls[0], Some(&bad), None).await,
         Err(HostError::AuthFailed(_))
@@ -560,23 +407,22 @@ async fn ddownload() {
         dd.resolve(&ctx, &urls[0], None, None).await,
         Err(HostError::CaptchaRequired)
     );
+
+    // Session known to one of several backends only: found, pinned, then stable.
+    let multi = Credentials { account_id: "5".into(), ..creds("me", "multi") };
+    for _ in 0..5 {
+        assert!(dd.resolve(&ctx, &urls[0], Some(&multi), None).await.is_ok(), "pinned backend must keep the session");
+    }
 }
 
 #[tokio::test]
 async fn registry_routes_links() {
-    let r = holsdir_hosters::registry(false);
+    let r = holsdir_hosters::registry();
     let id = |u: &str| r.hoster_for(u).map(|h| h.info().id);
-    assert_eq!(id("https://rapidgator.net/file/abc"), Some("rapidgator"));
     assert_eq!(id("https://1fichier.com/?abcde12345"), Some("1fichier"));
-    assert_eq!(id("https://nitroflare.com/view/ABC"), Some("nitroflare"));
     assert_eq!(id("https://ddownload.com/abcdefghijkl"), Some("ddownload"));
-    assert_eq!(id("https://example.com/file.zip"), None);
+    // Anything else that is http(s) is a direct download.
+    assert_eq!(id("https://example.com/file.zip"), Some("direct"));
+    assert_eq!(id("ftp://example.com/file.zip"), None);
     assert!(r.crawler_for("https://1fichier.com/dir/abc").is_some());
-    assert_eq!(
-        holsdir_hosters::registry(true)
-            .hoster_for("https://example.com/f.zip")
-            .map(|h| h.info().id),
-        Some("direct")
-    );
-    assert!(r.debrid("realdebrid").is_some());
 }

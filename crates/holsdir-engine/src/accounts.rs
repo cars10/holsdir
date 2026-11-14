@@ -15,7 +15,7 @@ const RECHECK_AFTER: i64 = 6 * 3600;
 
 #[derive(Deserialize, ToSchema)]
 pub struct AccountInput {
-    /// Service id from `GET /services`, e.g. "rapidgator" or "realdebrid".
+    /// Service id from `GET /services`, e.g. "1fichier" or "ddownload".
     pub service: String,
     #[serde(default)]
     pub login: String,
@@ -140,6 +140,14 @@ pub(crate) async fn check(e: &Inner, id: &str) -> sqlx::Result<()> {
         login: a.login.clone(),
         secret,
     };
+    // Hand the plugin what it saved for this account (e.g. an API token).
+    let hoster = e.registry.hoster(&a.service);
+    let saved = acc::plugin_state(&e.db, id)
+        .await?
+        .and_then(|enc| e.vault.decrypt(&enc).ok());
+    if let Some(h) = &hoster {
+        h.restore_state(id, saved.as_deref());
+    }
     let kind = e
         .registry
         .services()
@@ -171,6 +179,13 @@ pub(crate) async fn check(e: &Inner, id: &str) -> sqlx::Result<()> {
     let result = tokio::time::timeout(Duration::from_secs(45), fut)
         .await
         .unwrap_or_else(|_| Err(HostError::Temporary("account check timed out".into())));
+    if let Some(h) = &hoster {
+        let state = h.state(id);
+        if state != saved {
+            let enc = state.map(|s| e.vault.encrypt(&s));
+            acc::set_plugin_state(&e.db, id, enc.as_deref()).await?;
+        }
+    }
     let now = holsdir_db::now();
     let (status, message, unavailable_until, info) = match result {
         Ok(info) if info.premium => (AccountStatus::Ok, None, None, info),

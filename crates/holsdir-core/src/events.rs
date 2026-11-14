@@ -5,7 +5,7 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 use utoipa::ToSchema;
 
-use crate::model::{FileView, PackageView};
+use crate::model::{ArchiveView, FileView, PackageView};
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -31,6 +31,18 @@ pub enum Event {
     Progress(Progress),
     QueuePaused {
         paused: bool,
+    },
+    /// An archive set was found or changed state.
+    Archive {
+        archive: ArchiveView,
+    },
+    /// Extraction progress of a running archive set.
+    ArchiveProgress {
+        #[schema(format = Uuid)]
+        id: String,
+        #[schema(format = Uuid)]
+        package_id: String,
+        percent: u8,
     },
 }
 

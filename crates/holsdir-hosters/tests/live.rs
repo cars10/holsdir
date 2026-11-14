@@ -1,22 +1,19 @@
-//! Live canary against the real services. Ignored by default; run with
+//! Live tests against the real services, run manually. Ignored by default; run with
 //!
 //!   cargo test -p holsdir-hosters --test live -- --ignored --nocapture
 //!
 //! Credentials come from the environment or a `.env.test` file in the repo root (gitignored):
 //!
-//!   HOLSDIR_LIVE_RAPIDGATOR=email:password      HOLSDIR_LIVE_RAPIDGATOR_URL=https://rapidgator.net/file/...
 //!   HOLSDIR_LIVE_1FICHIER_KEY=apikey            HOLSDIR_LIVE_1FICHIER_URL=https://1fichier.com/?...
-//!   HOLSDIR_LIVE_NITROFLARE=email:premiumkey    HOLSDIR_LIVE_NITROFLARE_URL=https://nitroflare.com/view/...
 //!   HOLSDIR_LIVE_DDOWNLOAD=user:password        HOLSDIR_LIVE_DDOWNLOAD_URL=https://ddownload.com/...
-//!   HOLSDIR_LIVE_REALDEBRID_TOKEN=token          (uses the hoster URLs above)
 //!
 //! A service without credentials is skipped, not failed. Use small, permanent test files.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use holsdir_hosters::plugins::{Ddownload, Nitroflare, OneFichier, Rapidgator, RealDebrid};
-use holsdir_hosters::{Credentials, Ctx, Debrid, DirectLink, Hoster};
+use holsdir_hosters::plugins::{Ddownload, OneFichier};
+use holsdir_hosters::{Credentials, Ctx, DirectLink, Hoster};
 
 static ENV: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
     let mut vars: HashMap<String, String> = std::env::vars().collect();
@@ -71,7 +68,7 @@ async fn assert_serves(link: &DirectLink) {
     );
 }
 
-async fn hoster_canary(name: &str, h: &dyn Hoster, creds: Option<Credentials>, url_key: &str) {
+async fn check_hoster(name: &str, h: &dyn Hoster, creds: Option<Credentials>, url_key: &str) {
     let Some(url) = var(url_key) else {
         eprintln!("skip {name}: {url_key} not set");
         return;
@@ -104,25 +101,13 @@ async fn hoster_canary(name: &str, h: &dyn Hoster, creds: Option<Credentials>, u
 
 #[tokio::test]
 #[ignore]
-async fn live_rapidgator() {
-    hoster_canary(
-        "rapidgator",
-        &Rapidgator::default(),
-        login_pair("HOLSDIR_LIVE_RAPIDGATOR"),
-        "HOLSDIR_LIVE_RAPIDGATOR_URL",
-    )
-    .await;
-}
-
-#[tokio::test]
-#[ignore]
 async fn live_1fichier() {
     let creds = var("HOLSDIR_LIVE_1FICHIER_KEY").map(|k| Credentials {
         account_id: "1".into(),
         login: String::new(),
         secret: k,
     });
-    hoster_canary(
+    check_hoster(
         "1fichier",
         &OneFichier::default(),
         creds,
@@ -152,20 +137,8 @@ async fn live_1fichier_free() {
 
 #[tokio::test]
 #[ignore]
-async fn live_nitroflare() {
-    hoster_canary(
-        "nitroflare",
-        &Nitroflare::default(),
-        login_pair("HOLSDIR_LIVE_NITROFLARE"),
-        "HOLSDIR_LIVE_NITROFLARE_URL",
-    )
-    .await;
-}
-
-#[tokio::test]
-#[ignore]
 async fn live_ddownload() {
-    hoster_canary(
+    check_hoster(
         "ddownload",
         &Ddownload::default(),
         login_pair("HOLSDIR_LIVE_DDOWNLOAD"),
@@ -174,43 +147,42 @@ async fn live_ddownload() {
     .await;
 }
 
+/// Decrypts a real container through JDownloader's key service.
+/// `HOLSDIR_LIVE_DLC=/path/to/file.dlc`
 #[tokio::test]
 #[ignore]
-async fn live_realdebrid() {
-    let Some(token) = var("HOLSDIR_LIVE_REALDEBRID_TOKEN") else {
-        eprintln!("skip realdebrid: no token");
+async fn live_dlc() {
+    let Some(path) = var("HOLSDIR_LIVE_DLC") else {
+        eprintln!("skip dlc: HOLSDIR_LIVE_DLC not set");
         return;
     };
-    let rd = RealDebrid::default();
-    let ctx = Ctx::new();
-    let creds = Credentials {
-        account_id: "1".into(),
-        login: String::new(),
-        secret: token,
-    };
-    assert!(
-        rd.account_info(&ctx, &creds)
+    let content = std::fs::read_to_string(&path).expect("read dlc");
+    let packages =
+        holsdir_hosters::dlc::decrypt(&Ctx::new(), holsdir_hosters::dlc::SERVICE_URL, &content)
             .await
-            .expect("account info")
-            .premium
-    );
-    let domains = rd.supported_domains(&ctx, &creds).await.expect("domains");
-    assert!(
-        domains.iter().any(|d| d == "rapidgator.net"),
-        "unexpected host list"
-    );
-    for key in [
-        "HOLSDIR_LIVE_RAPIDGATOR_URL",
-        "HOLSDIR_LIVE_1FICHIER_URL",
-        "HOLSDIR_LIVE_NITROFLARE_URL",
-    ] {
-        if let Some(url) = var(key) {
-            let link = rd
-                .resolve(&ctx, &url, &creds, None)
-                .await
-                .expect("unrestrict");
-            assert_serves(&link).await;
-            eprintln!("realdebrid: {key} ok");
+            .expect("decrypt dlc");
+    assert!(!packages.is_empty());
+    let registry = holsdir_hosters::registry();
+    for p in &packages {
+        eprintln!("package {:?}: {} files", p.name, p.files.len());
+        for f in &p.files {
+            let hoster = registry
+                .hoster_for(&f.url)
+                .map(|h| h.info().id)
+                .unwrap_or("-");
+            eprintln!("  [{hoster}] {} {:?} {:?}", f.url, f.name, f.size);
         }
     }
+}
+
+/// Account info through the app API. Needs only HOLSDIR_LIVE_DDOWNLOAD=user:password.
+#[tokio::test]
+#[ignore]
+async fn live_ddownload_account() {
+    let Some(creds) = login_pair("HOLSDIR_LIVE_DDOWNLOAD") else {
+        eprintln!("skip: HOLSDIR_LIVE_DDOWNLOAD not set");
+        return;
+    };
+    let info = Ddownload::default().account_info(&Ctx::new(), &creds).await.expect("account info");
+    eprintln!("ddownload account: {info:?}");
 }

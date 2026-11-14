@@ -1,4 +1,4 @@
-.PHONY: dev down logs run web web-build test lint fmt api build image clean
+.PHONY: dev down reset logs run web web-build test lint fmt api build image clean
 
 # Full dev stack in Docker: backend on :8080 (auto-rebuild), UI on :5173 (hot reload).
 dev:
@@ -6,6 +6,12 @@ dev:
 
 down:
 	docker compose down
+
+# Fresh start: stops the stack and deletes the dev database and downloads.
+reset:
+	docker compose down --remove-orphans
+	docker run --rm -v "$(CURDIR):/w" alpine sh -c 'rm -rf /w/data /w/downloads'
+	mkdir -p data downloads
 
 logs:
 	docker compose logs -f api

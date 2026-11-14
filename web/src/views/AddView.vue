@@ -88,7 +88,7 @@ function onlineDot(online: boolean | null | undefined) {
         <textarea
           v-model="text"
           class="num min-h-48 w-full resize-y rounded-[10px] border border-line bg-panel-2 p-3 text-[12px] leading-relaxed outline-none focus:border-accent"
-          placeholder="https://rapidgator.net/file/…&#10;https://1fichier.com/?…"
+          placeholder="https://ddownload.com/…&#10;https://1fichier.com/?…"
         />
         <label
           class="flex cursor-pointer items-center gap-3 rounded-xl border-[1.5px] border-dashed p-4 text-muted"

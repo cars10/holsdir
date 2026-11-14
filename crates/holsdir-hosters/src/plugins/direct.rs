@@ -1,4 +1,4 @@
-//! Plain http(s) links on any server. Only registered when `direct_http` is enabled.
+//! Plain http(s) links on any server: the catch-all for links no other plugin handles.
 
 use async_trait::async_trait;
 

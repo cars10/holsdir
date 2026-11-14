@@ -17,6 +17,8 @@ pub struct SystemInfo {
     pub uptime_secs: u64,
     pub webui_enabled: bool,
     pub auth_enabled: bool,
+    /// The 7-Zip binary used for extraction; null if none was found.
+    pub extractor: Option<String>,
 }
 
 /// Server version and status.
@@ -28,5 +30,6 @@ async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
         uptime_secs: state.started.elapsed().as_secs(),
         webui_enabled: state.config.webui.is_enabled(),
         auth_enabled: state.config.auth.is_enabled(),
+        extractor: state.engine.extractor(),
     })
 }

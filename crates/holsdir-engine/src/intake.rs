@@ -124,7 +124,6 @@ impl Engine {
         password: Option<&str>,
     ) -> (Vec<Entry>, Vec<Rejected>) {
         let e = &self.inner;
-        let settings = e.settings();
         let mut rejected = Vec::new();
 
         // Expand folders.
@@ -160,11 +159,7 @@ impl Engine {
         let mut seen = HashSet::new();
         let mut entries = Vec::new();
         for (url, name, size) in links {
-            let hoster = e
-                .registry
-                .hoster_for(&url)
-                .filter(|h| h.info().id != "direct" || settings.direct_http);
-            let Some(hoster) = hoster else {
+            let Some(hoster) = e.registry.hoster_for(&url) else {
                 rejected.push(Rejected {
                     url,
                     reason: "no plugin for this host".into(),
@@ -246,6 +241,10 @@ impl Engine {
             e.bus.send(Event::Package {
                 package: package.clone(),
             });
+            crate::hooks::fire(e, "links_added", Some(&package), &[]);
+            if !staged {
+                crate::hooks::fire(e, "package_queued", Some(&package), &[]);
+            }
             out.push(package);
         }
         if !staged {

@@ -1,7 +1,7 @@
 //! The scheduler loop. It owns the set of running transfers; everything that starts or
 //! stops a transfer goes through it, so there are no races between commands.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::error::DlError;
 use crate::transfer::{self, Job, Transfer};
-use crate::{Cmd, Inner, http, router};
+use crate::{Cmd, Inner, hooks, http, package, router};
 
 /// Running transfers persist their chunk map this often.
 const PERSIST_EVERY: Duration = Duration::from_secs(3);
@@ -37,6 +37,10 @@ struct Done {
 
 pub(crate) struct Scheduler {
     e: Arc<Inner>,
+    /// Packages that already had a file start (for the `download_started` hook).
+    started: HashSet<String>,
+    /// Whether anything ran since the queue was last empty (for the `queue_empty` hook).
+    busy: bool,
     running: HashMap<String, Running>,
     done_tx: mpsc::UnboundedSender<Done>,
     done_rx: mpsc::UnboundedReceiver<Done>,
@@ -50,6 +54,8 @@ impl Scheduler {
         Self {
             e,
             running: HashMap::new(),
+            started: HashSet::new(),
+            busy: false,
             done_tx,
             done_rx,
             last_tick: Instant::now(),
@@ -123,6 +129,14 @@ impl Scheduler {
         if s.paused {
             return Ok(());
         }
+        if self.running.is_empty() && self.busy && db::runnable_files(&self.e.db).await?.is_empty()
+        {
+            let waiting = db::next_retry_at(&self.e.db).await?.is_some();
+            if !waiting {
+                self.busy = false;
+                hooks::fire(&self.e, "queue_empty", None, &[]);
+            }
+        }
         let mut free = (s.max_parallel_downloads as usize).saturating_sub(self.running.len());
         if free == 0 {
             return Ok(());
@@ -163,6 +177,12 @@ impl Scheduler {
         };
         db::set_status(&self.e.db, &file.id, FileStatus::Downloading).await?;
         self.e.emit_file(&file.id).await;
+        self.busy = true;
+        if self.started.insert(file.package_id.clone())
+            && let Some(p) = db::get_package(&self.e.db, &file.package_id).await?
+        {
+            hooks::fire(&self.e, "download_started", Some(&p), &[]);
+        }
 
         let cancel = CancellationToken::new();
         let transfer = Arc::new(Transfer::default());
@@ -212,16 +232,18 @@ impl Scheduler {
         let Ok(Some(file)) = db::get_file(db, &done.file_id).await else {
             return;
         };
-        let mut finished_ok = false;
+        // Some((name, ok)) when the file reached a final state.
+        let mut settled: Option<(String, bool)> = None;
         let res = match done.result {
             Ok((name, size)) => {
-                finished_ok = true;
+                settled = Some((name.clone(), true));
                 db::set_done(db, &file.id, &name, size as i64).await
             }
             // Whoever cancelled already set the status.
             Err(DlError::Cancelled) => return,
             Err(_) if !was_running => return,
             Err(DlError::Offline(s)) => {
+                settled = Some((file.name.clone(), false));
                 db::set_failed(
                     db,
                     &file.id,
@@ -231,6 +253,14 @@ impl Scheduler {
                 .await
             }
             Err(DlError::Fatal(msg)) => {
+                settled = Some((file.name.clone(), false));
+                self.e
+                    .log(
+                        Some(&file.package_id),
+                        "error",
+                        &format!("{}: {msg}", file.name),
+                    )
+                    .await;
                 db::set_failed(db, &file.id, FileStatus::Failed, &msg).await
             }
             Err(DlError::Wait { secs, reason }) => {
@@ -249,6 +279,14 @@ impl Scheduler {
                 let max = self.e.settings().max_retries as i64;
                 if retries > max {
                     let msg = format!("gave up after {max} retries: {msg}");
+                    settled = Some((file.name.clone(), false));
+                    self.e
+                        .log(
+                            Some(&file.package_id),
+                            "error",
+                            &format!("{}: {msg}", file.name),
+                        )
+                        .await;
                     db::set_failed(db, &file.id, FileStatus::Failed, &msg).await
                 } else {
                     let wait = backoff_secs(retries);
@@ -261,44 +299,9 @@ impl Scheduler {
             tracing::error!(file = file.id, "saving result: {e}");
         }
         self.e.emit_file(&file.id).await;
-        if finished_ok {
-            self.finish_package(&file.package_id).await;
+        if let Some((name, ok)) = settled {
+            package::file_settled(&self.e, &file.package_id, &name, ok).await;
         }
-    }
-
-    /// When every file is done, moves the package out of `.incomplete`.
-    async fn finish_package(&self, package_id: &str) {
-        let Ok(Some(p)) = db::get_package(&self.e.db, package_id).await else {
-            return;
-        };
-        // Offline links are skipped: the package is complete once everything else is done.
-        let complete = p
-            .files
-            .iter()
-            .all(|f| matches!(f.status, FileStatus::Done | FileStatus::Offline))
-            && p.files.iter().any(|f| f.status == FileStatus::Done);
-        if p.finished_at.is_some() || !complete {
-            return;
-        }
-        let src = self.e.incomplete_dir().join(&p.dir_name);
-        let mut dir_name = p.dir_name.clone();
-        let mut i = 1;
-        while tokio::fs::try_exists(self.e.download_dir.join(&dir_name))
-            .await
-            .unwrap_or(false)
-        {
-            i += 1;
-            dir_name = format!("{} ({i})", p.dir_name);
-        }
-        if let Err(e) = tokio::fs::rename(&src, self.e.download_dir.join(&dir_name)).await {
-            tracing::error!(package = p.id, "moving {} failed: {e}", src.display());
-            return;
-        }
-        if let Err(e) = db::set_package_finished(&self.e.db, &p.id, &dir_name).await {
-            tracing::error!(package = p.id, "{e}");
-        }
-        tracing::info!(package = p.id, dir = %dir_name, "package finished");
-        self.e.emit_package(&p.id).await;
     }
 
     async fn tick(&mut self) {

@@ -1,0 +1,212 @@
+//! Archive sets and the password list.
+
+use holsdir_core::model::{ArchiveStatus, ArchiveView};
+use holsdir_core::new_id;
+use sqlx::SqlitePool;
+
+use crate::now;
+
+const COLS: &str = "id, package_id, first_part, depth, status, error, created_at, finished_at";
+
+/// Registers a set unless it is already known. Returns the new id.
+pub async fn create(
+    db: &SqlitePool,
+    package_id: &str,
+    first_part: &str,
+    parts: &[String],
+    depth: i64,
+) -> sqlx::Result<Option<String>> {
+    let id = new_id();
+    let parts = serde_json::to_string(parts).unwrap_or_else(|_| "[]".into());
+    let res = sqlx::query(
+        "INSERT OR IGNORE INTO archive_sets (id, package_id, first_part, parts, depth, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(package_id)
+    .bind(first_part)
+    .bind(parts)
+    .bind(depth)
+    .bind(now())
+    .execute(db)
+    .await?;
+    Ok((res.rows_affected() > 0).then_some(id))
+}
+
+pub async fn get(db: &SqlitePool, id: &str) -> sqlx::Result<Option<ArchiveView>> {
+    sqlx::query_as(&format!("SELECT {COLS} FROM archive_sets WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// All parts of a set (relative paths).
+pub async fn parts(db: &SqlitePool, id: &str) -> sqlx::Result<Vec<String>> {
+    let json: Option<String> = sqlx::query_scalar("SELECT parts FROM archive_sets WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    Ok(json
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default())
+}
+
+pub async fn for_package(db: &SqlitePool, package_id: &str) -> sqlx::Result<Vec<ArchiveView>> {
+    sqlx::query_as(&format!(
+        "SELECT {COLS} FROM archive_sets WHERE package_id = ? ORDER BY rowid"
+    ))
+    .bind(package_id)
+    .fetch_all(db)
+    .await
+}
+
+pub async fn all(db: &SqlitePool) -> sqlx::Result<Vec<ArchiveView>> {
+    sqlx::query_as(&format!("SELECT {COLS} FROM archive_sets ORDER BY rowid"))
+        .fetch_all(db)
+        .await
+}
+
+/// Sets waiting for extraction, oldest first.
+pub async fn pending(db: &SqlitePool) -> sqlx::Result<Vec<ArchiveView>> {
+    sqlx::query_as(&format!(
+        "SELECT {COLS} FROM archive_sets WHERE status = 'pending' ORDER BY depth, rowid"
+    ))
+    .fetch_all(db)
+    .await
+}
+
+pub async fn set_status(
+    db: &SqlitePool,
+    id: &str,
+    status: ArchiveStatus,
+    error: Option<&str>,
+    password_used: Option<&str>,
+) -> sqlx::Result<()> {
+    let finished = (!status.is_active()).then(now);
+    sqlx::query(
+        "UPDATE archive_sets SET status = ?, error = ?, password_used = COALESCE(?, password_used),
+            finished_at = ? WHERE id = ?",
+    )
+    .bind(status)
+    .bind(error)
+    .bind(password_used)
+    .bind(finished)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// After a restart nothing is extracting.
+pub async fn reset_running(db: &SqlitePool) -> sqlx::Result<()> {
+    sqlx::query("UPDATE archive_sets SET status = 'pending' WHERE status = 'extracting'")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Puts failed/password-blocked sets of a package back into the queue.
+pub async fn retry_package(db: &SqlitePool, package_id: &str) -> sqlx::Result<u64> {
+    let res = sqlx::query(
+        "UPDATE archive_sets SET status = 'pending', error = NULL, finished_at = NULL
+         WHERE package_id = ? AND status IN ('failed', 'needs_password')",
+    )
+    .bind(package_id)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+/// The global password list: recently successful first, then by hits, then in the order added.
+pub async fn passwords(db: &SqlitePool) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT value FROM passwords
+         ORDER BY last_success_at IS NULL, last_success_at DESC, hits DESC, rowid",
+    )
+    .fetch_all(db)
+    .await
+}
+
+/// Replaces the list, keeping statistics of passwords that stay.
+pub async fn set_passwords(db: &SqlitePool, values: &[String]) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("CREATE TEMP TABLE IF NOT EXISTS keep_pw (value TEXT PRIMARY KEY)")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM keep_pw").execute(&mut *tx).await?;
+    for v in values {
+        sqlx::query("INSERT OR IGNORE INTO keep_pw (value) VALUES (?)")
+            .bind(v)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT OR IGNORE INTO passwords (value, created_at) VALUES (?, ?)")
+            .bind(v)
+            .bind(now())
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM passwords WHERE value NOT IN (SELECT value FROM keep_pw)")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+/// Counts a successful use; unknown passwords (e.g. a package password) are added.
+pub async fn password_used(db: &SqlitePool, value: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO passwords (value, hits, last_success_at, created_at) VALUES (?, 1, ?, ?)
+         ON CONFLICT (value) DO UPDATE SET hits = hits + 1, last_success_at = excluded.last_success_at",
+    )
+    .bind(value)
+    .bind(now())
+    .bind(now())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::packages;
+
+    #[tokio::test]
+    async fn sets_and_passwords() {
+        let db = crate::connect_memory().await;
+        let pkg = packages::create_package(&db, "p", "p", None, false, &[])
+            .await
+            .unwrap();
+        let parts = vec!["a.part1.rar".to_string(), "a.part2.rar".to_string()];
+        let id = create(&db, &pkg, "a.part1.rar", &parts, 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            create(&db, &pkg, "a.part1.rar", &parts, 0)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(super::parts(&db, &id).await.unwrap(), parts);
+        assert_eq!(pending(&db).await.unwrap().len(), 1);
+
+        set_status(&db, &id, ArchiveStatus::NeedsPassword, Some("wrong"), None)
+            .await
+            .unwrap();
+        assert!(pending(&db).await.unwrap().is_empty());
+        assert_eq!(retry_package(&db, &pkg).await.unwrap(), 1);
+        assert_eq!(pending(&db).await.unwrap().len(), 1);
+
+        set_passwords(&db, &["one".into(), "two".into(), "three".into()])
+            .await
+            .unwrap();
+        password_used(&db, "two").await.unwrap();
+        assert_eq!(passwords(&db).await.unwrap()[0], "two");
+        set_passwords(&db, &["two".into(), "four".into()])
+            .await
+            .unwrap();
+        let list = passwords(&db).await.unwrap();
+        assert_eq!(list[0], "two", "stats survive a list edit");
+        assert_eq!(list.len(), 2);
+    }
+}

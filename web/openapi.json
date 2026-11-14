@@ -352,6 +352,45 @@
         }
       }
     },
+    "/api/v1/log": {
+      "get": {
+        "tags": [
+          "extraction"
+        ],
+        "summary": "The log across all packages, newest first.",
+        "operationId": "log",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Default 200, at most 1000.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LogEntry"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/packages": {
       "get": {
         "tags": [
@@ -593,6 +632,109 @@
         }
       }
     },
+    "/api/v1/packages/{id}/extract": {
+      "post": {
+        "tags": [
+          "extraction"
+        ],
+        "summary": "Retries failed or password-blocked extractions of a package.",
+        "operationId": "retry_extraction",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryExtraction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/log": {
+      "get": {
+        "tags": [
+          "extraction"
+        ],
+        "summary": "A package's log, newest first: downloads, extraction, hook output.",
+        "operationId": "package_log",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Default 200, at most 1000.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LogEntry"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/packages/{id}/pause": {
       "post": {
         "tags": [
@@ -656,6 +798,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/passwords": {
+      "get": {
+        "tags": [
+          "extraction"
+        ],
+        "summary": "The archive password list, most useful first.",
+        "operationId": "get_passwords",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "extraction"
+        ],
+        "summary": "Replaces the archive password list (usage statistics of kept passwords are preserved).",
+        "operationId": "set_passwords",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 }
               }
             }
@@ -983,7 +1184,7 @@
           },
           "service": {
             "type": "string",
-            "description": "Service id from `GET /services`, e.g. \"rapidgator\" or \"realdebrid\"."
+            "description": "Service id from `GET /services`, e.g. \"1fichier\" or \"ddownload\"."
           }
         }
       },
@@ -1112,6 +1313,66 @@
           }
         }
       },
+      "ArchiveStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "extracting",
+          "done",
+          "failed",
+          "needs_password"
+        ]
+      },
+      "ArchiveView": {
+        "type": "object",
+        "required": [
+          "id",
+          "package_id",
+          "first_part",
+          "depth",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "depth": {
+            "type": "integer",
+            "format": "int64",
+            "description": "0 = downloaded archive, 1+ = found inside another archive."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "first_part": {
+            "type": "string",
+            "description": "First part, relative to the package directory."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "package_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ArchiveStatus"
+          }
+        }
+      },
       "AuthStatus": {
         "type": "object",
         "required": [
@@ -1132,6 +1393,14 @@
             "description": "True until the admin password has been set."
           }
         }
+      },
+      "Cleanup": {
+        "type": "string",
+        "enum": [
+          "delete",
+          "keep",
+          "trash"
+        ]
       },
       "CreateTokenRequest": {
         "type": "object",
@@ -1299,6 +1568,56 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "An archive set was found or changed state.",
+            "required": [
+              "archive",
+              "type"
+            ],
+            "properties": {
+              "archive": {
+                "$ref": "#/components/schemas/ArchiveView"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "archive"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Extraction progress of a running archive set.",
+            "required": [
+              "id",
+              "package_id",
+              "percent",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "package_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "percent": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "archive_progress"
+                ]
+              }
+            }
           }
         ]
       },
@@ -1411,7 +1730,7 @@
               "string",
               "null"
             ],
-            "description": "How the last attempt was routed: an account's service id (\"rapidgator\", \"realdebrid\") or \"free\"."
+            "description": "How the last attempt was routed: an account's service id (\"1fichier\", \"ddownload\") or \"free\"."
           },
           "size": {
             "type": [
@@ -1426,6 +1745,26 @@
           },
           "url": {
             "type": "string"
+          }
+        }
+      },
+      "Hook": {
+        "type": "object",
+        "required": [
+          "event",
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "Run with `sh -c`; context in `HOLSDIR_*` env vars and JSON on stdin."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "event": {
+            "type": "string",
+            "description": "Event name (e.g. `package_finished`) or `*` for all events."
           }
         }
       },
@@ -1473,6 +1812,34 @@
           }
         }
       },
+      "LogEntry": {
+        "type": "object",
+        "required": [
+          "ts",
+          "level",
+          "message"
+        ],
+        "properties": {
+          "level": {
+            "type": "string",
+            "description": "info | warn | error | hook"
+          },
+          "message": {
+            "type": "string"
+          },
+          "package_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "ts": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "LoginRequest": {
         "type": "object",
         "required": [
@@ -1493,9 +1860,17 @@
           "priority",
           "created_at",
           "staged",
-          "files"
+          "files",
+          "archives"
         ],
         "properties": {
+          "archives": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArchiveView"
+            },
+            "description": "Archive sets found in this package and their extraction state."
+          },
           "created_at": {
             "type": "integer",
             "format": "int64"
@@ -1571,6 +1946,18 @@
           }
         }
       },
+      "RetryExtraction": {
+        "type": "object",
+        "properties": {
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Saved as the package password before retrying."
+          }
+        }
+      },
       "ServiceInfo": {
         "type": "object",
         "description": "Describes a service for the UI: what the account fields mean, what is supported.",
@@ -1628,10 +2015,41 @@
             "description": "Confirm added links right away instead of staging them for review.",
             "default": false
           },
-          "direct_http": {
+          "extract": {
             "type": "boolean",
-            "description": "Accept plain http(s) links from hosts without a plugin.",
-            "default": false
+            "description": "Extract archives automatically once all their parts are downloaded.",
+            "default": true
+          },
+          "extract_cleanup": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Cleanup",
+                "description": "What happens to archive parts after a successful extraction."
+              }
+            ],
+            "default": "delete"
+          },
+          "extract_max_depth": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How deep archives inside archives are extracted (0 = only downloaded ones).",
+            "default": 5,
+            "minimum": 0
+          },
+          "hook_timeout_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Hook processes are killed after this long.",
+            "default": 600,
+            "minimum": 0
+          },
+          "hooks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Hook"
+            },
+            "description": "Shell commands run on events (see examples/hooks).",
+            "default": []
           },
           "hosters": {
             "type": "object",
@@ -1655,6 +2073,12 @@
             "type": "integer",
             "format": "int32",
             "default": 3,
+            "minimum": 0
+          },
+          "max_parallel_extractions": {
+            "type": "integer",
+            "format": "int32",
+            "default": 1,
             "minimum": 0
           },
           "max_retries": {
@@ -1695,11 +2119,46 @@
               "null"
             ]
           },
-          "direct_http": {
+          "extract": {
             "type": [
               "boolean",
               "null"
             ]
+          },
+          "extract_cleanup": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Cleanup"
+              }
+            ]
+          },
+          "extract_max_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "hook_timeout_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "hooks": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Hook"
+            }
           },
           "hosters": {
             "type": [
@@ -1722,6 +2181,14 @@
             "minimum": 0
           },
           "max_parallel_downloads": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_parallel_extractions": {
             "type": [
               "integer",
               "null"
@@ -1788,6 +2255,13 @@
         "properties": {
           "auth_enabled": {
             "type": "boolean"
+          },
+          "extractor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The 7-Zip binary used for extraction; null if none was found."
           },
           "uptime_secs": {
             "type": "integer",

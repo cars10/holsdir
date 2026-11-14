@@ -15,8 +15,9 @@ services:
       - .:/app
       - cargo-registry:/usr/local/cargo/registry
       - target:/target
-      - data:/data
-      - downloads:/downloads
+      # Bind mounts so you can see the database and downloads; `make reset` wipes them.
+      - ./data:/data
+      - ./downloads:/downloads
 
   web:
     image: node:24-alpine
@@ -34,6 +35,4 @@ services:
 volumes:
   cargo-registry:
   target:
-  data:
-  downloads:
   web-node-modules:

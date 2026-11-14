@@ -1,6 +1,9 @@
 //! 1fichier: premium via the v1 API (API key, premium accounts only), free mode via the
-//! website (no captcha, wait times between downloads), public batch link check and
-//! shared-folder crawling.
+//! website without any login (no captcha, wait times between downloads), public batch link
+//! check and shared-folder crawling.
+//!
+//! Free mode follows JDownloader's plugin: keep the site's cookies, submit the page's
+//! forms one after the other (short pause before each) until a download link shows up.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -9,7 +12,7 @@ use async_trait::async_trait;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use super::{json_u64, parse_datetime};
+use super::{cookies, json_u64, location, parse_datetime};
 use crate::{
     AccountInfo, CrawledFile, Crawler, Credentials, Ctx, DirectLink, FileInfo, HostError,
     HostResult, Hoster, Limits, ServiceInfo, ServiceKind, html,
@@ -28,18 +31,29 @@ static FOLDER: LazyLock<Regex> = LazyLock::new(|| {
 });
 static WAIT_MINUTES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:you must wait (?:at least|up to)?\s*(\d+)\s*minutes|Free download in[^\d]*(\d+))",
+        r"(?i)(?:you must wait (?:at least|up to)?\s*(\d+)\s*minutes|Free download in[^\d]*(\d+)|Vous devez attendre encore\s*(\d+)\s*minutes)",
     )
     .unwrap()
 });
-static DL_LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)<a href="(https?://[a-z0-9-]+\.(?:1fichier|desfichiers)\.com/[^"]+)"[^>]*>\s*(?:Click here to download|Start your download)"#).unwrap()
+/// The download link as the result pages show it (same patterns as JDownloader).
+static DL_LINKS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+    const HOST: &str = r"https?://[a-z0-9_-]+\.(?:1fichier|desfichiers)\.com/";
+    [
+        format!(r#"(?i)<a href=["']({HOST}[^"']+)["'][^>]*>\s*(?:Click here to download|Start your download)"#),
+        format!(r#"(?i)align:middle">\s+<a href=["']({HOST}[a-z0-9]+[^"']*)["']"#),
+        format!(r#"(?i)window\.location\s*=\s*["']({HOST}[a-z0-9]+/[^"']*)["']"#),
+    ]
+    .map(|p| Regex::new(&p).unwrap())
 });
+/// Seconds of the countdown shown before a free download.
+static COUNTDOWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"var count = (\d+);").unwrap());
+/// Form submissions before giving up on a free download.
+const FREE_STEPS: usize = 4;
 
 pub struct OneFichier {
     web: String,
     api: String,
-    /// Pause between the free-mode page and the form post; the site rejects instant posts.
+    /// Pause before each free-mode form post; the site rejects instant posts.
     form_delay: Duration,
 }
 
@@ -128,64 +142,92 @@ impl OneFichier {
         }
     }
 
-    /// Free mode: open the page, post its download form, read the link.
+    /// Free mode: open the page and submit its forms until the link shows up.
     async fn resolve_free(
         &self,
         ctx: &Ctx,
         id: &str,
         password: Option<&str>,
     ) -> HostResult<DirectLink> {
+        // Language is forced twice (cookie and parameter), the error texts are matched in English.
         let page_url = format!("{}/?{id}&lg=en", self.web);
-        let res = ctx
+        let mut jar = vec!["LG=en".to_string()];
+        let mut res = ctx
             .client
             .get(&page_url)
-            .header("Cookie", "LG=en")
+            .header("Cookie", jar.join("; "))
             .send()
             .await?;
-        if res.status().as_u16() == 404 {
-            return Err(HostError::Offline);
+        let mut password_sent = false;
+        let mut countdown = None;
+        for _ in 0..FREE_STEPS {
+            if res.status().as_u16() == 404 {
+                return Err(HostError::Offline);
+            }
+            for c in cookies(&res) {
+                let name = c.split('=').next().unwrap_or_default().to_string();
+                jar.retain(|j| j.split('=').next() != Some(&name));
+                jar.push(c);
+            }
+            // Hotlinks redirect straight to the file.
+            if let Some(loc) = location(&res) {
+                return Ok(free_link(loc, &jar));
+            }
+            let body = res.text().await?;
+            check_page_errors(&body)?;
+            if let Some(c) = DL_LINKS.iter().find_map(|r| r.captures(&body)) {
+                return Ok(free_link(html::decode_entities(&c[1]), &jar));
+            }
+            countdown = COUNTDOWN.captures(&body).and_then(|c| c[1].parse::<u64>().ok());
+            let forms = html::forms(&body);
+            let Some(form) = forms
+                .iter()
+                .find(|f| f.method == "post" && f.action.contains(id))
+                .or_else(|| forms.iter().find(|f| f.method == "post"))
+            else {
+                break;
+            };
+            let mut inputs = form.inputs.clone();
+            inputs.remove("save");
+            if inputs.contains_key("pass") {
+                // The form coming back after a password was sent: it was wrong.
+                if password_sent {
+                    return Err(HostError::PasswordRequired);
+                }
+                let pass = password.ok_or(HostError::PasswordRequired)?;
+                inputs.insert("pass".into(), pass.to_string());
+                inputs.insert("did".into(), "1".into());
+                password_sent = true;
+            }
+            tokio::time::sleep(self.form_delay).await;
+            let action = if form.action.starts_with("http") {
+                form.action.clone()
+            } else {
+                page_url.clone()
+            };
+            res = ctx
+                .client
+                .post(action)
+                .header("Cookie", jar.join("; "))
+                .form(&inputs)
+                .send()
+                .await?;
         }
-        let page = res.text().await?;
-        check_page_errors(&page)?;
-        let form = html::forms(&page)
-            .into_iter()
-            .find(|f| f.method == "post" && f.action.contains(id))
-            .ok_or_else(|| HostError::PluginBroken("1fichier: download form not found".into()))?;
-        let mut inputs = form.inputs.clone();
-        inputs.remove("save");
-        inputs.insert("dl_no_ssl".into(), "on".into());
-        if inputs.contains_key("pass") {
-            inputs.insert(
-                "pass".into(),
-                password.ok_or(HostError::PasswordRequired)?.to_string(),
-            );
+        match countdown {
+            Some(secs) => Err(HostError::Wait {
+                secs,
+                reason: "1fichier free download countdown".into(),
+            }),
+            None => Err(HostError::PluginBroken("1fichier: free download link not found".into())),
         }
-        tokio::time::sleep(self.form_delay).await;
-        let action = if form.action.starts_with("http") {
-            form.action.clone()
-        } else {
-            page_url.clone()
-        };
-        let res = ctx
-            .client
-            .post(action)
-            .header("Cookie", "LG=en")
-            .form(&inputs)
-            .send()
-            .await?;
-        if let Some(loc) = res.headers().get("location").and_then(|v| v.to_str().ok()) {
-            return Ok(DirectLink::new(loc, 1));
-        }
-        let body = res.text().await?;
-        check_page_errors(&body)?;
-        if body.contains("name=\"pass\"") && password.is_some() {
-            return Err(HostError::PasswordRequired);
-        }
-        DL_LINK
-            .captures(&body)
-            .map(|c| DirectLink::new(html::decode_entities(&c[1]), 1))
-            .ok_or_else(|| HostError::PluginBroken("1fichier: free download link not found".into()))
     }
+}
+
+/// One connection, with the cookies the site set on the way to the link.
+fn free_link(url: impl Into<String>, jar: &[String]) -> DirectLink {
+    let mut d = DirectLink::new(url, 1);
+    d.headers.push(("Cookie".into(), jar.join("; ")));
+    d
 }
 
 /// Free-mode limits and maintenance notices on 1fichier pages.
@@ -201,11 +243,24 @@ fn check_page_errors(page: &str) -> HostResult<()> {
         let mins: u64 = c
             .get(1)
             .or(c.get(2))
+            .or(c.get(3))
             .and_then(|m| m.as_str().parse().ok())
             .unwrap_or(5);
         return Err(HostError::IpBlocked {
             secs: mins.max(1) * 60,
         });
+    }
+    if lower.contains("your requests are too fast") {
+        return Err(HostError::Wait {
+            secs: 30,
+            reason: "1fichier rate limit".into(),
+        });
+    }
+    if lower.contains("access to this file is protected") || lower.contains("this file is protected") {
+        return Err(HostError::PremiumRequired);
+    }
+    if lower.contains("software error:") || lower.contains("can't connect db") {
+        return Err(HostError::Temporary("1fichier: server error".into()));
     }
     if lower.contains("ip locked") || lower.contains("will be unlocked within 1h") {
         return Err(HostError::IpBlocked { secs: 3600 });
@@ -213,6 +268,10 @@ fn check_page_errors(page: &str) -> HostResult<()> {
     if lower.contains("you can only download one file at a time")
         || lower.contains("without premium, you must wait")
         || lower.contains("you already downloading")
+        || lower.contains("without premium status, you can download only one file at a time")
+        || lower.contains("without subscription, you can only download one file at")
+        || lower.contains("please wait a few seconds before downloading new ones")
+        || lower.contains("you must wait for another download")
     {
         return Err(HostError::IpBlocked { secs: 5 * 60 });
     }

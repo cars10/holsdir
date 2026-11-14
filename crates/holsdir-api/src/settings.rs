@@ -33,7 +33,12 @@ pub struct SettingsPatch {
     max_retries: Option<u32>,
     progress_interval_ms: Option<u64>,
     auto_confirm: Option<bool>,
-    direct_http: Option<bool>,
+    extract: Option<bool>,
+    extract_cleanup: Option<holsdir_core::settings::Cleanup>,
+    extract_max_depth: Option<u32>,
+    max_parallel_extractions: Option<u32>,
+    hooks: Option<Vec<holsdir_core::settings::Hook>>,
+    hook_timeout_secs: Option<u64>,
     hosters: Option<BTreeMap<String, HosterLimits>>,
 }
 

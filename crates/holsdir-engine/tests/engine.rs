@@ -33,17 +33,9 @@ impl Env {
         self.dir.join("downloads")
     }
 
-    /// An engine with the built-in plugins that accepts plain http links.
+    /// An engine with the built-in plugins.
     async fn engine(&self) -> Engine {
-        let engine = self.engine_with(holsdir_hosters::registry(true), "").await;
-        engine
-            .update_settings(Settings {
-                direct_http: true,
-                ..engine.settings()
-            })
-            .await
-            .unwrap();
-        engine
+        self.engine_with(holsdir_hosters::registry(), "").await
     }
 
     async fn engine_with(&self, registry: Registry, dlc_service: &str) -> Engine {

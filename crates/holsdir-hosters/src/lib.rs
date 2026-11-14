@@ -26,8 +26,12 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new() -> Self {
+        Self::with_user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0")
+    }
+
+    pub fn with_user_agent(ua: &str) -> Self {
         let client = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0")
+            .user_agent(ua)
             .timeout(std::time::Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -200,6 +204,16 @@ pub trait Hoster: Send + Sync {
 
     /// Logs in and reports the account state.
     async fn account_info(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo>;
+
+    /// What the plugin wants kept for the account across restarts (e.g. an API token).
+    /// The engine stores it encrypted and drops it when the credentials change.
+    fn state(&self, _account_id: &str) -> Option<String> {
+        None
+    }
+
+    /// Called before each account check with the stored [`Hoster::state`] (`None` if there
+    /// is none), which replaces whatever the plugin holds in memory for the account.
+    fn restore_state(&self, _account_id: &str, _state: Option<&str>) {}
 
     /// Resolves a direct link, with an account or (if `creds` is `None`) in free mode.
     async fn resolve(

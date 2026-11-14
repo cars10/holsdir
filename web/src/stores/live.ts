@@ -13,6 +13,8 @@ export const useLive = defineStore('live', () => {
   // shallowRef + triggerRef: one reactive update per event instead of deep proxies over every file.
   const packages = shallowRef(new Map<string, Package>())
   const progress = shallowRef(new Map<string, FileProgress>())
+  // Extraction progress per archive set id, 0-100.
+  const archiveProgress = shallowRef(new Map<string, number>())
   const totalSpeed = ref(0)
   const paused = ref(false)
   const connected = ref(false)
@@ -49,6 +51,23 @@ export const useLive = defineStore('live', () => {
       case 'progress':
         progress.value = new Map(ev.files.map((f) => [f.id, f]))
         totalSpeed.value = ev.total_speed
+        break
+      case 'archive': {
+        const p = packages.value.get(ev.archive.package_id)
+        if (!p) break
+        const others = p.archives.filter((a) => a.id !== ev.archive.id)
+        const archives = p.archives.some((a) => a.id === ev.archive.id)
+          ? p.archives.map((a) => (a.id === ev.archive.id ? ev.archive : a))
+          : [...others, ev.archive]
+        packages.value.set(p.id, { ...p, archives })
+        if (ev.archive.status !== 'extracting') archiveProgress.value.delete(ev.archive.id)
+        triggerRef(packages)
+        triggerRef(archiveProgress)
+        break
+      }
+      case 'archive_progress':
+        archiveProgress.value.set(ev.id, ev.percent)
+        triggerRef(archiveProgress)
         break
       case 'queue_paused':
         paused.value = ev.paused
@@ -94,5 +113,5 @@ export const useLive = defineStore('live', () => {
     return progress.value.get(f.id)?.bytes_done ?? f.bytes_done
   }
 
-  return { packages, progress, totalSpeed, paused, connected, list, connect, disconnect, fileDone }
+  return { packages, progress, archiveProgress, totalSpeed, paused, connected, list, connect, disconnect, fileDone }
 })

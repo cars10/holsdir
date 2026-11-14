@@ -1,4 +1,5 @@
-# Production image: static musl binary with the web UI embedded.
+# Production image: static musl binary with the web UI embedded, on Debian for 7-Zip with
+# RAR support (Alpine's 7zip package is built without the RAR codec).
 
 FROM node:24-alpine AS web
 WORKDIR /web
@@ -15,8 +16,13 @@ COPY crates crates
 COPY --from=web /web/dist web/dist
 RUN cargo build --release --locked -p holsdir
 
-FROM alpine:3.22
-RUN adduser -D -u 1000 holsdir \
+FROM debian:trixie-slim
+# 7zip-rar lives in Debian's non-free component.
+RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends 7zip 7zip-rar ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --create-home holsdir \
     && mkdir -p /data /downloads \
     && chown holsdir:holsdir /data /downloads
 COPY --from=build /src/target/release/holsdir /usr/local/bin/holsdir
@@ -26,5 +32,5 @@ ENV HOLSDIR_DATA_DIR=/data \
     HOLSDIR_CONFIG=/data/config.toml
 VOLUME ["/data", "/downloads"]
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=3s CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
+HEALTHCHECK --interval=30s --timeout=5s CMD ["holsdir", "health"]
 ENTRYPOINT ["holsdir"]
