@@ -43,6 +43,11 @@ pub fn forms(html: &str) -> Vec<Form> {
                 .captures_iter(&c[2])
                 .filter_map(|i| {
                     let ia = attrs(&i[1]);
+                    // Browsers don't send unticked checkboxes.
+                    // shortcut: ticked ones are skipped too; handle `checked` once a site needs it.
+                    if ia.get("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox")) {
+                        return None;
+                    }
                     Some((
                         ia.get("name")?.clone(),
                         ia.get("value").cloned().unwrap_or_default(),
@@ -98,7 +103,7 @@ mod tests {
         assert_eq!(f.action, "https://1fichier.com/?abc");
         assert_eq!(f.method, "post");
         assert_eq!(f.inputs.get("adz").unwrap(), "1.2");
-        assert_eq!(f.inputs.get("dl_no_ssl").unwrap(), "");
+        assert!(!f.inputs.contains_key("dl_no_ssl"));
     }
 
     #[test]

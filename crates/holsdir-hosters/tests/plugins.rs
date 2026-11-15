@@ -110,11 +110,11 @@ async fn of_page(State(m): State<Mock>, RawQuery(q): RawQuery) -> Response {
         .to_string();
     match id.as_str() {
         "waitid1" => "<div>Warning ! Without premium, you must wait between downloads. You must wait 7 minutes</div>".into_response(),
-        "countid1" => "<script>var count = 45;</script>".into_response(),
+        "countid1" => "<script>var ct = 999;</script><form method=\"post\" action=\"\"></form>".into_response(),
         _ => (
             [(header::SET_COOKIE, "AF=1; path=/")],
             format!(
-                r#"<form method="post" action="{}/1f/?{id}"><input type="hidden" name="adz" value="1.23"><input type="submit" name="save" value="Download"></form>"#,
+                r#"<script>var ct = 1; $('#dlw').html('Free download in &#x23F3; ' + ct);</script><form method="post" action="{}/1f/?{id}"><input type="hidden" name="adz" value="1.23"><input type="checkbox" name="dl_no_ssl" /><input type="submit" name="save" value="Download"></form>"#,
                 m.base
             ),
         )
@@ -125,7 +125,7 @@ async fn of_page(State(m): State<Mock>, RawQuery(q): RawQuery) -> Response {
 async fn of_post(State(m): State<Mock>, h: HeaderMap, RawQuery(q): RawQuery, Form(f): Form<HashMap<String, String>>) -> Response {
     let cookie = h.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
     assert!(cookie.contains("LG=en") && cookie.contains("AF=1"), "cookies must be kept: {cookie}");
-    assert!(!f.contains_key("save"));
+    assert!(!f.contains_key("save") && !f.contains_key("dl_no_ssl"));
     if f.get("step").map(String::as_str) == Some("2") {
         return r#"<a href="https://a-7.1fichier.com/c123/archive.part1.rar" style="x">Click here to download the file</a>"#.into_response();
     }
@@ -223,8 +223,8 @@ async fn onefichier() {
             .premium
     );
 
-    // Free mode: page -> form -> form -> link, cookies kept; wait notices become IP blocks
-    // with the given time, a countdown becomes a wait.
+    // Free mode: page -> countdown -> form -> form -> link, cookies kept; wait notices
+    // become IP blocks with the given time, an overlong countdown becomes a wait.
     let free = of
         .resolve(&ctx, "https://1fichier.com/?aaaaa11111", None, None)
         .await
@@ -241,7 +241,7 @@ async fn onefichier() {
     assert!(free.headers.iter().any(|(k, v)| k == "Cookie" && v.contains("AF=1")));
     assert!(matches!(
         of.resolve(&ctx, "https://1fichier.com/?countid1", None, None).await,
-        Err(HostError::Wait { secs: 45, .. })
+        Err(HostError::Wait { secs: 999, .. })
     ));
 
     let files = of

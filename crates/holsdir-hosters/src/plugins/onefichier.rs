@@ -3,7 +3,8 @@
 //! check and shared-folder crawling.
 //!
 //! Free mode follows JDownloader's plugin: keep the site's cookies, submit the page's
-//! forms one after the other (short pause before each) until a download link shows up.
+//! forms one after the other until a download link shows up, waiting out the countdown
+//! (about a minute) the page runs before its download button works.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -31,7 +32,7 @@ static FOLDER: LazyLock<Regex> = LazyLock::new(|| {
 });
 static WAIT_MINUTES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:you must wait (?:at least|up to)?\s*(\d+)\s*minutes|Free download in[^\d]*(\d+)|Vous devez attendre encore\s*(\d+)\s*minutes)",
+        r"(?i)(?:you must wait (?:at least|up to)?\s*(\d+)\s*minutes|Vous devez attendre encore\s*(\d+)\s*minutes)",
     )
     .unwrap()
 });
@@ -45,8 +46,11 @@ static DL_LINKS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
     ]
     .map(|p| Regex::new(&p).unwrap())
 });
-/// Seconds of the countdown shown before a free download.
-static COUNTDOWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"var count = (\d+);").unwrap());
+/// Seconds the page counts down before its download button works (`var ct = 60;`).
+static COUNTDOWN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"var (?:ct|count) = (\d+);").unwrap());
+/// Longest countdown waited out while resolving; longer ones are reported as a wait.
+const MAX_COUNTDOWN: u64 = 5 * 60;
 /// Form submissions before giving up on a free download.
 const FREE_STEPS: usize = 4;
 
@@ -159,7 +163,6 @@ impl OneFichier {
             .send()
             .await?;
         let mut password_sent = false;
-        let mut countdown = None;
         for _ in 0..FREE_STEPS {
             if res.status().as_u16() == 404 {
                 return Err(HostError::Offline);
@@ -178,7 +181,6 @@ impl OneFichier {
             if let Some(c) = DL_LINKS.iter().find_map(|r| r.captures(&body)) {
                 return Ok(free_link(html::decode_entities(&c[1]), &jar));
             }
-            countdown = COUNTDOWN.captures(&body).and_then(|c| c[1].parse::<u64>().ok());
             let forms = html::forms(&body);
             let Some(form) = forms
                 .iter()
@@ -199,7 +201,18 @@ impl OneFichier {
                 inputs.insert("did".into(), "1".into());
                 password_sent = true;
             }
-            tokio::time::sleep(self.form_delay).await;
+            // The form is only accepted once the page's countdown has run out.
+            let countdown = COUNTDOWN
+                .captures(&body)
+                .and_then(|c| c[1].parse::<u64>().ok())
+                .unwrap_or(0);
+            if countdown > MAX_COUNTDOWN {
+                return Err(HostError::Wait {
+                    secs: countdown,
+                    reason: "1fichier free download countdown".into(),
+                });
+            }
+            tokio::time::sleep(self.form_delay + Duration::from_secs(countdown)).await;
             let action = if form.action.starts_with("http") {
                 form.action.clone()
             } else {
@@ -213,13 +226,7 @@ impl OneFichier {
                 .send()
                 .await?;
         }
-        match countdown {
-            Some(secs) => Err(HostError::Wait {
-                secs,
-                reason: "1fichier free download countdown".into(),
-            }),
-            None => Err(HostError::PluginBroken("1fichier: free download link not found".into())),
-        }
+        Err(HostError::PluginBroken("1fichier: free download link not found".into()))
     }
 }
 
@@ -243,7 +250,6 @@ fn check_page_errors(page: &str) -> HostResult<()> {
         let mins: u64 = c
             .get(1)
             .or(c.get(2))
-            .or(c.get(3))
             .and_then(|m| m.as_str().parse().ok())
             .unwrap_or(5);
         return Err(HostError::IpBlocked {
