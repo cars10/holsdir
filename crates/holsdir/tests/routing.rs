@@ -403,14 +403,23 @@ async fn dlc_import() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let (env, _) = Env::new("dlc", Ok(()), &service).await;
-    let res = env.engine.add_dlc(&container, None).await.unwrap();
+    let res = env
+        .engine
+        .add_dlc(&container, None, (None, None))
+        .await
+        .unwrap();
     let names: Vec<_> = res
         .packages
         .iter()
         .map(|p| (p.name.as_str(), p.files.len(), p.staged))
         .collect();
     assert_eq!(names, [("Season 1", 2, true), ("Extras", 1, true)]);
-    assert!(env.engine.add_dlc("garbage", None).await.is_err());
+    assert!(
+        env.engine
+            .add_dlc("garbage", None, (None, None))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

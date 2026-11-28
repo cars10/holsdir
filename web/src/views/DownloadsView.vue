@@ -48,7 +48,7 @@ const tabs = [
   </div>
 
   <div class="card overflow-hidden">
-    <div class="hidden h-[38px] grid-cols-[minmax(0,1fr)_150px_180px_160px_90px_70px_120px] items-center gap-4 border-b border-line bg-panel-2 px-4 caps md:grid">
+    <div class="hidden h-[38px] grid-cols-[minmax(0,1fr)_240px_160px_150px_90px_70px_120px] items-center gap-4 border-b border-line bg-panel-2 px-4 caps md:grid">
       <span class="pl-6">Package</span><span>Status</span><span>Progress</span><span class="text-right">Size</span><span class="text-right">Speed</span><span class="text-right">ETA</span><span />
     </div>
     <PackageRow v-for="p in shown" :key="p.id" :pkg="p" />

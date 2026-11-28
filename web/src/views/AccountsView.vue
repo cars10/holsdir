@@ -140,7 +140,7 @@ onMounted(load)
   <div class="card max-w-3xl">
     <div class="px-4 pt-4 pb-3 font-semibold">Accounts</div>
     <template v-for="a in accounts" :key="a.id">
-    <div class="flex items-center gap-3 border-t border-line px-4 py-3" :class="a.enabled ? '' : 'opacity-50'">
+    <div class="flex items-center gap-3 border-t border-line px-4 py-3" :class="a.enabled ? '' : 'opacity-70'">
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2">
           <span class="font-semibold">{{ nameOf(a.service) }}</span>

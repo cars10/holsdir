@@ -36,15 +36,14 @@ async function save() {
 </script>
 
 <template>
-  <form v-if="form" class="card max-w-3xl" @submit.prevent="save">
+  <form v-if="form" class="card" @submit.prevent="save">
     <div class="px-4 pt-4 font-semibold">Extraction</div>
     <p class="px-4 pt-1 text-muted">
       Archives are extracted as soon as all their parts are downloaded, including archives inside archives.
       <span v-if="extractor === null" class="text-red">7-Zip was not found on the server — extraction is off.</span>
-      <span v-else-if="extractor" class="text-faint">Using <code class="num">{{ extractor }}</code>.</span>
     </p>
     <div class="px-4 pt-4">
-      <label class="label" for="extract-dir">Extract to <span class="font-normal text-faint">· absolute path on the server, a folder per package is created inside; empty = next to the downloaded files</span></label>
+      <label class="label" for="extract-dir">Extract to <span class="font-normal text-faint">· empty = next to the downloads</span></label>
       <input id="extract-dir" v-model="form.extract_dir" class="input num" placeholder="next to the downloads" autocomplete="off" spellcheck="false" />
     </div>
     <div class="grid gap-4 p-4 sm:grid-cols-3">
@@ -66,7 +65,7 @@ async function save() {
       </div>
     </div>
     <div class="px-4">
-      <label class="label" for="pws">Archive passwords <span class="font-normal text-faint">· one per line, tried in this order after the package password; successful ones move up</span></label>
+      <label class="label" for="pws">Archive passwords <span class="font-normal text-faint">· one per line</span></label>
       <textarea id="pws" v-model="passwords" class="num min-h-28 w-full resize-y rounded-[10px] border border-line bg-panel-2 p-3 text-[12px] outline-none focus:border-accent" />
     </div>
     <div class="flex items-center gap-3 p-4">

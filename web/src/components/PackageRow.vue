@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import { bytes, duration, speed } from '../format'
-import { barClass, packageState, toneClass, type Tone } from '../packageState'
+import { barClass, packageBadges, packageState, toneClass, type Tone } from '../packageState'
 import { useLive } from '../stores/live'
 import HosterIcon from './HosterIcon.vue'
 import Icon from './Icon.vue'
@@ -17,6 +17,7 @@ const confirming = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 
 const state = computed(() => packageState(props.pkg))
+const badges = computed(() => packageBadges(props.pkg))
 const total = computed(() => props.pkg.files.reduce((s, f) => s + (f.size ?? 0), 0))
 const done = computed(() => props.pkg.files.reduce((s, f) => s + live.fileDone(f), 0))
 const rate = computed(() => props.pkg.files.reduce((s, f) => s + (live.progress.get(f.id)?.speed ?? 0), 0))
@@ -55,6 +56,14 @@ const archiveNote: Record<Schemas['ArchiveStatus'], string> = {
 }
 
 // "x.part1.rar" / "x.7z.001" → "x": the set, not its first file.
+const extracted = computed(() => props.pkg.archives.filter((a) => a.extracted_to))
+const doneFiles = computed(() => props.pkg.files.filter((f) => f.status === 'done').length)
+const offlineFiles = computed(() => props.pkg.files.filter((f) => f.status === 'offline').length)
+
+function basename(path: string) {
+  return path.split('/').pop() ?? path
+}
+
 function archiveName(first: string) {
   return first.replace(/(\.part0*1)?\.(rar|zip|7z)(\.0*1)?$/i, '').replace(/\.0*1$/, '')
 }
@@ -99,6 +108,24 @@ const actions = computed(() => [
   { key: 'reset', label: 'Reset', note: 'Delete files, wait paused until started', danger: true, show: !props.pkg.staged },
   { key: 'remove', label: 'Remove from list', note: props.pkg.finished_at ? 'Keeps files on disk' : 'Partial files are deleted', danger: !props.pkg.finished_at, show: true },
   { key: 'delete', label: 'Remove and delete files', note: 'Cannot be undone', danger: true, show: !!props.pkg.finished_at },
+  {
+    key: 'organize',
+    label: props.pkg.organize_status ? 'Organize again' : 'Organize now',
+    note: 'Rename and move into the media library',
+    danger: false,
+    show: !!props.pkg.finished_at && !['pending', 'running'].includes(props.pkg.organize_status ?? ''),
+  },
+  {
+    key: 'extract-now',
+    label: 'Extract now',
+    note: 'Unpack archives that were skipped',
+    danger: false,
+    show: !props.pkg.staged && !props.pkg.archives.length && props.pkg.files.some((f) => f.status === 'done'),
+  },
+  { key: 'extract-on', label: 'Extract archives', note: 'For this package, whatever the setting', danger: false, show: !props.pkg.finished_at && props.pkg.extract !== true },
+  { key: 'extract-off', label: "Don't extract", note: 'For this package, whatever the setting', danger: false, show: !props.pkg.finished_at && props.pkg.extract !== false },
+  { key: 'organize-on', label: 'Organize when finished', note: 'For this package, whatever the setting', danger: false, show: !props.pkg.finished_at && props.pkg.organize !== true },
+  { key: 'organize-off', label: "Don't organize", note: 'For this package, whatever the setting', danger: false, show: !props.pkg.finished_at && props.pkg.organize !== false },
 ])
 
 async function run(key: string, danger: boolean) {
@@ -107,7 +134,15 @@ async function run(key: string, danger: boolean) {
   actionError.value = null
   const id = { path: { id: props.pkg.id } }
   const { error } =
-    key === 'redownload' || key === 'reset'
+    key === 'organize'
+      ? await api.POST('/api/v1/packages/{id}/organize', { params: id })
+      : key === 'organize-on' || key === 'organize-off'
+      ? await api.PATCH('/api/v1/packages/{id}', { params: id, body: { organize: key === 'organize-on' } })
+      : key === 'extract-now'
+      ? await api.POST('/api/v1/packages/{id}/extract', { params: id, body: { password: null } })
+      : key === 'extract-on' || key === 'extract-off'
+      ? await api.PATCH('/api/v1/packages/{id}', { params: id, body: { extract: key === 'extract-on' } })
+      : key === 'redownload' || key === 'reset'
       ? await api.POST('/api/v1/packages/{id}/redownload', { params: { ...id, query: { start: key === 'redownload' } } })
       : await api.DELETE('/api/v1/packages/{id}', { params: { ...id, query: { delete_files: key === 'delete' } } })
   if (error) actionError.value = errorMessage(error)
@@ -116,7 +151,7 @@ async function run(key: string, danger: boolean) {
 
 <template>
   <div class="border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
-    <div class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_150px_180px_160px_90px_70px_120px]">
+    <div class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_240px_160px_150px_90px_70px_120px]">
       <button class="flex min-w-0 items-center gap-2 text-left" :aria-expanded="open" @click="open = !open">
         <svg class="size-3.5 shrink-0 text-faint transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6" /></svg>
         <span class="min-w-0">
@@ -124,8 +159,10 @@ async function run(key: string, danger: boolean) {
           <span class="block truncate text-xs text-muted">{{ pkg.files.length }} file{{ pkg.files.length === 1 ? '' : 's' }} · {{ pkg.dir_name }}</span>
         </span>
       </button>
-      <span class="inline-flex h-[22px] w-fit items-center gap-1.5 rounded px-2 text-[11.5px] font-semibold whitespace-nowrap md:order-none" :class="toneClass[state.tone]">
-        <span class="size-1.5 bg-current" />{{ state.label }}
+      <span class="flex flex-wrap gap-1 md:order-none">
+        <span v-for="b in badges" :key="b.label" class="inline-flex h-[22px] w-fit items-center gap-1.5 rounded px-2 text-[11.5px] font-semibold whitespace-nowrap" :class="toneClass[b.tone]">
+          <span class="size-1.5 bg-current" />{{ b.label }}
+        </span>
       </span>
       <div class="col-span-2 md:col-span-1">
         <div class="h-2 overflow-hidden rounded-sm bg-line"><div class="h-full rounded-sm transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 }]" :style="{ width: `${pct}%` }" /></div>
@@ -155,13 +192,49 @@ async function run(key: string, danger: boolean) {
               @click="run(a.key, a.danger)"
             >
               <span class="font-medium">{{ confirming === a.key ? `${a.label}? Click to confirm` : a.label }}</span>
-              <span class="text-xs" :class="confirming === a.key ? 'text-red/80' : 'text-muted'">{{ a.note }}</span>
+              <span class="text-xs" :class="confirming === a.key ? 'text-red' : 'text-muted'">{{ a.note }}</span>
             </button>
           </template>
         </div>
       </div>
     </div>
     <div v-if="actionError" class="border-t border-line bg-red/5 px-4 py-2 pl-10 text-xs text-red">{{ actionError }}</div>
+    <!-- What happened to the package: downloaded → extracted → organized. -->
+    <dl v-if="open && (pkg.download_path || extracted.length || pkg.moves.length || pkg.organize_note)" class="grid grid-cols-[88px_minmax(0,1fr)] gap-x-4 gap-y-2 border-t border-line bg-panel-2 px-4 py-3 pl-10 text-[12.5px]">
+      <template v-if="pkg.download_path">
+        <dt class="caps pt-0.5">Downloaded</dt>
+        <dd class="min-w-0">
+          <div class="num truncate" :title="pkg.download_path">{{ pkg.download_path }}</div>
+          <div class="text-xs text-muted">
+            {{ bytes(total) }} · {{ doneFiles }} file{{ doneFiles === 1 ? '' : 's' }}<template v-if="offlineFiles"> · {{ offlineFiles }} offline</template>
+            <span v-if="pkg.folder_removed" class="text-faint"> · folder deleted after organizing</span>
+          </div>
+        </dd>
+      </template>
+      <template v-if="extracted.length">
+        <dt class="caps pt-0.5">Extracted</dt>
+        <dd class="flex min-w-0 flex-col gap-1.5">
+          <div v-for="a in extracted" :key="a.id" class="min-w-0">
+            <div class="num truncate" :title="a.extracted_to!">{{ archiveName(a.first_part) }} → {{ a.extracted_to }}</div>
+            <div class="text-xs text-muted">{{ bytes(a.extracted_bytes) }} in {{ a.extracted_files }} file{{ a.extracted_files === 1 ? '' : 's' }}</div>
+          </div>
+        </dd>
+      </template>
+      <template v-if="pkg.moves.length || pkg.organize_note">
+        <dt class="caps pt-0.5">Organized</dt>
+        <dd class="flex min-w-0 flex-col gap-1.5">
+          <div v-for="(m, i) in pkg.moves" :key="i" class="min-w-0">
+            <div class="num truncate" :title="m.target">{{ m.target }}</div>
+            <div class="truncate text-xs text-muted" :title="m.source">
+              {{ bytes(m.size) }} · from {{ basename(m.source) }}<span v-if="m.unsorted" class="text-amber"> · not recognised</span>
+            </div>
+          </div>
+          <div v-if="pkg.organize_status === 'failed' || !pkg.moves.length" class="text-xs" :class="pkg.organize_status === 'failed' ? 'text-red' : 'text-muted'">
+            {{ pkg.organize_note }}
+          </div>
+        </dd>
+      </template>
+    </dl>
     <form v-if="blocked.length" class="flex flex-wrap items-center gap-2 border-t border-line bg-red/5 px-4 py-2.5 pl-10" @submit.prevent="retry">
       <span class="text-xs text-red">{{ blocked[0]?.error }}</span>
       <div class="flex-1" />

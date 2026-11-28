@@ -38,9 +38,14 @@ impl Env {
         let app = axum::Router::new().route(
             "/f/{name}",
             axum::routing::get(
-                move |axum::extract::Path(name): axum::extract::Path<String>| {
+                move |axum::extract::Path(name): axum::extract::Path<String>,
+                      axum::extract::RawQuery(q): axum::extract::RawQuery| {
                     let path = serve.join(name);
                     async move {
+                        // `?slow`: hold the download back, as if the file were still coming.
+                        if q.as_deref() == Some("slow") {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                        }
                         match std::fs::read(path) {
                             Ok(b) => Ok(b),
                             Err(_) => Err(axum::http::StatusCode::NOT_FOUND),
@@ -54,6 +59,9 @@ impl Env {
         let db = holsdir::db::connect(&dir.join("data")).await.unwrap();
         let mut cfg = EngineConfig::new(dir.join("downloads"), Vault::from_key(&[4; 32]));
         cfg.sevenzip = Some(tool);
+        // No real metadata lookups from tests.
+        cfg.tvmaze_url = "http://127.0.0.1:9".into();
+        cfg.tmdb_url = "http://127.0.0.1:9".into();
         let engine = Engine::start(db, Bus::new(), cfg).await.unwrap();
         let hook_log = dir.join("hooks.log");
         let settings = Settings {
@@ -372,6 +380,13 @@ async fn extracts_to_separate_dir() {
         "{:?}",
         p.archives
     );
+    let top = p.archives.iter().find(|a| a.depth == 0).unwrap();
+    assert_eq!(
+        top.extracted_to.as_deref(),
+        Some(out.join("Show").to_str().unwrap())
+    );
+    assert_eq!(top.extracted_files, Some(2));
+    assert!(top.extracted_bytes.unwrap() > 0);
     assert_eq!(
         files_in(&out.join("Show")),
         ["inner.txt", "movie.bin"],
@@ -385,4 +400,121 @@ async fn extracts_to_separate_dir() {
     let mut bad = env.engine.settings();
     bad.extract_dir = Some("relative/path".into());
     assert!(env.engine.update_settings(bad).await.is_err());
+}
+
+#[tokio::test]
+async fn per_package_extract_override() {
+    let Some(env) = Env::new("override").await else {
+        return;
+    };
+    env.write_src("a.txt", b"a");
+    env.sevenzip(&["a", "Off.7z", "a.txt"]);
+    env.write_src("b.txt", b"b");
+    env.sevenzip(&["a", "On.7z", "b.txt"]);
+    let urls = env.publish(&["Off.7z", "On.7z"]);
+
+    let add = |url: &String, name: &str, extract| Intake {
+        urls: vec![url.clone()],
+        name: Some(name.into()),
+        autostart: Some(true),
+        extract,
+        ..Default::default()
+    };
+    let off = env
+        .engine
+        .add_links(add(&urls[0], "Off", Some(false)))
+        .await
+        .unwrap();
+    let on = env
+        .engine
+        .add_links(add(&urls[1], "On", None))
+        .await
+        .unwrap();
+
+    let on = env.wait(&on.packages[0].id, "extraction", settled).await;
+    assert_eq!(on.archives.len(), 1);
+    assert_eq!(files_in(&env.served("On")), ["b.txt"]);
+
+    let off = env
+        .wait(&off.packages[0].id, "finish", |p| p.finished_at.is_some())
+        .await;
+    assert!(
+        off.archives.is_empty(),
+        "extraction switched off for this package"
+    );
+    assert_eq!(off.extract, Some(false));
+    assert_eq!(files_in(&env.served("Off")), ["Off.7z"]);
+
+    // Extract now, although extraction is off for the package.
+    env.engine.retry_extraction(&off.id, None).await.unwrap();
+    let off = env
+        .wait(&off.id, "extract now", |p| {
+            p.archives.len() == 1 && settled(p)
+        })
+        .await;
+    assert_eq!(off.archives[0].status, ArchiveStatus::Done);
+    assert_eq!(files_in(&env.served("Off")), ["a.txt"]);
+    let again = env
+        .engine
+        .retry_extraction(&off.id, None)
+        .await
+        .unwrap_err();
+    assert!(again.to_string().contains("nothing to extract"), "{again}");
+}
+
+#[tokio::test]
+async fn each_archive_is_organized_while_the_rest_downloads() {
+    let Some(env) = Env::new("early").await else {
+        return;
+    };
+    let media = env.dir.join("media");
+    let settings = Settings {
+        organize: true,
+        media_dir: Some(media.display().to_string()),
+        ..env.engine.settings()
+    };
+    env.engine.update_settings(settings).await.unwrap();
+
+    env.write_src("Alpha.2001.720p.mkv", b"alpha");
+    env.sevenzip(&["a", "Alpha.2001.720p.7z", "Alpha.2001.720p.mkv"]);
+    env.write_src("Beta.2002.720p.mkv", b"beta");
+    env.sevenzip(&["a", "Beta.2002.720p.7z", "Beta.2002.720p.mkv"]);
+    let urls = env.publish(&["Alpha.2001.720p.7z", "Beta.2002.720p.7z"]);
+    let urls = vec![urls[0].clone(), format!("{}?slow", urls[1])];
+
+    let p = env.add(urls, "Movies").await;
+    let alpha = media.join("Movies/Alpha (2001)/Alpha (2001).mkv");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !alpha.is_file() {
+        assert!(
+            Instant::now() < deadline,
+            "first archive not organized early"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let now = env.engine.package(&p.id).await.unwrap();
+    assert!(
+        now.finished_at.is_none(),
+        "organized before the package finished"
+    );
+    assert_eq!(now.moves.len(), 1);
+
+    let p = env
+        .wait(&p.id, "organize", |p| {
+            matches!(
+                p.organize_status,
+                Some(holsdir::model::OrganizeStatus::Done)
+            )
+        })
+        .await;
+    assert!(media.join("Movies/Beta (2002)/Beta (2002).mkv").is_file());
+    assert_eq!(p.moves.len(), 2);
+    assert_eq!(
+        p.organize_note
+            .as_deref()
+            .map(|n| n.starts_with("2 file(s)")),
+        Some(true)
+    );
+    assert!(p.folder_removed);
+    assert!(!env.served("Movies").exists());
 }

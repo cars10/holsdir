@@ -7,40 +7,41 @@
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
-/* Design tokens (see docs/mockups). Components use the Tailwind names from @theme below. */
+/* Design tokens (see docs/mockups). Components use the Tailwind names from @theme below.
+   Contrast on panels: text >= 15:1, muted >= 7.5:1, faint and status colours >= 4.5:1. */
 :root,
 [data-theme='light'] {
-  --bg: #eef0f4;
+  --bg: #e9ecf1;
   --panel: #ffffff;
-  --panel-2: #f5f6f9;
-  --line: #dfe2e8;
-  --line-2: #cdd2db;
-  --text: #0d1117;
-  --muted: #576070;
-  --faint: #939bab;
-  --accent: #0a9f76;
+  --panel-2: #f4f6f9;
+  --line: #d0d6df;
+  --line-2: #b3bbc8;
+  --text: #0b0f14;
+  --muted: #3e4655;
+  --faint: #5f6878;
+  --accent: #047857;
   --accent-ink: #ffffff;
-  --blue: #2563eb;
-  --amber: #b86e00;
-  --red: #d63a3a;
-  --violet: #7048e8;
+  --blue: #1d4ed8;
+  --amber: #8a4b00;
+  --red: #b91c1c;
+  --violet: #5b34d6;
   --glow: transparent;
 }
 [data-theme='dark'] {
   --bg: #07090c;
-  --panel: #0d1117;
-  --panel-2: #131922;
-  --line: #1c2430;
-  --line-2: #283241;
-  --text: #e6edf3;
-  --muted: #a3afbe;
-  --faint: #75818f;
+  --panel: #0f141b;
+  --panel-2: #151c25;
+  --line: #263040;
+  --line-2: #364356;
+  --text: #f0f4f8;
+  --muted: #bdc7d3;
+  --faint: #97a3b2;
   --accent: #3ee6b5;
   --accent-ink: #03140e;
-  --blue: #58a6ff;
+  --blue: #79b8ff;
   --amber: #f5b445;
-  --red: #ff6b6b;
-  --violet: #a78bfa;
+  --red: #ff8a8a;
+  --violet: #b9a2fc;
   --glow: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
@@ -69,13 +70,23 @@ body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
 [data-theme='dark'] body {
   /* Faint dot grid: a bit of terminal texture without hurting legibility. */
   background-image: radial-gradient(color-mix(in srgb, var(--line-2) 55%, transparent) 1px, transparent 1px);
   background-size: 22px 22px;
+}
+/* Keyboard focus only (not on click), in the accent colour. Inputs have their own ring. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* Inside scrolling or clipped strips an outer outline would be cut off: draw it inside. */
+.focus-inset:focus-visible {
+  outline-offset: -2px;
 }
 .pixel {
   font-family: var(--font-pixel);

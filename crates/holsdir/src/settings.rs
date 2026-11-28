@@ -21,11 +21,27 @@ pub struct Settings {
     pub progress_interval_ms: u64,
     /// Confirm added links right away instead of staging them for review.
     pub auto_confirm: bool,
+    /// Absolute path for downloads; None = `downloads` in the data folder.
+    pub download_dir: Option<String>,
     /// Extract archives automatically once all their parts are downloaded.
     pub extract: bool,
     /// Absolute path; archives are extracted to `<extract_dir>/<package dir>`.
     /// None = next to the downloaded files.
     pub extract_dir: Option<String>,
+    /// Move finished downloads into the media library (per package overridable).
+    pub organize: bool,
+    /// Absolute path the templates are relative to.
+    pub media_dir: Option<String>,
+    /// Naming templates (see `engine::organize::template`); relative to `media_dir`
+    /// unless they start with `/`. The file extension is appended.
+    pub movie_template: String,
+    pub series_template: String,
+    pub unsorted_template: String,
+    /// Language for looked-up names (ISO 639-1); None = from the release name, else English.
+    pub organize_language: Option<String>,
+    /// TMDB API key (v3 key or v4 read token): movie names and names in any language.
+    /// Without one, series are looked up on TVmaze (English) and movies keep the release name.
+    pub tmdb_api_key: Option<String>,
     /// What happens to archive parts after a successful extraction.
     pub extract_cleanup: Cleanup,
     /// How deep archives inside archives are extracted (0 = only downloaded ones).
@@ -74,6 +90,7 @@ pub const HOOK_EVENTS: &[&str] = &[
     "extraction_done",
     "extraction_failed",
     "package_finished",
+    "package_organized",
     "package_failed",
     "queue_empty",
 ];
@@ -96,7 +113,16 @@ impl Default for Settings {
             progress_interval_ms: 1000,
             auto_confirm: false,
             extract: true,
+            download_dir: None,
             extract_dir: None,
+            organize: false,
+            media_dir: None,
+            movie_template: "Movies/{title} ({year})/{title} ({year})".into(),
+            series_template: "Series/{show}/Season {season:02}/{show} - {sxe}{ - episode_title}"
+                .into(),
+            unsorted_template: "Unsorted/{filename}".into(),
+            organize_language: None,
+            tmdb_api_key: None,
             extract_cleanup: Cleanup::Delete,
             extract_max_depth: 5,
             max_parallel_extractions: 1,
@@ -135,10 +161,39 @@ impl Settings {
                 return Err("hook command must not be empty".into());
             }
         }
+        if let Some(d) = &self.download_dir
+            && !std::path::Path::new(d).is_absolute()
+        {
+            return Err("download_dir must be an absolute path".into());
+        }
         if let Some(d) = &self.extract_dir
             && !std::path::Path::new(d).is_absolute()
         {
             return Err("extract_dir must be an absolute path".into());
+        }
+        if let Some(d) = &self.media_dir
+            && !std::path::Path::new(d).is_absolute()
+        {
+            return Err("media_dir must be an absolute path".into());
+        }
+        let templates = [
+            ("movie_template", &self.movie_template),
+            ("series_template", &self.series_template),
+            ("unsorted_template", &self.unsorted_template),
+        ];
+        for (name, t) in templates {
+            crate::engine::organize::template::validate(t).map_err(|e| format!("{name}: {e}"))?;
+        }
+        if self.organize
+            && self.media_dir.is_none()
+            && templates.iter().any(|(_, t)| !t.starts_with('/'))
+        {
+            return Err("organizing needs a media_dir, or templates starting with /".into());
+        }
+        if let Some(l) = &self.organize_language
+            && !(l.len() == 2 && l.chars().all(|c| c.is_ascii_lowercase()))
+        {
+            return Err("organize_language must be a two-letter code like \"de\"".into());
         }
         if self.max_retries > 100 {
             return Err("max_retries must be at most 100".into());

@@ -64,11 +64,37 @@ pub struct PackageView {
     pub finished_at: Option<i64>,
     /// Waiting in the link grabber for confirmation.
     pub staged: bool,
+    /// Extract archives; null = follow the `extract` setting.
+    pub extract: Option<bool>,
+    /// Organize after finishing; null = follow the `organize` setting.
+    pub organize: Option<bool>,
+    pub organize_status: Option<OrganizeStatus>,
+    /// What organizing did, or why it failed.
+    pub organize_note: Option<String>,
+    /// Absolute folder the finished download was moved to.
+    pub download_path: Option<String>,
+    /// The package folder was deleted after organizing.
+    pub folder_removed: bool,
+    /// Files moved by organizing, oldest first.
+    #[sqlx(skip)]
+    pub moves: Vec<MoveView>,
     #[sqlx(skip)]
     pub files: Vec<FileView>,
     /// Archive sets found in this package and their extraction state.
     #[sqlx(skip)]
     pub archives: Vec<ArchiveView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+pub enum OrganizeStatus {
+    Pending,
+    Running,
+    Done,
+    /// Done, but some files went to the unsorted folder.
+    Partial,
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, sqlx::Type)]
@@ -104,6 +130,24 @@ pub struct ArchiveView {
     pub error: Option<String>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
+    /// Folder the archive was extracted into.
+    pub extracted_to: Option<String>,
+    /// Size and number of the extracted files.
+    pub extracted_bytes: Option<i64>,
+    pub extracted_files: Option<i64>,
+}
+
+/// A file organizing moved into the media library.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct MoveView {
+    #[serde(skip)]
+    pub package_id: String,
+    pub source: String,
+    pub target: String,
+    pub size: Option<i64>,
+    /// Not recognised; moved with the unsorted template.
+    pub unsorted: bool,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]

@@ -338,3 +338,47 @@ async fn redownload_finished_package() {
     assert_eq!(p.files[0].status, FileStatus::Done);
     assert_content(path, size);
 }
+
+#[tokio::test]
+async fn download_folder_is_a_setting() {
+    let env = Env::new("dldir").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let first = add(&engine, format!("http://{addr}/file/1000/one.bin")).await;
+    let first = wait_for(&engine, &first.id, 30, finished).await;
+    assert!(env.downloads().join("one").join("one.bin").is_file());
+
+    // Refused while a download is partly done: its partial files live in the old folder.
+    let slow = add(
+        &engine,
+        format!("http://{addr}/file/{}/slow.bin?rate=500000", 8 * MB),
+    )
+    .await;
+    let mut rx = engine.bus().subscribe();
+    wait_progress(&mut rx, 1).await;
+    let elsewhere = env.dir.join("elsewhere");
+    let moved = Settings {
+        download_dir: Some(elsewhere.display().to_string()),
+        ..engine.settings()
+    };
+    let err = engine.update_settings(moved.clone()).await.unwrap_err();
+    assert!(err.to_string().contains("in progress"), "{err}");
+    engine.remove_package(&slow.id, true).await.unwrap();
+
+    let relative = Settings {
+        download_dir: Some("relative".into()),
+        ..engine.settings()
+    };
+    assert!(engine.update_settings(relative).await.is_err());
+
+    engine.update_settings(moved).await.unwrap();
+    let p = add(&engine, format!("http://{addr}/file/1000/two.bin")).await;
+    wait_for(&engine, &p.id, 30, finished).await;
+    assert!(elsewhere.join("two").join("two.bin").is_file());
+    // The earlier package still knows where it is.
+    let first = engine.package(&first.id).await.unwrap();
+    assert_eq!(
+        first.download_path.as_deref(),
+        Some(env.downloads().join("one").to_str().unwrap())
+    );
+}

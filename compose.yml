@@ -9,7 +9,6 @@ services:
     command: cargo watch -w crates -w Cargo.toml -x "run -p holsdir"
     environment:
       HOLSDIR_DATA_DIR: /data
-      HOLSDIR_DOWNLOAD_DIR: /downloads
       HOLSDIR_LOG: info,holsdir=debug
     ports:
       - "8080:8080"
@@ -19,7 +18,9 @@ services:
       - target:/target
       # Bind mounts so you can see the database and downloads; `make reset` wipes them.
       - ./data:/data
+      # The default download folder (downloads in the data folder); change it under Settings.
       - ./downloads:/downloads
+      - ./media:/media
 
   web:
     image: node:24-alpine

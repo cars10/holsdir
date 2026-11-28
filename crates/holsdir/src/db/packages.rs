@@ -1,6 +1,6 @@
 //! Packages, files and persisted chunk maps.
 
-use crate::model::{FileStatus, FileView, PackageView};
+use crate::model::{FileStatus, FileView, MoveView, OrganizeStatus, PackageView};
 use sqlx::SqlitePool;
 
 use crate::db::now;
@@ -8,7 +8,9 @@ use crate::new_id;
 
 const FILE_COLS: &str = "id, package_id, url, hoster, name, size, bytes_done, status, resumable, retries, \
                          retry_at, error, online, route";
-const PACKAGE_COLS: &str = "id, name, dir_name, priority, created_at, finished_at, staged";
+const PACKAGE_COLS: &str = "id, name, dir_name, priority, created_at, finished_at, staged, extract, organize, \
+                            organize_status, organize_note, download_path, folder_removed";
+const MOVE_COLS: &str = "package_id, source, target, size, unsorted, created_at";
 
 pub struct NewFile {
     pub url: String,
@@ -100,6 +102,16 @@ pub async fn list_packages(db: &SqlitePool) -> sqlx::Result<Vec<PackageView>> {
             packages[i].archives.push(a);
         }
     }
+    let moves: Vec<MoveView> = sqlx::query_as(&format!(
+        "SELECT {MOVE_COLS} FROM package_moves ORDER BY rowid"
+    ))
+    .fetch_all(db)
+    .await?;
+    for m in moves {
+        if let Some(&i) = index.get(&m.package_id) {
+            packages[i].moves.push(m);
+        }
+    }
     Ok(packages)
 }
 
@@ -115,6 +127,12 @@ pub async fn get_package(db: &SqlitePool, id: &str) -> sqlx::Result<Option<Packa
     };
     p.files = package_files(db, id).await?;
     p.archives = crate::db::archives::for_package(db, id).await?;
+    p.moves = sqlx::query_as(&format!(
+        "SELECT {MOVE_COLS} FROM package_moves WHERE package_id = ? ORDER BY rowid"
+    ))
+    .bind(id)
+    .fetch_all(db)
+    .await?;
     Ok(Some(p))
 }
 
@@ -154,10 +172,14 @@ pub async fn delete_package(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
 /// Back to square one; files get `status` (queued, or paused to wait for a start).
 pub async fn reset_package(db: &SqlitePool, id: &str, status: FileStatus) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
-    let res = sqlx::query("UPDATE packages SET finished_at = NULL WHERE id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    let res = sqlx::query(
+        "UPDATE packages SET finished_at = NULL, organize_status = NULL, organize_note = NULL,
+             download_path = NULL, folder_removed = 0
+         WHERE id = ?",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     if res.rows_affected() == 0 {
         return Ok(false);
     }
@@ -174,6 +196,10 @@ pub async fn reset_package(db: &SqlitePool, id: &str, status: FileStatus) -> sql
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("DELETE FROM package_moves WHERE package_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM archive_sets WHERE package_id = ?")
         .bind(id)
         .execute(&mut *tx)
@@ -182,13 +208,21 @@ pub async fn reset_package(db: &SqlitePool, id: &str, status: FileStatus) -> sql
     Ok(true)
 }
 
-pub async fn set_package_finished(db: &SqlitePool, id: &str, dir_name: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE packages SET finished_at = ?, dir_name = ? WHERE id = ?")
-        .bind(now())
-        .bind(dir_name)
-        .bind(id)
-        .execute(db)
-        .await?;
+pub async fn set_package_finished(
+    db: &SqlitePool,
+    id: &str,
+    dir_name: &str,
+    path: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE packages SET finished_at = ?, dir_name = ?, download_path = ? WHERE id = ?",
+    )
+    .bind(now())
+    .bind(dir_name)
+    .bind(path)
+    .bind(id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -262,6 +296,134 @@ pub async fn set_route(db: &SqlitePool, id: &str, route: &str) -> sqlx::Result<(
         .bind(id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+pub async fn set_package_extract(
+    db: &SqlitePool,
+    id: &str,
+    extract: Option<bool>,
+) -> sqlx::Result<bool> {
+    let res = sqlx::query("UPDATE packages SET extract = ? WHERE id = ?")
+        .bind(extract)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn set_package_organize(
+    db: &SqlitePool,
+    id: &str,
+    organize: Option<bool>,
+) -> sqlx::Result<bool> {
+    let res = sqlx::query("UPDATE packages SET organize = ? WHERE id = ?")
+        .bind(organize)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Queues a finished package for organizing. `again` also requeues one organized before;
+/// a pending or running one is never touched.
+pub async fn queue_organize(db: &SqlitePool, id: &str, again: bool) -> sqlx::Result<bool> {
+    let sql = if again {
+        "UPDATE packages SET organize_status = 'pending', organize_note = NULL
+         WHERE id = ? AND finished_at IS NOT NULL
+           AND (organize_status IS NULL OR organize_status IN ('done', 'partial', 'failed'))"
+    } else {
+        "UPDATE packages SET organize_status = 'pending', organize_note = NULL
+         WHERE id = ? AND finished_at IS NOT NULL AND organize_status IS NULL"
+    };
+    let res = sqlx::query(sql).bind(id).execute(db).await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Pending packages, oldest first.
+pub async fn organize_pending(db: &SqlitePool) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar("SELECT id FROM packages WHERE organize_status = 'pending' ORDER BY rowid")
+        .fetch_all(db)
+        .await
+}
+
+/// Takes a pending package; false if someone else did.
+pub async fn claim_organize(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+    let res = sqlx::query(
+        "UPDATE packages SET organize_status = 'running' WHERE id = ? AND organize_status = 'pending'",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+pub async fn set_organize_status(
+    db: &SqlitePool,
+    id: &str,
+    status: OrganizeStatus,
+    note: Option<&str>,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE packages SET organize_status = ?, organize_note = ? WHERE id = ?")
+        .bind(status)
+        .bind(note)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn add_move(
+    db: &SqlitePool,
+    package_id: &str,
+    source: &str,
+    target: &str,
+    size: Option<i64>,
+    unsorted: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO package_moves (package_id, source, target, size, unsorted, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(package_id)
+    .bind(source)
+    .bind(target)
+    .bind(size)
+    .bind(unsorted)
+    .bind(now())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn set_folder_removed(db: &SqlitePool, id: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE packages SET folder_removed = 1 WHERE id = ?")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Forgets an organize run that moved nothing, so it runs again (e.g. after extracting).
+pub async fn clear_empty_organize(db: &SqlitePool, id: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE packages SET organize_status = NULL, organize_note = NULL
+         WHERE id = ? AND organize_status IN ('done', 'failed')
+           AND NOT EXISTS (SELECT 1 FROM package_moves WHERE package_id = packages.id)",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// After a restart, interrupted runs start over.
+pub async fn reset_organizing(db: &SqlitePool) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE packages SET organize_status = 'pending' WHERE organize_status = 'running'",
+    )
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -466,6 +628,34 @@ pub async fn save_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn empty_organize_runs_are_forgotten() {
+        let db = crate::db::connect_memory().await;
+        let empty = create_package(&db, "a", "a", None, false, &[file("http://x/a")])
+            .await
+            .unwrap();
+        let moved = create_package(&db, "b", "b", None, false, &[file("http://x/b")])
+            .await
+            .unwrap();
+        add_move(&db, &moved, "/dl/b.mkv", "/media/b.mkv", Some(1), false)
+            .await
+            .unwrap();
+        for id in [&empty, &moved] {
+            set_organize_status(&db, id, OrganizeStatus::Done, Some("n"))
+                .await
+                .unwrap();
+            clear_empty_organize(&db, id).await.unwrap();
+        }
+        let empty = get_package(&db, &empty).await.unwrap().unwrap();
+        let moved = get_package(&db, &moved).await.unwrap().unwrap();
+        assert_eq!(empty.organize_status, None, "nothing moved: may run again");
+        assert_eq!(
+            moved.organize_status,
+            Some(OrganizeStatus::Done),
+            "files moved: kept"
+        );
+    }
 
     fn file(url: &str) -> NewFile {
         NewFile {

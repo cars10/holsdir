@@ -19,6 +19,10 @@ pub struct SystemInfo {
     pub auth_enabled: bool,
     /// The 7-Zip binary used for extraction; null if none was found.
     pub extractor: Option<String>,
+    /// The MediaInfo binary used for quality tags; null if none was found.
+    pub mediainfo: Option<String>,
+    /// Where finished downloads go (the setting, or its default).
+    pub download_dir: String,
     /// Free space where downloads and (if set apart) extracted files go.
     pub disks: Vec<Disk>,
 }
@@ -59,8 +63,10 @@ async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
         webui_enabled: state.config.webui.is_enabled(),
         auth_enabled: state.config.auth.is_enabled(),
         extractor: state.engine.extractor(),
+        mediainfo: state.engine.mediainfo(),
+        download_dir: state.engine.download_dir().display().to_string(),
         disks: [
-            Some(("downloads", state.config.download_dir.clone())),
+            Some(("downloads", state.engine.download_dir())),
             state
                 .engine
                 .settings()

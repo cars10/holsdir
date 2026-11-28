@@ -42,7 +42,7 @@ pub(crate) fn fire(
         ("HOLSDIR_EVENT".into(), event.into()),
         (
             "HOLSDIR_DOWNLOAD_DIR".into(),
-            e.download_dir.display().to_string(),
+            e.download_dir().display().to_string(),
         ),
     ];
     if let (Some(p), Some(d)) = (package, &dir) {
@@ -59,8 +59,8 @@ pub(crate) fn fire(
         env.push((format!("HOLSDIR_{}", k.to_ascii_uppercase()), v.clone()));
         payload[*k] = Value::String(v.clone());
     }
-    let cwd = dir.unwrap_or_else(|| e.download_dir.clone());
-    let fallback_cwd = e.download_dir.clone();
+    let cwd = dir.unwrap_or_else(|| e.download_dir());
+    let fallback_cwd = e.download_dir();
     let timeout = Duration::from_secs(settings.hook_timeout_secs);
     let package_id = package.map(|p| p.id.clone());
     let db = e.db.clone();

@@ -21,6 +21,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(pause_package))
         .routes(routes!(resume_package))
         .routes(routes!(redownload_package))
+        .routes(routes!(organize_package))
 }
 
 /// All packages with their files.
@@ -42,6 +43,10 @@ pub struct AddLinks {
     pub password: Option<String>,
     /// Start right away instead of staging. Default: the `auto_confirm` setting.
     pub autostart: Option<bool>,
+    /// Extract archives. Default: the `extract` setting.
+    pub extract: Option<bool>,
+    /// Organize when finished. Default: the `organize` setting.
+    pub organize: Option<bool>,
 }
 
 /// Adds links: checks them and groups them into packages (staged unless `autostart`).
@@ -57,6 +62,8 @@ async fn add_package(
         name: req.name,
         password: req.password,
         autostart: req.autostart,
+        extract: req.extract,
+        organize: req.organize,
     };
     Ok((
         StatusCode::CREATED,
@@ -69,6 +76,10 @@ pub struct AddDlc {
     /// The container file's content.
     pub content: String,
     pub autostart: Option<bool>,
+    /// Extract archives. Default: the `extract` setting.
+    pub extract: Option<bool>,
+    /// Organize when finished. Default: the `organize` setting.
+    pub organize: Option<bool>,
 }
 
 /// Imports a DLC container. Its key is exchanged with JDownloader's service; links stay local.
@@ -78,7 +89,10 @@ async fn add_dlc(
     State(state): State<AppState>,
     Json(req): Json<AddDlc>,
 ) -> ApiResult<(StatusCode, Json<IntakeResult>)> {
-    let res = state.engine.add_dlc(&req.content, req.autostart).await?;
+    let res = state
+        .engine
+        .add_dlc(&req.content, req.autostart, (req.extract, req.organize))
+        .await?;
     Ok((StatusCode::CREATED, Json(res)))
 }
 
@@ -119,6 +133,10 @@ pub struct UpdatePackage {
     pub name: Option<String>,
     /// Archive/file password; an empty string clears it.
     pub password: Option<String>,
+    /// Extract archives, overriding the `extract` setting.
+    pub extract: Option<bool>,
+    /// Organize when finished, overriding the `organize` setting.
+    pub organize: Option<bool>,
 }
 
 /// Changes package properties.
@@ -141,6 +159,18 @@ async fn update_package(
     }
     if let Some(priority) = req.priority {
         state.engine.set_priority(&id.to_string(), priority).await?;
+    }
+    if let Some(extract) = req.extract {
+        state
+            .engine
+            .set_extract(&id.to_string(), Some(extract))
+            .await?;
+    }
+    if let Some(organize) = req.organize {
+        state
+            .engine
+            .set_organize(&id.to_string(), Some(organize))
+            .await?;
     }
     Ok(Json(state.engine.package(&id.to_string()).await?))
 }
@@ -202,5 +232,16 @@ async fn redownload_package(
         .engine
         .redownload_package(&id.to_string(), q.start.unwrap_or(true))
         .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Organizes a finished package now: renames and moves its videos into the media library.
+#[utoipa::path(post, path = "/packages/{id}/organize", tag = "packages", params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
+async fn organize_package(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    state.engine.organize_package(&id.to_string()).await?;
     Ok(StatusCode::NO_CONTENT)
 }

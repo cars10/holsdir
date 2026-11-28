@@ -391,6 +391,37 @@
         }
       }
     },
+    "/api/v1/organize/preview": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Renders the organize templates with example releases (a movie, an episode, an unknown file).",
+        "operationId": "organize_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/packages": {
       "get": {
         "tags": [
@@ -649,7 +680,7 @@
         "tags": [
           "extraction"
         ],
-        "summary": "Retries failed or password-blocked extractions of a package.",
+        "summary": "Extracts a package now: retries failed or password-blocked archives and extracts archives\nthat were skipped (e.g. extraction was off for it).",
         "operationId": "retry_extraction",
         "parameters": [
           {
@@ -740,6 +771,51 @@
                   "items": {
                     "$ref": "#/components/schemas/LogEntry"
                   }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/organize": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Organizes a finished package now: renames and moves its videos into the media library.",
+        "operationId": "organize_package",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1312,6 +1388,20 @@
           "content": {
             "type": "string",
             "description": "The container file's content."
+          },
+          "extract": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Extract archives. Default: the `extract` setting."
+          },
+          "organize": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Organize when finished. Default: the `organize` setting."
           }
         }
       },
@@ -1325,12 +1415,26 @@
             ],
             "description": "Start right away instead of staging. Default: the `auto_confirm` setting."
           },
+          "extract": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Extract archives. Default: the `extract` setting."
+          },
           "name": {
             "type": [
               "string",
               "null"
             ],
             "description": "Put all links into one package with this name. Default: grouped by file names."
+          },
+          "organize": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Organize when finished. Default: the `organize` setting."
           },
           "password": {
             "type": [
@@ -1417,6 +1521,28 @@
               "string",
               "null"
             ]
+          },
+          "extracted_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Size and number of the extracted files."
+          },
+          "extracted_files": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "extracted_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Folder the archive was extracted into."
           },
           "finished_at": {
             "type": [
@@ -1949,6 +2075,49 @@
           }
         }
       },
+      "MoveView": {
+        "type": "object",
+        "description": "A file organizing moved into the media library.",
+        "required": [
+          "source",
+          "target",
+          "unsorted",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "source": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "unsorted": {
+            "type": "boolean",
+            "description": "Not recognised; moved with the unsorted template."
+          }
+        }
+      },
+      "OrganizeStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "done",
+          "partial",
+          "failed"
+        ]
+      },
       "PackageView": {
         "type": "object",
         "required": [
@@ -1958,6 +2127,8 @@
           "priority",
           "created_at",
           "staged",
+          "folder_removed",
+          "moves",
           "files",
           "archives"
         ],
@@ -1977,6 +2148,20 @@
             "type": "string",
             "description": "Directory name below the download dir."
           },
+          "download_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absolute folder the finished download was moved to."
+          },
+          "extract": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Extract archives; null = follow the `extract` setting."
+          },
           "files": {
             "type": "array",
             "items": {
@@ -1991,12 +2176,47 @@
             "format": "int64",
             "description": "Set once every file is done and the package was moved out of `.incomplete`."
           },
+          "folder_removed": {
+            "type": "boolean",
+            "description": "The package folder was deleted after organizing."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
           },
+          "moves": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoveView"
+            },
+            "description": "Files moved by organizing, oldest first."
+          },
           "name": {
             "type": "string"
+          },
+          "organize": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Organize after finishing; null = follow the `organize` setting."
+          },
+          "organize_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What organizing did, or why it failed."
+          },
+          "organize_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OrganizeStatus"
+              }
+            ]
           },
           "priority": {
             "type": "integer",
@@ -2005,6 +2225,72 @@
           "staged": {
             "type": "boolean",
             "description": "Waiting in the link grabber for confirmation."
+          }
+        }
+      },
+      "Placeholder": {
+        "type": "object",
+        "required": [
+          "name",
+          "description"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Preview": {
+        "type": "object",
+        "required": [
+          "movie",
+          "series",
+          "unsorted",
+          "placeholders"
+        ],
+        "properties": {
+          "movie": {
+            "$ref": "#/components/schemas/Rendered"
+          },
+          "placeholders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Placeholder"
+            }
+          },
+          "series": {
+            "$ref": "#/components/schemas/Rendered"
+          },
+          "unsorted": {
+            "$ref": "#/components/schemas/Rendered"
+          }
+        }
+      },
+      "PreviewRequest": {
+        "type": "object",
+        "required": [
+          "movie_template",
+          "series_template",
+          "unsorted_template"
+        ],
+        "properties": {
+          "media_dir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "movie_template": {
+            "type": "string"
+          },
+          "series_template": {
+            "type": "string"
+          },
+          "unsorted_template": {
+            "type": "string"
           }
         }
       },
@@ -2041,6 +2327,24 @@
           },
           "url": {
             "type": "string"
+          }
+        }
+      },
+      "Rendered": {
+        "type": "object",
+        "description": "A rendered example path, or why the template is invalid.",
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -2112,6 +2416,14 @@
             "type": "boolean",
             "description": "Confirm added links right away instead of staging them for review.",
             "default": false
+          },
+          "download_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absolute path for downloads; None = `downloads` in the data folder.",
+            "default": null
           },
           "extract": {
             "type": "boolean",
@@ -2194,6 +2506,32 @@
             "default": 5,
             "minimum": 0
           },
+          "media_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absolute path the templates are relative to.",
+            "default": null
+          },
+          "movie_template": {
+            "type": "string",
+            "description": "Naming templates (see `engine::organize::template`); relative to `media_dir`\nunless they start with `/`. The file extension is appended.",
+            "default": "Movies/{title} ({year})/{title} ({year})"
+          },
+          "organize": {
+            "type": "boolean",
+            "description": "Move finished downloads into the media library (per package overridable).",
+            "default": false
+          },
+          "organize_language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Language for looked-up names (ISO 639-1); None = from the release name, else English.",
+            "default": null
+          },
           "paused": {
             "type": "boolean",
             "description": "Global pause: running downloads stop, nothing new starts.",
@@ -2206,12 +2544,28 @@
             "default": 1000,
             "minimum": 0
           },
+          "series_template": {
+            "type": "string",
+            "default": "Series/{show}/Season {season:02}/{show} - {sxe}{ - episode_title}"
+          },
           "speed_limit_kib": {
             "type": "integer",
             "format": "int64",
             "description": "KiB/s across all downloads, 0 = unlimited.",
             "default": 0,
             "minimum": 0
+          },
+          "tmdb_api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "TMDB API key (v3 key or v4 read token): movie names and names in any language.\nWithout one, series are looked up on TVmaze (English) and movies keep the release name.",
+            "default": null
+          },
+          "unsorted_template": {
+            "type": "string",
+            "default": "Unsorted/{filename}"
           }
         }
       },
@@ -2224,6 +2578,13 @@
               "boolean",
               "null"
             ]
+          },
+          "download_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null resets to `downloads` in the data folder."
           },
           "extract": {
             "type": [
@@ -2317,6 +2678,30 @@
             "format": "int32",
             "minimum": 0
           },
+          "media_dir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "movie_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "organize": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "organize_language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "paused": {
             "type": [
               "boolean",
@@ -2331,6 +2716,12 @@
             "format": "int64",
             "minimum": 0
           },
+          "series_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "speed_limit_kib": {
             "type": [
               "integer",
@@ -2338,6 +2729,18 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "tmdb_api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unsorted_template": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -2364,6 +2767,7 @@
           "uptime_secs",
           "webui_enabled",
           "auth_enabled",
+          "download_dir",
           "disks"
         ],
         "properties": {
@@ -2377,12 +2781,23 @@
             },
             "description": "Free space where downloads and (if set apart) extracted files go."
           },
+          "download_dir": {
+            "type": "string",
+            "description": "Where finished downloads go (the setting, or its default)."
+          },
           "extractor": {
             "type": [
               "string",
               "null"
             ],
             "description": "The 7-Zip binary used for extraction; null if none was found."
+          },
+          "mediainfo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The MediaInfo binary used for quality tags; null if none was found."
           },
           "uptime_secs": {
             "type": "integer",
@@ -2400,11 +2815,25 @@
       "UpdatePackage": {
         "type": "object",
         "properties": {
+          "extract": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Extract archives, overriding the `extract` setting."
+          },
           "name": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "organize": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Organize when finished, overriding the `organize` setting."
           },
           "password": {
             "type": [

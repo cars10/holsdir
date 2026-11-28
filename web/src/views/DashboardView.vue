@@ -65,7 +65,7 @@ interface Issue {
   title: string
   note: string
   tone: 'red' | 'amber'
-  kind: 'password' | 'extract' | 'failed' | 'offline' | 'waiting'
+  kind: 'password' | 'extract' | 'failed' | 'offline' | 'waiting' | 'organize'
   url?: string
 }
 
@@ -73,6 +73,15 @@ const issues = computed<Issue[]>(() => {
   const out: Issue[] = []
   for (const p of live.list) {
     if (p.staged) continue
+    if (p.organize_status === 'failed' || p.organize_status === 'partial')
+      out.push({
+        key: `org-${p.id}`,
+        pkg: p,
+        title: p.name,
+        note: p.organize_note ?? (p.organize_status === 'failed' ? 'organizing failed' : 'some files not recognised'),
+        tone: p.organize_status === 'failed' ? 'red' : 'amber',
+        kind: 'organize',
+      })
     for (const a of p.archives) {
       if (a.status === 'needs_password') out.push({ key: a.id, pkg: p, title: a.first_part, note: 'needs a password', tone: 'red', kind: 'password' })
       if (a.status === 'failed') out.push({ key: a.id, pkg: p, title: a.first_part, note: a.error ?? 'extraction failed', tone: 'red', kind: 'extract' })
@@ -107,6 +116,11 @@ async function retryExtract(i: Issue) {
   if (!error) passwords.value[i.key] = ''
 }
 
+async function organizeAgain(i: Issue) {
+  const { error } = await api.POST('/api/v1/packages/{id}/organize', { params: { path: { id: i.pkg.id } } })
+  issueError.value[i.key] = error ? errorMessage(error) : ''
+}
+
 async function retryFiles(i: Issue) {
   await api.POST('/api/v1/packages/{id}/resume', { params: { path: { id: i.pkg.id } } })
 }
@@ -120,6 +134,8 @@ const finished = computed(() =>
 )
 
 function unpackNote(p: Package) {
+  const organized = { done: 'organized', partial: 'partly unsorted', failed: 'organize failed', pending: 'organizing', running: 'organizing' }
+  if (p.organize_status) return organized[p.organize_status]
   if (!p.archives.length) return 'no archives'
   if (p.archives.every((a) => a.status === 'done')) return 'unpacked'
   if (p.archives.some((a) => a.status === 'extracting' || a.status === 'pending')) return 'unpacking'
@@ -162,26 +178,23 @@ function diskTone(d: Schemas['Disk']) {
           <RouterLink to="/downloads" class="text-xs text-muted hover:text-text">All downloads →</RouterLink>
         </header>
         <ol>
-          <li
-            v-for="(p, i) in queue"
-            :key="p.id"
-            class="grid grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 border-t border-line px-4 py-3 md:grid-cols-[20px_minmax(0,1fr)_120px_150px_auto]"
-          >
-            <span class="num text-xs text-faint">{{ i + 1 }}</span>
-            <div class="min-w-0">
+          <!-- Phones: name and buttons on one line, progress below. Wider: one row. -->
+          <li v-for="(p, i) in queue" :key="p.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line px-4 py-3">
+            <span class="num w-4 shrink-0 text-right text-xs text-faint">{{ i + 1 }}</span>
+            <div class="min-w-0 flex-1">
               <div class="truncate font-semibold" :title="p.name">{{ p.name }}</div>
               <div class="num text-xs text-muted">{{ progress(p).files }} files · {{ bytes(progress(p).total) }}</div>
             </div>
-            <span class="hidden h-[22px] w-fit items-center rounded-full px-2 text-[11px] font-semibold md:inline-flex" :class="toneClass[packageState(p).tone]">
+            <span class="hidden h-[22px] w-[130px] shrink-0 items-center justify-center rounded-full px-2 text-[11px] font-semibold md:inline-flex" :class="toneClass[packageState(p).tone]">
               {{ packageState(p).label }}
             </span>
-            <div class="col-span-3 col-start-2 flex items-center gap-2 md:col-span-1 md:col-start-auto">
+            <div class="order-last flex w-full items-center gap-2 pl-8 md:order-none md:w-[170px] md:pl-0">
               <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-line">
                 <div class="h-full rounded-full transition-[width] duration-500" :class="barClass[packageState(p).tone]" :style="{ width: `${progress(p).pct}%` }" />
               </div>
               <span class="num w-9 text-right text-xs text-muted">{{ progress(p).pct.toFixed(0) }}%</span>
             </div>
-            <div class="col-start-3 row-start-1 flex items-center gap-1 md:col-start-auto">
+            <div class="flex shrink-0 items-center gap-1">
               <button class="btn h-[28px] w-[64px] px-0 text-xs" @click="toggle(p)">{{ packageState(p).active ? 'Pause' : 'Start' }}</button>
               <button class="btn h-[28px] w-[28px] px-0 text-muted" :disabled="i === 0" :aria-label="`Move ${p.name} up`" @click="move(i, -1)">↑</button>
               <button class="btn h-[28px] w-[28px] px-0 text-muted" :disabled="i === queue.length - 1" :aria-label="`Move ${p.name} down`" @click="move(i, 1)">↓</button>
@@ -200,7 +213,7 @@ function diskTone(d: Schemas['Disk']) {
           <li v-for="p in finished" :key="p.id" class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-t border-line px-4 py-2.5 md:grid-cols-[minmax(0,1fr)_90px_100px_80px]">
             <span class="truncate font-medium" :title="p.name">{{ p.name }}</span>
             <span class="num hidden text-right text-xs text-muted md:block">{{ bytes(progress(p).total) }}</span>
-            <span class="hidden text-xs md:block" :class="unpackNote(p) === 'unpack failed' ? 'text-red' : 'text-muted'">{{ unpackNote(p) }}</span>
+            <span class="hidden text-xs md:block" :class="['unpack failed', 'organize failed'].includes(unpackNote(p)) ? 'text-red' : unpackNote(p) === 'partly unsorted' ? 'text-amber' : 'text-muted'">{{ unpackNote(p) }}</span>
             <span class="num text-right text-xs text-faint">{{ ago(p.finished_at!) }}</span>
           </li>
         </ul>
@@ -223,6 +236,7 @@ function diskTone(d: Schemas['Disk']) {
               <span class="num min-w-0 flex-1 truncate text-[12.5px]" :title="i.title">{{ i.title }}</span>
               <a v-if="i.url" :href="i.url" target="_blank" rel="noopener noreferrer" class="shrink-0 text-faint hover:text-accent" :aria-label="`Open link for ${i.title}`"><Icon name="external" :size="13" /></a>
               <button v-if="i.kind === 'failed' || i.kind === 'extract'" class="btn h-[24px] px-2 text-xs" @click="i.kind === 'failed' ? retryFiles(i) : retryExtract(i)">Retry</button>
+              <button v-if="i.kind === 'organize' && i.tone === 'red'" class="btn h-[24px] px-2 text-xs" @click="organizeAgain(i)">Retry</button>
             </div>
             <div class="truncate pl-[22px] text-xs" :class="i.tone === 'red' ? 'text-red' : 'text-amber'" :title="i.note">{{ i.note }} <span class="text-faint">· {{ i.pkg.name }}</span></div>
             <form v-if="i.kind === 'password'" class="mt-2 flex gap-2 pl-[22px]" @submit.prevent="retryExtract(i)">

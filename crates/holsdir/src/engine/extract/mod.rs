@@ -26,9 +26,16 @@ pub(crate) struct ExtractState {
 
 /// Registers sets whose parts are all downloaded; flags sets that can't complete anymore.
 pub(crate) async fn register_sets(e: &Inner, p: &PackageView) {
-    if !e.settings().extract || e.sevenzip.is_none() {
-        return;
+    register(e, p, false).await;
+}
+
+/// Like `register_sets`; `force` ignores the extract setting ("extract now").
+/// Returns how many sets were new.
+pub(crate) async fn register(e: &Inner, p: &PackageView, force: bool) -> usize {
+    if (!force && !p.extract.unwrap_or_else(|| e.settings().extract)) || e.sevenzip.is_none() {
+        return 0;
     }
+    let mut new = 0;
     let status: HashMap<&str, FileStatus> = p
         .files
         .iter()
@@ -49,6 +56,7 @@ pub(crate) async fn register_sets(e: &Inner, p: &PackageView) {
         let Ok(Some(id)) = archives::create(&e.db, &p.id, &set.first, &set.parts, 0).await else {
             continue;
         };
+        new += 1;
         if !all_done {
             let missing: Vec<&str> = set
                 .parts
@@ -62,6 +70,7 @@ pub(crate) async fn register_sets(e: &Inner, p: &PackageView) {
         emit(e, &id).await;
         e.extract.notify.notify_one();
     }
+    new
 }
 
 async fn emit(e: &Inner, id: &str) {
@@ -160,8 +169,26 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
             if let Some(pw) = &password {
                 let _ = archives::password_used(&e.db, pw).await;
             }
+            let files = entries.iter().filter(|x| !x.is_dir);
+            let bytes = files.clone().map(|x| x.size as i64).sum();
+            let _ = archives::set_extracted(
+                &e.db,
+                &set.id,
+                &out.display().to_string(),
+                bytes,
+                files.count() as i64,
+            )
+            .await;
             cleanup(e, &p, &set, &dir).await;
             let nested = register_nested(e, &p, &set, &out, &entries).await;
+            // Still `extracting` here, so the package can't finish (and move) while its
+            // videos are organized.
+            let paths: Vec<String> = entries
+                .iter()
+                .filter(|x| !x.is_dir)
+                .map(|x| x.path.replace('\\', "/"))
+                .collect();
+            crate::engine::organize::early(e, &p, &out, &paths).await;
             let _ = archives::set_status(
                 &e.db,
                 &set.id,
@@ -237,6 +264,7 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
         package::finish_if_complete(e, &p.id).await;
     } else if p.archives.iter().all(|a| a.status == ArchiveStatus::Done) {
         hooks::fire(e, "package_finished", Some(&p), &[]);
+        crate::engine::organize::queue(e, &p).await;
     }
     e.emit_package(&p.id).await;
 }
@@ -341,7 +369,11 @@ async fn cleanup(e: &Inner, p: &PackageView, set: &ArchiveView, dir: &Path) {
         let res = match mode {
             Cleanup::Delete => tokio::fs::remove_file(&path).await,
             Cleanup::Trash => {
-                let target = e.download_dir.join(".trash").join(&p.dir_name).join(&part);
+                let target = e
+                    .download_dir()
+                    .join(".trash")
+                    .join(&p.dir_name)
+                    .join(&part);
                 match target.parent() {
                     Some(parent) => match tokio::fs::create_dir_all(parent).await {
                         Ok(()) => tokio::fs::rename(&path, &target).await,

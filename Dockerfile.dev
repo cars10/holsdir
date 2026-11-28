@@ -1,9 +1,9 @@
 # Dev image for the backend: cargo-watch rebuilds and restarts on change.
 FROM rust:1.97-trixie
 
-# 7-Zip with RAR support for extraction during development.
+# 7-Zip with RAR support for extraction, MediaInfo for organizing.
 RUN sed -i "s/^Components: main$/Components: main non-free/" /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends 7zip 7zip-rar \
+    && apt-get update && apt-get install -y --no-install-recommends 7zip 7zip-rar mediainfo \
     && rm -rf /var/lib/apt/lists/*
 
 RUN cargo install cargo-watch --locked \

@@ -1,0 +1,643 @@
+//! Organizing: once a package finished (downloaded and extracted), its videos and their
+//! subtitles are renamed into the media library and the package folder is removed.
+//!
+//! Per video: recognise it from its name (file, folders, package), read quality from the file
+//! (MediaInfo), look up proper names (TMDB/TVmaze), render the movie/series/unsorted template.
+
+pub mod lookup;
+pub mod probe;
+pub mod release;
+pub mod template;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use tokio::sync::Notify;
+
+use crate::db::packages as db;
+use crate::model::{OrganizeStatus, PackageView};
+use crate::settings::{Cleanup, Settings};
+
+use crate::engine::{Inner, hooks};
+use lookup::Lookup;
+use probe::MediaInfo;
+use release::{Kind, Release};
+use template::Vars;
+
+const VIDEO: &[&str] = &[
+    "mkv", "mp4", "m4v", "avi", "mov", "wmv", "ts", "m2ts", "webm", "mpg", "mpeg",
+];
+const SUBTITLES: &[&str] = &["srt", "ass", "ssa", "sub", "idx", "sup", "vtt"];
+
+#[derive(Default)]
+pub(crate) struct OrganizeState {
+    pub notify: Arc<Notify>,
+}
+
+pub(crate) fn enabled(e: &Inner, p: &PackageView) -> bool {
+    p.organize.unwrap_or_else(|| e.settings().organize)
+}
+
+/// Called when a package finished cleanly; queues it if organizing is on for it.
+pub(crate) async fn queue(e: &Inner, p: &PackageView) {
+    if enabled(e, p)
+        && db::queue_organize(&e.db, &p.id, false)
+            .await
+            .unwrap_or(false)
+    {
+        e.emit_package(&p.id).await;
+        e.organize.notify.notify_one();
+    }
+}
+
+/// Runs queued packages one at a time; runs until the engine is dropped.
+pub(crate) async fn worker(engine: Weak<Inner>) {
+    let Some(notify) = engine.upgrade().map(|e| e.organize.notify.clone()) else {
+        return;
+    };
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let Some(e) = engine.upgrade() else { return };
+            for id in db::organize_pending(&e.db).await.unwrap_or_default() {
+                if db::claim_organize(&e.db, &id).await.unwrap_or(false) {
+                    run(&e, &id).await;
+                }
+            }
+        }
+        tokio::select! {
+            _ = notified => {}
+            _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+        }
+    }
+}
+
+struct Moved {
+    from: PathBuf,
+    to: PathBuf,
+    size: Option<i64>,
+    unsorted: bool,
+}
+
+async fn run(e: &Inner, id: &str) {
+    let Ok(Some(p)) = db::get_package(&e.db, id).await else {
+        return;
+    };
+    e.emit_package(id).await;
+    let result = organize(e, &p).await;
+    // Report on everything moved for the package, including archives organized early.
+    let p = db::get_package(&e.db, id).await.ok().flatten().unwrap_or(p);
+    let (status, note) = match result {
+        Ok(()) if p.moves.is_empty() => (
+            OrganizeStatus::Done,
+            "no video files; nothing moved".to_string(),
+        ),
+        Ok(()) => {
+            let unsorted = p.moves.iter().filter(|m| m.unsorted).count();
+            let first = p.moves.iter().find(|m| !m.unsorted).unwrap_or(&p.moves[0]);
+            let folder = Path::new(&first.target)
+                .parent()
+                .map(|d| d.display().to_string())
+                .unwrap_or_default();
+            let note = match (p.moves.len(), unsorted) {
+                (n, 0) => format!("{n} file(s) → {folder}"),
+                (n, u) if u == n => format!("{n} file(s) not recognised → {folder}"),
+                (n, u) => format!("{n} file(s) → {folder}; {u} not recognised (unsorted)"),
+            };
+            let targets: Vec<&str> = p.moves.iter().map(|m| m.target.as_str()).collect();
+            hooks::fire(
+                e,
+                "package_organized",
+                Some(&p),
+                &[("targets", targets.join("\n"))],
+            );
+            let status = if unsorted > 0 {
+                OrganizeStatus::Partial
+            } else {
+                OrganizeStatus::Done
+            };
+            (status, note)
+        }
+        Err(msg) => (OrganizeStatus::Failed, msg),
+    };
+    let level = if status == OrganizeStatus::Failed {
+        "error"
+    } else {
+        "info"
+    };
+    e.log(Some(id), level, &format!("organize: {note}")).await;
+    if let Err(err) = db::set_organize_status(&e.db, id, status, Some(&note)).await {
+        tracing::error!(package = id, "{err}");
+    }
+    e.emit_package(id).await;
+}
+
+/// The package folder, and the extraction folder if that is elsewhere; those that exist.
+fn roots(e: &Inner, p: &PackageView) -> Vec<PathBuf> {
+    let mut roots = vec![e.package_dir(p)];
+    let extracted = e.extract_dir(p);
+    if !roots.contains(&extracted) {
+        roots.push(extracted);
+    }
+    roots.retain(|r| r.is_dir());
+    roots
+}
+
+async fn organize(e: &Inner, p: &PackageView) -> Result<(), String> {
+    let s = e.settings();
+    let roots = roots(e, p);
+    if roots.is_empty() {
+        return Err("package folder not found (removed or organized already?)".into());
+    }
+    let walk_roots = roots.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        for root in &walk_roots {
+            walk(root, &mut out);
+        }
+        out
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let moved = place(e, &s, p, &roots, &files).await?;
+    record(e, &p.id, &moved).await;
+
+    // What's left is samples, nfo files and the like; Keep means the user wants the archives.
+    let anything_moved = !moved.is_empty() || !p.moves.is_empty();
+    if anything_moved && s.extract_cleanup != Cleanup::Keep {
+        let mut removed = true;
+        for root in &roots {
+            if let Err(err) = tokio::fs::remove_dir_all(root).await {
+                tracing::warn!("removing {}: {err}", root.display());
+                removed = false;
+            }
+        }
+        if removed {
+            let _ = db::set_folder_removed(&e.db, &p.id).await;
+        }
+    }
+    Ok(())
+}
+
+/// Organizes the videos one archive produced right after extracting it, while the rest of the
+/// package is still downloading. The package's own organize run later handles what's left and
+/// cleans up. Failures are only logged: that later run tries again.
+pub(crate) async fn early(e: &Inner, p: &PackageView, out: &Path, entries: &[String]) {
+    if !enabled(e, p) {
+        return;
+    }
+    let s = e.settings();
+    let roots = roots(e, p);
+    let files: Vec<PathBuf> = entries
+        .iter()
+        .map(|x| out.join(x))
+        .filter(|f| f.is_file())
+        .collect();
+    match place(e, &s, p, &roots, &files).await {
+        Ok(moved) if !moved.is_empty() => {
+            record(e, &p.id, &moved).await;
+            e.emit_package(&p.id).await;
+        }
+        Ok(_) => {}
+        Err(msg) => {
+            e.log(Some(&p.id), "warn", &format!("organize (early): {msg}"))
+                .await
+        }
+    }
+}
+
+async fn record(e: &Inner, id: &str, moved: &[Moved]) {
+    for m in moved {
+        let _ = db::add_move(
+            &e.db,
+            id,
+            &m.from.display().to_string(),
+            &m.to.display().to_string(),
+            m.size,
+            m.unsorted,
+        )
+        .await;
+        e.log(
+            Some(id),
+            "info",
+            &format!("moved {} → {}", m.from.display(), m.to.display()),
+        )
+        .await;
+    }
+}
+
+/// Moves the videos among `files` (and their subtitles) to where the templates say.
+async fn place(
+    e: &Inner,
+    s: &Settings,
+    p: &PackageView,
+    roots: &[PathBuf],
+    files: &[PathBuf],
+) -> Result<Vec<Moved>, String> {
+    let videos: Vec<&PathBuf> = files
+        .iter()
+        .filter(|f| has_ext(f, VIDEO) && !is_sample(f, roots))
+        .collect();
+    let subtitles: Vec<&PathBuf> = files.iter().filter(|f| has_ext(f, SUBTITLES)).collect();
+
+    let mut lookup = Lookup::new(
+        &e.client,
+        &e.tvmaze_url,
+        &e.tmdb_url,
+        s.tmdb_api_key.as_deref(),
+    );
+    let mut moved = Vec::new();
+    for video in videos {
+        let root = roots
+            .iter()
+            .find(|r| video.starts_with(r))
+            .or(roots.first())
+            .map(PathBuf::as_path)
+            .unwrap_or(Path::new("/"));
+        let release = recognise(video, root, p);
+        let info = match &e.mediainfo {
+            Some(probe) => probe.probe(video).await.unwrap_or_default(),
+            None => MediaInfo::default(),
+        };
+        let lang = s
+            .organize_language
+            .clone()
+            .or(release.language.map(String::from))
+            .unwrap_or_else(|| "en".into());
+        let (vars, template) = names(&mut lookup, s, p, video, &release, &info, &lang).await;
+        let base = template::render(template, &vars)?;
+        let base = match (base.is_absolute(), &s.media_dir) {
+            (true, _) => base,
+            (false, Some(media)) => Path::new(media).join(base),
+            (false, None) => return Err("set the media folder in Settings → Organize".into()),
+        };
+        let ext = video
+            .extension()
+            .map(|x| x.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let to = move_file(video, &with_suffix(&base, &format!(".{ext}")))
+            .await
+            .map_err(|err| format!("moving {}: {err}", video.display()))?;
+        let unsorted = release.kind == Kind::Unknown;
+        // Subtitles named like the video (`Movie.de.srt` next to `Movie.mkv`) follow it.
+        let stem = file_stem(video);
+        let final_base = to.with_extension("");
+        for sub in subtitles.iter().filter(|s| file_stem(s).starts_with(&stem)) {
+            let rest = &file_stem(sub)[stem.len()..];
+            let ext = sub
+                .extension()
+                .map(|x| x.to_string_lossy())
+                .unwrap_or_default();
+            let target = with_suffix(&final_base, &format!("{rest}.{ext}"));
+            match move_file(sub, &target).await {
+                Ok(to) => moved.push(Moved {
+                    size: size_of(&to).await,
+                    from: (*sub).clone(),
+                    to,
+                    unsorted,
+                }),
+                Err(err) => tracing::warn!("moving {}: {err}", sub.display()),
+            }
+        }
+        moved.push(Moved {
+            size: size_of(&to).await,
+            from: video.clone(),
+            to,
+            unsorted,
+        });
+    }
+    Ok(moved)
+}
+
+/// The file's own name first, then its folders (closest first), then the package.
+fn recognise(video: &Path, root: &Path, p: &PackageView) -> Release {
+    let mut names = vec![file_stem(video)];
+    if let Ok(rel) = video.strip_prefix(root) {
+        let mut dir = rel.parent();
+        while let Some(d) = dir.filter(|d| !d.as_os_str().is_empty()) {
+            names.push(
+                d.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            );
+            dir = d.parent();
+        }
+    }
+    names.push(p.name.clone());
+    names.push(p.dir_name.clone());
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    release::best(&refs)
+}
+
+/// Template values for one video, and the template that applies.
+async fn names<'s>(
+    lookup: &mut Lookup<'_>,
+    s: &'s Settings,
+    p: &PackageView,
+    video: &Path,
+    r: &Release,
+    info: &MediaInfo,
+    lang: &str,
+) -> (Vars, &'s str) {
+    let mut v = Vars::new();
+    let mut title = r.title.clone();
+    let mut year = r.year;
+    let template = match r.kind {
+        Kind::Episode => {
+            if let Some(show) = lookup.show(&r.title, r.year, lang).await {
+                title = show.name;
+                year = year.or(show.year);
+            }
+            let season = r.season.unwrap_or(1);
+            let mut eps = Vec::new();
+            for n in &r.episodes {
+                eps.push(lookup.episode(&r.title, r.year, lang, season, *n).await);
+            }
+            let ep_titles: Vec<String> = eps.iter().filter_map(|e| e.title.clone()).collect();
+            v.insert("season", season.to_string());
+            v.insert(
+                "episode",
+                r.episodes.first().copied().unwrap_or(0).to_string(),
+            );
+            let mut sxe = format!("S{season:02}");
+            for n in &r.episodes {
+                let sep = if sxe.len() > 3 { "-" } else { "" };
+                sxe.push_str(&format!("{sep}E{n:02}"));
+            }
+            v.insert("sxe", sxe);
+            v.insert("episode_title", ep_titles.join(" & "));
+            v.insert(
+                "airdate",
+                eps.first()
+                    .and_then(|e| e.airdate.clone())
+                    .unwrap_or_default(),
+            );
+            v.insert("show", title.clone());
+            s.series_template.as_str()
+        }
+        Kind::Movie => {
+            if let Some(m) = lookup.movie(&r.title, r.year, lang).await {
+                title = m.name;
+                year = m.year;
+            }
+            s.movie_template.as_str()
+        }
+        Kind::Unknown => s.unsorted_template.as_str(),
+    };
+    let resolution = info
+        .resolution
+        .clone()
+        .or(r.resolution.clone())
+        .unwrap_or_default();
+    let acodec = info.acodec.clone().or(r.acodec.clone()).unwrap_or_default();
+    let channels = info
+        .channels
+        .clone()
+        .or(r.channels.clone())
+        .unwrap_or_default();
+    v.insert("initial", initial(&title));
+    v.insert("title", title);
+    v.insert("year", year.map(|y| y.to_string()).unwrap_or_default());
+    v.insert(
+        "hd",
+        match resolution.as_str() {
+            "2160p" => "UHD",
+            "1080p" | "720p" => "HD",
+            "" => "",
+            _ => "SD",
+        }
+        .into(),
+    );
+    v.insert("resolution", resolution);
+    v.insert(
+        "hdr",
+        info.hdr.clone().or(r.hdr.clone()).unwrap_or_default(),
+    );
+    v.insert(
+        "vcodec",
+        info.vcodec.clone().or(r.vcodec.clone()).unwrap_or_default(),
+    );
+    v.insert("audio", format!("{acodec} {channels}").trim().to_string());
+    v.insert("acodec", acodec);
+    v.insert("channels", channels);
+    v.insert("source", r.source.clone().unwrap_or_default());
+    v.insert("group", r.group.clone().unwrap_or_default());
+    v.insert("lang", lang.to_string());
+    v.insert(
+        "language",
+        release::LANGUAGES
+            .iter()
+            .find(|(c, _)| *c == lang)
+            .map(|(_, n)| n.to_string())
+            .unwrap_or_default(),
+    );
+    v.insert("filename", file_stem(video));
+    v.insert("package", p.name.clone());
+    (v, template)
+}
+
+/// Example paths for the three templates, for the settings page.
+pub fn preview(media_dir: Option<&str>, templates: [&str; 3]) -> [Result<String, String>; 3] {
+    let sample = |pairs: &[(&'static str, &str)]| -> Vars {
+        pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
+    };
+    let common = [
+        ("resolution", "1080p"),
+        ("hd", "HD"),
+        ("hdr", ""),
+        ("vcodec", "AVC"),
+        ("acodec", "EAC3"),
+        ("channels", "5.1"),
+        ("audio", "EAC3 5.1"),
+        ("source", "WEB"),
+        ("lang", "de"),
+        ("language", "German"),
+    ];
+    let movie = sample(
+        &[
+            &common[..],
+            &[
+                ("title", "The Yeti"),
+                ("year", "2026"),
+                ("initial", "Y"),
+                ("group", "NEXUS"),
+                ("filename", "the.yeti.2026.german.dl.1080p.web.x264-nexus"),
+                ("package", "The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS"),
+            ],
+        ]
+        .concat(),
+    );
+    let episode = sample(
+        &[
+            &common[..],
+            &[
+                ("title", "Dexter: Resurrection"),
+                ("show", "Dexter: Resurrection"),
+                ("year", "2025"),
+                ("initial", "D"),
+                ("season", "2"),
+                ("episode", "1"),
+                ("sxe", "S02E01"),
+                ("episode_title", "A Beautiful Day"),
+                ("airdate", "2026-07-11"),
+                ("group", "WvF"),
+                (
+                    "filename",
+                    "Dexter.Resurrection.S02E01.German.DL.1080p.WEB.h264-WvF",
+                ),
+                (
+                    "package",
+                    "Dexter.Resurrection.S02E01.German.DL.1080p.WEB.h264-WvF",
+                ),
+            ],
+        ]
+        .concat(),
+    );
+    let unsorted = sample(&[
+        ("filename", "a461ddf036116c25"),
+        ("package", "holiday clips"),
+    ]);
+    let render = |t: &str, v: &Vars| -> Result<String, String> {
+        let p = template::render(t, v)?;
+        let p = match (p.is_absolute(), media_dir) {
+            (false, Some(m)) => Path::new(m).join(p),
+            _ => p,
+        };
+        Ok(format!("{}.mkv", p.display()))
+    };
+    [
+        render(templates[0], &movie),
+        render(templates[1], &episode),
+        render(templates[2], &unsorted),
+    ]
+}
+
+/// For A–Z folders: "The Yeti" → "Y", "2012" → "#".
+fn initial(title: &str) -> String {
+    let lower = title.to_lowercase();
+    let rest = [
+        "the ", "a ", "an ", "der ", "die ", "das ", "le ", "la ", "les ",
+    ]
+    .iter()
+    .find_map(|a| lower.strip_prefix(a))
+    .unwrap_or(&lower);
+    match rest.chars().find(|c| c.is_alphanumeric()) {
+        Some(c) if c.is_alphabetic() => c.to_uppercase().to_string(),
+        Some(_) => "#".into(),
+        None => String::new(),
+    }
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => walk(&path, out),
+            Ok(t) if t.is_file() => out.push(path),
+            _ => {}
+        }
+    }
+}
+
+fn has_ext(p: &Path, exts: &[&str]) -> bool {
+    p.extension()
+        .map(|x| exts.contains(&x.to_string_lossy().to_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// `sample` as a word in the file name or a folder name below the package.
+fn is_sample(p: &Path, roots: &[PathBuf]) -> bool {
+    let rel = roots
+        .iter()
+        .find_map(|r| p.strip_prefix(r).ok())
+        .unwrap_or(p);
+    rel.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .to_lowercase()
+            .split(|ch: char| !ch.is_alphanumeric())
+            .any(|w| w == "sample")
+    })
+}
+
+async fn size_of(p: &Path) -> Option<i64> {
+    tokio::fs::metadata(p).await.ok().map(|m| m.len() as i64)
+}
+
+fn file_stem(p: &Path) -> String {
+    p.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Appends to the file name (`with_extension` would cut at dots in titles like `The.Yeti.2026`).
+fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
+    let mut s = base.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// Moves without overwriting: a taken name gets " (2)", " (3)", ...
+async fn move_file(src: &Path, target: &Path) -> std::io::Result<PathBuf> {
+    let mut to = target.to_path_buf();
+    let mut n = 1;
+    while tokio::fs::try_exists(&to).await.unwrap_or(false) {
+        n += 1;
+        let stem = target
+            .file_stem()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default();
+        let ext = target
+            .extension()
+            .map(|s| format!(".{}", s.to_string_lossy()))
+            .unwrap_or_default();
+        to = target.with_file_name(format!("{stem} ({n}){ext}"));
+    }
+    if let Some(parent) = to.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    match tokio::fs::rename(src, &to).await {
+        Ok(()) => Ok(to),
+        // Another drive: copy, then delete the original.
+        Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
+            if let Err(err) = tokio::fs::copy(src, &to).await {
+                let _ = tokio::fs::remove_file(&to).await;
+                return Err(err);
+            }
+            tokio::fs::remove_file(src).await?;
+            Ok(to)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initials() {
+        assert_eq!(initial("The Yeti"), "Y");
+        assert_eq!(initial("Die Hard"), "H");
+        assert_eq!(initial("2012"), "#");
+        assert_eq!(initial("Ägypten"), "Ä");
+    }
+
+    #[test]
+    fn samples() {
+        let roots = [PathBuf::from("/dl/Pkg")];
+        assert!(is_sample(Path::new("/dl/Pkg/Sample/x.mkv"), &roots));
+        assert!(is_sample(Path::new("/dl/Pkg/movie-sample.mkv"), &roots));
+        assert!(!is_sample(
+            Path::new("/dl/Pkg/Samples.of.Life.2020.mkv"),
+            &roots
+        ));
+    }
+}

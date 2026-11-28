@@ -15,13 +15,17 @@ changes what holsdir does.
 | `extraction_done` | an archive set was extracted (`HOLSDIR_ARCHIVE`) |
 | `extraction_failed` | an archive set failed (`HOLSDIR_ARCHIVE`, `HOLSDIR_REASON`) |
 | `package_finished` | downloaded, extracted, moved to its final directory |
+| `package_organized` | moved into the media library (`HOLSDIR_TARGETS`, one path per line) |
 | `package_failed` | finished with problems (`HOLSDIR_REASON`) |
 | `queue_empty` | nothing left to download |
 | `*` | every event |
 
 Every hook gets `HOLSDIR_EVENT`, `HOLSDIR_DOWNLOAD_DIR` and, for package events,
-`HOLSDIR_PACKAGE_ID`, `HOLSDIR_PACKAGE_NAME`, `HOLSDIR_PACKAGE_DIR`. The full event is on
+`HOLSDIR_PACKAGE_ID`, `HOLSDIR_PACKAGE_NAME`, `HOLSDIR_PACKAGE_DIR`, `HOLSDIR_EXTRACT_DIR`. The full event is on
 stdin as JSON (`{"event": ..., "package": {...files, archives...}}`). The working directory
 is the package directory when it exists.
+
+Scripts here: `jellyfin-refresh.sh` (refresh after organizing), `arr-rescan.sh`, `ntfy.sh`,
+`permissions.sh`, `log-event.sh` (writes every event's JSON, handy to see what a hook receives).
 
 With Docker, mount the scripts (e.g. `-v ./hooks:/scripts:ro`) and make them executable.

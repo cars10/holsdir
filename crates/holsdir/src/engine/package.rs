@@ -3,7 +3,7 @@
 use crate::db::packages as db;
 use crate::model::{ArchiveStatus, FileStatus};
 
-use crate::engine::{Inner, extract, hooks};
+use crate::engine::{Inner, extract, hooks, organize};
 
 /// Called after a file reached done/offline/failed.
 pub(crate) async fn file_settled(e: &Inner, package_id: &str, file_name: &str, ok: bool) {
@@ -56,14 +56,14 @@ pub(crate) async fn finish_if_complete(e: &Inner, package_id: &str) {
     let src = e.incomplete_dir().join(&p.dir_name);
     let mut dir_name = p.dir_name.clone();
     let mut i = 1;
-    while tokio::fs::try_exists(e.download_dir.join(&dir_name))
+    while tokio::fs::try_exists(e.download_dir().join(&dir_name))
         .await
         .unwrap_or(false)
     {
         i += 1;
         dir_name = format!("{} ({i})", p.dir_name);
     }
-    if let Err(err) = tokio::fs::rename(&src, e.download_dir.join(&dir_name)).await {
+    if let Err(err) = tokio::fs::rename(&src, e.download_dir().join(&dir_name)).await {
         tracing::error!(package = p.id, "moving {} failed: {err}", src.display());
         e.log(
             Some(package_id),
@@ -73,7 +73,8 @@ pub(crate) async fn finish_if_complete(e: &Inner, package_id: &str) {
         .await;
         return;
     }
-    if let Err(err) = db::set_package_finished(&e.db, &p.id, &dir_name).await {
+    let path = e.download_dir().join(&dir_name).display().to_string();
+    if let Err(err) = db::set_package_finished(&e.db, &p.id, &dir_name, &path).await {
         tracing::error!(package = p.id, "{err}");
     }
     tracing::info!(package = p.id, dir = %dir_name, "package finished");
@@ -96,6 +97,7 @@ pub(crate) async fn finish_if_complete(e: &Inner, package_id: &str) {
         e.log(Some(package_id), "info", &format!("finished → {dir_name}"))
             .await;
         hooks::fire(e, "package_finished", Some(&p), &[]);
+        organize::queue(e, &p).await;
     } else {
         let reason = format!("extraction failed: {}", failed.join(", "));
         e.log(

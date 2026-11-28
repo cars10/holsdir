@@ -13,7 +13,9 @@ use crate::api::error::{ApiError, ApiResult};
 use crate::api::state::AppState;
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(get_settings, patch_settings))
+    OpenApiRouter::new()
+        .routes(routes!(get_settings, patch_settings))
+        .routes(routes!(organize_preview))
 }
 
 #[utoipa::path(get, path = "/settings", tag = "settings", responses((status = 200, body = Settings)))]
@@ -36,7 +38,16 @@ pub struct SettingsPatch {
     extract: Option<bool>,
     /// Null resets to extracting next to the downloads.
     extract_dir: Option<String>,
+    /// Null resets to `downloads` in the data folder.
+    download_dir: Option<String>,
     extract_cleanup: Option<crate::settings::Cleanup>,
+    organize: Option<bool>,
+    media_dir: Option<String>,
+    movie_template: Option<String>,
+    series_template: Option<String>,
+    unsorted_template: Option<String>,
+    organize_language: Option<String>,
+    tmdb_api_key: Option<String>,
     extract_max_depth: Option<u32>,
     max_parallel_extractions: Option<u32>,
     hooks: Option<Vec<crate::settings::Hook>>,
@@ -67,4 +78,66 @@ async fn patch_settings(
     let settings: Settings =
         serde_json::from_value(current).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     Ok(Json(state.engine.update_settings(settings).await?))
+}
+
+#[derive(serde::Deserialize, ToSchema)]
+pub struct PreviewRequest {
+    media_dir: Option<String>,
+    movie_template: String,
+    series_template: String,
+    unsorted_template: String,
+}
+
+/// A rendered example path, or why the template is invalid.
+#[derive(serde::Serialize, ToSchema)]
+pub struct Rendered {
+    path: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize, ToSchema)]
+pub struct Placeholder {
+    name: &'static str,
+    description: &'static str,
+}
+
+#[derive(serde::Serialize, ToSchema)]
+pub struct Preview {
+    movie: Rendered,
+    series: Rendered,
+    unsorted: Rendered,
+    placeholders: Vec<Placeholder>,
+}
+
+/// Renders the organize templates with example releases (a movie, an episode, an unknown file).
+#[utoipa::path(post, path = "/organize/preview", tag = "settings", request_body = PreviewRequest,
+    responses((status = 200, body = Preview)))]
+async fn organize_preview(Json(req): Json<PreviewRequest>) -> Json<Preview> {
+    let [movie, series, unsorted] = crate::engine::organize::preview(
+        req.media_dir.as_deref().filter(|d| !d.trim().is_empty()),
+        [
+            &req.movie_template,
+            &req.series_template,
+            &req.unsorted_template,
+        ],
+    )
+    .map(|r| match r {
+        Ok(path) => Rendered {
+            path: Some(path),
+            error: None,
+        },
+        Err(e) => Rendered {
+            path: None,
+            error: Some(e),
+        },
+    });
+    Json(Preview {
+        movie,
+        series,
+        unsorted,
+        placeholders: crate::engine::organize::template::PLACEHOLDERS
+            .iter()
+            .map(|(name, description)| Placeholder { name, description })
+            .collect(),
+    })
 }

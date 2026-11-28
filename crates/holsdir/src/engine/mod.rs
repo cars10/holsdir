@@ -9,6 +9,7 @@ pub mod extract;
 mod hooks;
 pub mod http;
 mod intake;
+pub mod organize;
 mod package;
 mod router;
 mod scheduler;
@@ -46,6 +47,7 @@ pub enum EngineError {
 
 /// Everything the engine needs besides the database and the bus.
 pub struct EngineConfig {
+    /// Download folder until one is set in the settings.
     pub download_dir: PathBuf,
     pub registry: Registry,
     pub vault: Vault,
@@ -53,6 +55,11 @@ pub struct EngineConfig {
     pub dlc_service: String,
     /// 7-Zip for extraction; `None` disables extraction.
     pub sevenzip: Option<extract::sevenzip::SevenZip>,
+    /// MediaInfo for quality tags when organizing; `None` = tags from the release name only.
+    pub mediainfo: Option<organize::probe::Probe>,
+    /// Metadata services; overridable for tests.
+    pub tvmaze_url: String,
+    pub tmdb_url: String,
 }
 
 impl EngineConfig {
@@ -63,6 +70,9 @@ impl EngineConfig {
             vault,
             dlc_service: holsdir_hosters::dlc::SERVICE_URL.into(),
             sevenzip: extract::sevenzip::SevenZip::find(),
+            mediainfo: organize::probe::Probe::find(),
+            tvmaze_url: organize::lookup::TVMAZE_URL.into(),
+            tmdb_url: organize::lookup::TMDB_URL.into(),
         }
     }
 }
@@ -92,7 +102,7 @@ pub(crate) struct Inner {
     registry: Registry,
     vault: Vault,
     dlc_service: String,
-    download_dir: PathBuf,
+    default_download_dir: PathBuf,
     settings: RwLock<Settings>,
     cmd: mpsc::UnboundedSender<Cmd>,
     global_bucket: Arc<Bucket>,
@@ -100,11 +110,23 @@ pub(crate) struct Inner {
     router: router::RouterState,
     sevenzip: Option<extract::sevenzip::SevenZip>,
     extract: extract::ExtractState,
+    mediainfo: Option<organize::probe::Probe>,
+    tvmaze_url: String,
+    tmdb_url: String,
+    organize: organize::OrganizeState,
 }
 
 impl Inner {
     fn incomplete_dir(&self) -> PathBuf {
-        self.download_dir.join(".incomplete")
+        self.download_dir().join(".incomplete")
+    }
+
+    /// The configured download folder, or the default.
+    fn download_dir(&self) -> PathBuf {
+        self.settings()
+            .download_dir
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.default_download_dir.clone())
     }
 
     fn settings(&self) -> Settings {
@@ -148,7 +170,13 @@ impl Inner {
     /// Where the package's files are right now.
     fn package_dir(&self, p: &PackageView) -> PathBuf {
         match p.finished_at {
-            Some(_) => self.download_dir.join(&p.dir_name),
+            // Recorded when it finished; the download folder may have changed since.
+            Some(_) => p
+                .download_path
+                .as_ref()
+                .map(PathBuf::from)
+                .filter(|d| d.exists())
+                .unwrap_or_else(|| self.download_dir().join(&p.dir_name)),
             None => self.incomplete_dir().join(&p.dir_name),
         }
     }
@@ -178,16 +206,25 @@ impl Engine {
     pub async fn start(db: SqlitePool, bus: Bus, cfg: EngineConfig) -> Result<Self, EngineError> {
         db::reset_running(&db).await?;
         crate::db::archives::reset_running(&db).await?;
+        db::reset_organizing(&db).await?;
         if cfg.sevenzip.is_none() {
             tracing::warn!("7-Zip (7zz or 7z) not found in PATH: archives won't be extracted");
         }
+        if cfg.mediainfo.is_none() {
+            tracing::warn!(
+                "mediainfo not found in PATH: quality tags come from release names only"
+            );
+        }
         let settings = crate::db::settings::load(&db).await?;
-        let download_dir = cfg.download_dir;
-        tokio::fs::create_dir_all(download_dir.join(".incomplete"))
-            .await
-            .map_err(|e| {
-                EngineError::Invalid(format!("download dir {}: {e}", download_dir.display()))
-            })?;
+        let download_dir = settings
+            .download_dir
+            .clone()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| cfg.download_dir.clone());
+        // Not fatal: the folder can be fixed in the settings once the UI is up.
+        if let Err(e) = tokio::fs::create_dir_all(download_dir.join(".incomplete")).await {
+            tracing::error!("download folder {}: {e}", download_dir.display());
+        }
         let (tx, rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             db,
@@ -197,7 +234,7 @@ impl Engine {
             registry: cfg.registry,
             vault: cfg.vault,
             dlc_service: cfg.dlc_service,
-            download_dir,
+            default_download_dir: cfg.download_dir,
             global_bucket: Arc::new(Bucket::new(settings.speed_limit_kib * 1024)),
             settings: RwLock::new(settings),
             cmd: tx,
@@ -205,10 +242,15 @@ impl Engine {
             router: router::RouterState::default(),
             sevenzip: cfg.sevenzip,
             extract: extract::ExtractState::default(),
+            mediainfo: cfg.mediainfo,
+            tvmaze_url: cfg.tvmaze_url,
+            tmdb_url: cfg.tmdb_url,
+            organize: organize::OrganizeState::default(),
         });
         tokio::spawn(scheduler::Scheduler::new(inner.clone()).run(rx));
         tokio::spawn(accounts::check_loop(Arc::downgrade(&inner)));
         tokio::spawn(extract::worker(Arc::downgrade(&inner)));
+        tokio::spawn(organize::worker(Arc::downgrade(&inner)));
         let engine = Self { inner };
         engine.inner.wake();
         Ok(engine)
@@ -228,6 +270,9 @@ impl Engine {
 
     pub async fn update_settings(&self, settings: Settings) -> Result<Settings, EngineError> {
         settings.validate().map_err(EngineError::Invalid)?;
+        if settings.download_dir != self.inner.settings().download_dir {
+            self.check_download_dir(&settings).await?;
+        }
         crate::db::settings::save(&self.inner.db, &settings).await?;
         *self.inner.settings.write().unwrap() = settings.clone();
         self.inner
@@ -235,6 +280,37 @@ impl Engine {
             .send(Cmd::SettingsChanged)
             .map_err(|_| EngineError::Stopped)?;
         Ok(settings)
+    }
+
+    /// A new download folder must be usable, and no partial download may be left behind in the
+    /// old one.
+    async fn check_download_dir(&self, settings: &Settings) -> Result<(), EngineError> {
+        let busy = self.packages().await?.into_iter().any(|p| {
+            !p.staged
+                && p.finished_at.is_none()
+                && p.files
+                    .iter()
+                    .any(|f| f.bytes_done > 0 || f.status == FileStatus::Downloading)
+        });
+        if busy {
+            return Err(EngineError::Invalid(
+                "finish or remove the downloads in progress before changing the download folder"
+                    .into(),
+            ));
+        }
+        let dir = settings
+            .download_dir
+            .clone()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.inner.default_download_dir.clone());
+        tokio::fs::create_dir_all(dir.join(".incomplete"))
+            .await
+            .map_err(|e| EngineError::Invalid(format!("download folder {}: {e}", dir.display())))
+    }
+
+    /// Where finished downloads go right now.
+    pub fn download_dir(&self) -> PathBuf {
+        self.inner.download_dir()
     }
 
     pub async fn packages(&self) -> Result<Vec<PackageView>, EngineError> {
@@ -385,19 +461,34 @@ impl Engine {
         }
     }
 
-    /// Retries failed or password-blocked extractions, optionally with a new password.
+    /// Extracts now: retries failed or password-blocked archives (optionally with a new
+    /// password) and extracts archives that were skipped, even if extraction is off.
     pub async fn retry_extraction(
         &self,
         id: &str,
         password: Option<&str>,
     ) -> Result<(), EngineError> {
-        self.package(id).await?;
+        let p = self.package(id).await?;
+        if p.staged {
+            return Err(EngineError::Invalid("package is not confirmed yet".into()));
+        }
+        if self.inner.sevenzip.is_none() {
+            return Err(EngineError::Invalid(
+                "7-Zip was not found on the server".into(),
+            ));
+        }
         if let Some(pw) = password.map(str::trim).filter(|p| !p.is_empty()) {
             db::set_package_password(&self.inner.db, id, Some(pw)).await?;
         }
-        if crate::db::archives::retry_package(&self.inner.db, id).await? == 0 {
-            return Err(EngineError::Invalid("no failed extraction to retry".into()));
+        let retried = crate::db::archives::retry_package(&self.inner.db, id).await?;
+        let new = extract::register(&self.inner, &p, true).await;
+        if retried == 0 && new == 0 {
+            return Err(EngineError::Invalid(
+                "nothing to extract: no archives, still downloading, or extracted already".into(),
+            ));
         }
+        // An organize run before extracting found no videos; it runs again once extracted.
+        db::clear_empty_organize(&self.inner.db, id).await?;
         self.inner.emit_package(id).await;
         self.inner.extract.notify.notify_one();
         Ok(())
@@ -428,6 +519,46 @@ impl Engine {
         limit: i64,
     ) -> Result<Vec<crate::model::LogEntry>, EngineError> {
         Ok(crate::db::log::list(&self.inner.db, package_id, limit.clamp(1, 1000)).await?)
+    }
+
+    /// Organizes a finished package now (again, if it was organized before).
+    pub async fn organize_package(&self, id: &str) -> Result<(), EngineError> {
+        let p = self.package(id).await?;
+        if p.finished_at.is_none() {
+            return Err(EngineError::Invalid("package isn't finished yet".into()));
+        }
+        if !db::queue_organize(&self.inner.db, id, true).await? {
+            return Err(EngineError::Invalid("package is being organized".into()));
+        }
+        self.inner.emit_package(id).await;
+        self.inner.organize.notify.notify_one();
+        Ok(())
+    }
+
+    /// Per-package override of the `extract` setting; None follows the setting.
+    pub async fn set_extract(&self, id: &str, extract: Option<bool>) -> Result<(), EngineError> {
+        if !db::set_package_extract(&self.inner.db, id, extract).await? {
+            return Err(EngineError::NotFound);
+        }
+        self.inner.emit_package(id).await;
+        Ok(())
+    }
+
+    /// Per-package override of the `organize` setting; None follows the setting.
+    pub async fn set_organize(&self, id: &str, organize: Option<bool>) -> Result<(), EngineError> {
+        if !db::set_package_organize(&self.inner.db, id, organize).await? {
+            return Err(EngineError::NotFound);
+        }
+        self.inner.emit_package(id).await;
+        Ok(())
+    }
+
+    /// The MediaInfo binary in use, if any.
+    pub fn mediainfo(&self) -> Option<String> {
+        self.inner
+            .mediainfo
+            .as_ref()
+            .map(|t| t.path.display().to_string())
     }
 
     /// The 7-Zip binary in use, if any.

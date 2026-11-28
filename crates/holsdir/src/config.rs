@@ -27,7 +27,6 @@ impl Toggle {
 pub struct Config {
     pub bind: SocketAddr,
     pub data_dir: PathBuf,
-    pub download_dir: PathBuf,
     pub webui: Toggle,
     pub auth: Toggle,
     pub update_channel: String,
@@ -39,7 +38,6 @@ impl Default for Config {
         Self {
             bind: ([0, 0, 0, 0], 8080).into(),
             data_dir: "./data".into(),
-            download_dir: "./downloads".into(),
             webui: Toggle::Enabled,
             auth: Toggle::Enabled,
             update_channel: "off".into(),

@@ -34,6 +34,10 @@ pub struct Intake {
     pub password: Option<String>,
     /// Skip staging. Defaults to the `auto_confirm` setting.
     pub autostart: Option<bool>,
+    /// Extract archives; None follows the `extract` setting.
+    pub extract: Option<bool>,
+    /// Organize when finished; None follows the `organize` setting.
+    pub organize: Option<bool>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -87,7 +91,12 @@ impl Engine {
         let (entries, rejected) = self.collect(urls, intake.password.as_deref()).await;
         let groups = group(entries, intake.name.as_deref());
         let packages = self
-            .create(groups, intake.password.as_deref(), intake.autostart)
+            .create(
+                groups,
+                intake.password.as_deref(),
+                intake.autostart,
+                (intake.extract, intake.organize),
+            )
             .await?;
         Ok(IntakeResult { packages, rejected })
     }
@@ -97,6 +106,7 @@ impl Engine {
         &self,
         content: &str,
         autostart: Option<bool>,
+        overrides: (Option<bool>, Option<bool>),
     ) -> Result<IntakeResult, EngineError> {
         let e = &self.inner;
         let dlc = holsdir_hosters::dlc::decrypt(&e.ctx, &e.dlc_service, content)
@@ -113,7 +123,7 @@ impl Engine {
             let groups = group(entries, p.name.as_deref());
             result
                 .packages
-                .extend(self.create(groups, None, autostart).await?);
+                .extend(self.create(groups, None, autostart, overrides).await?);
         }
         Ok(result)
     }
@@ -219,12 +229,16 @@ impl Engine {
         groups: Vec<(String, Vec<Entry>)>,
         password: Option<&str>,
         autostart: Option<bool>,
+        (extract, organize): (Option<bool>, Option<bool>),
     ) -> Result<Vec<PackageView>, EngineError> {
         let e = &self.inner;
         let staged = !autostart.unwrap_or(e.settings().auto_confirm);
         let mut out = Vec::new();
-        for (name, entries) in groups {
+        for (name, mut entries) in groups {
             let dir_name = self.unique_dir_name(&http::sanitize(&name)).await?;
+            // Downloads run in this order: by name, so an archive's parts come together and
+            // each archive can be extracted (and organized) while the rest still downloads.
+            entries.sort_by_cached_key(|en| natural_key(&file_name(en, 0)));
             let files: Vec<db::NewFile> = entries
                 .into_iter()
                 .enumerate()
@@ -237,6 +251,12 @@ impl Engine {
                 })
                 .collect();
             let id = db::create_package(&e.db, &name, &dir_name, password, staged, &files).await?;
+            if extract.is_some() {
+                db::set_package_extract(&e.db, &id, extract).await?;
+            }
+            if organize.is_some() {
+                db::set_package_organize(&e.db, &id, organize).await?;
+            }
             let package = self.package(&id).await?;
             e.bus.send(Event::Package {
                 package: package.clone(),
@@ -262,7 +282,7 @@ impl Engine {
                 format!("{base} ({i})")
             };
             if !db::dir_name_taken(&e.db, &candidate).await?
-                && !exists(&e.download_dir.join(&candidate)).await
+                && !exists(&e.download_dir().join(&candidate)).await
                 && !exists(&e.incomplete_dir().join(&candidate)).await
             {
                 return Ok(candidate);
@@ -279,6 +299,28 @@ fn file_name(en: &Entry, i: usize) -> String {
         .or_else(|| http::url_filename(&en.url))
         .unwrap_or_else(|| format!("file-{}", i + 1));
     http::sanitize(&raw)
+}
+
+/// Sort key for natural order: `e2` before `e10`, case ignored.
+fn natural_key(name: &str) -> Vec<(String, u64)> {
+    let mut key = Vec::new();
+    let mut text = String::new();
+    let lower = name.to_lowercase();
+    let mut chars = lower.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            let mut n = c.to_digit(10).unwrap_or(0) as u64;
+            while let Some(d) = chars.peek().and_then(|d| d.to_digit(10)) {
+                n = n.saturating_mul(10).saturating_add(d as u64);
+                chars.next();
+            }
+            key.push((std::mem::take(&mut text), n));
+        } else {
+            text.push(c);
+        }
+    }
+    key.push((text, 0));
+    key
 }
 
 /// Groups entries into packages, keeping the order in which groups first appear.
@@ -340,6 +382,30 @@ pub(crate) fn package_name_from(file: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn natural_order_keeps_archive_parts_together() {
+        let mut names = vec![
+            "Show.E10.part1.rar",
+            "Show.E02.part2.rar",
+            "show.e2.part10.rar",
+            "Show.E02.part1.rar",
+            "Show.E10.part2.rar",
+            "show.e2.part9.rar",
+        ];
+        names.sort_by_cached_key(|n| super::natural_key(n));
+        assert_eq!(
+            names,
+            [
+                "Show.E02.part1.rar",
+                "Show.E02.part2.rar",
+                "show.e2.part9.rar",
+                "show.e2.part10.rar",
+                "Show.E10.part1.rar",
+                "Show.E10.part2.rar",
+            ]
+        );
+    }
     use super::*;
 
     #[test]

@@ -17,20 +17,20 @@ COPY --from=web /web/dist web/dist
 RUN cargo build --release --locked -p holsdir
 
 FROM debian:trixie-slim
-# 7zip-rar lives in Debian's non-free component.
+# 7zip-rar lives in Debian's non-free component; mediainfo reads quality tags for organizing.
 RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
-    && apt-get install -y --no-install-recommends 7zip 7zip-rar ca-certificates \
+    && apt-get install -y --no-install-recommends 7zip 7zip-rar mediainfo ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home holsdir \
-    && mkdir -p /data /downloads \
-    && chown holsdir:holsdir /data /downloads
+    && mkdir -p /data \
+    && chown holsdir:holsdir /data
 COPY --from=build /src/target/release/holsdir /usr/local/bin/holsdir
 USER holsdir
 ENV HOLSDIR_DATA_DIR=/data \
-    HOLSDIR_DOWNLOAD_DIR=/downloads \
     HOLSDIR_CONFIG=/data/config.toml
-VOLUME ["/data", "/downloads"]
+# Downloads go to /data/downloads unless another folder is set under Settings → Downloads.
+VOLUME ["/data"]
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s CMD ["holsdir", "health"]
 ENTRYPOINT ["holsdir"]

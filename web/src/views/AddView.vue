@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import HosterIcon from '../components/HosterIcon.vue'
 import Icon from '../components/Icon.vue'
@@ -12,6 +12,33 @@ const text = ref('')
 const name = ref('')
 const password = ref('')
 const autostart = ref(false)
+// Starts at the global setting; only a different choice is sent as a per-package override.
+const globalOrganize = ref(false)
+const organize = ref(false)
+const organizeOverride = () => (organize.value === globalOrganize.value ? null : organize.value)
+// Like organize: only a choice different from the global setting is sent.
+const extractOn = ref(false)
+const extract = ref(false)
+const extractOverride = () => (extract.value === extractOn.value ? null : extract.value)
+const downloadDir = ref('')
+onMounted(async () => {
+  const [s, sys] = await Promise.all([api.GET('/api/v1/settings'), api.GET('/api/v1/system')])
+  globalOrganize.value = organize.value = s.data?.organize ?? false
+  extractOn.value = extract.value = s.data?.extract ?? false
+  downloadDir.value = sys.data?.download_dir ?? ''
+})
+
+// A staged package's own choice, else the global setting.
+const organizes = (p: Schemas['PackageView']) => p.organize ?? globalOrganize.value
+const extracts = (p: Schemas['PackageView']) => p.extract ?? extractOn.value
+
+async function toggleExtract(p: Schemas['PackageView']) {
+  await api.PATCH('/api/v1/packages/{id}', { params: { path: { id: p.id } }, body: { extract: !extracts(p) } })
+}
+
+async function toggleOrganize(p: Schemas['PackageView']) {
+  await api.PATCH('/api/v1/packages/{id}', { params: { path: { id: p.id } }, body: { organize: !organizes(p) } })
+}
 const error = ref<string | null>(null)
 const busy = ref(false)
 const rejected = ref<Schemas['Rejected'][]>([])
@@ -32,7 +59,7 @@ async function submit() {
   busy.value = true
   error.value = null
   const { data, error: err } = await api.POST('/api/v1/packages', {
-    body: { text: text.value, name: name.value || null, password: password.value || null, autostart: autostart.value },
+    body: { text: text.value, name: name.value || null, password: password.value || null, autostart: autostart.value, extract: extractOverride(), organize: organizeOverride() },
   })
   busy.value = false
   if (err) error.value = errorMessage(err)
@@ -47,7 +74,7 @@ async function importDlc(file: File) {
   busy.value = true
   error.value = null
   const { data, error: err } = await api.POST('/api/v1/containers/dlc', {
-    body: { content: await file.text(), autostart: autostart.value },
+    body: { content: await file.text(), autostart: autostart.value, extract: extractOverride(), organize: organizeOverride() },
   })
   busy.value = false
   if (err) error.value = errorMessage(err)
@@ -109,7 +136,7 @@ function onlineDot(online: boolean | null | undefined) {
           <span class="grid size-10 place-items-center rounded-[10px] bg-violet/12 text-violet"><Icon name="logs" :size="18" /></span>
           <span>
             <span class="block font-medium text-text">Drop a .dlc container anywhere</span>
-            <span class="block text-xs">or click to choose · paste links anywhere · key exchange via JDownloader's service</span>
+            <span class="block text-xs">or click to choose · paste links anywhere</span>
           </span>
           <input type="file" accept=".dlc" class="hidden" @change="onPick" />
         </label>
@@ -123,7 +150,11 @@ function onlineDot(online: boolean | null | undefined) {
             <input id="pw" v-model="password" class="input num" autocomplete="off" />
           </div>
         </div>
-        <label class="flex items-center gap-2 text-muted"><input v-model="autostart" type="checkbox" class="accent-accent" /> Start immediately (skip review)</label>
+        <div class="flex flex-wrap gap-x-5 gap-y-2">
+          <label class="flex items-center gap-2 text-muted"><input v-model="autostart" type="checkbox" class="accent-accent" /> Start immediately (skip review)</label>
+          <label class="flex items-center gap-2 text-muted"><input v-model="extract" type="checkbox" class="accent-accent" /> Extract archives</label>
+          <label class="flex items-center gap-2 text-muted"><input v-model="organize" type="checkbox" class="accent-accent" /> Organize when finished</label>
+        </div>
         <p v-if="error" class="text-red" role="alert">{{ error }}</p>
         <div v-if="rejected.length" class="rounded-lg border border-red/30 bg-red/5 p-3 text-xs">
           <div class="mb-1 font-semibold text-red">{{ rejected.length }} link{{ rejected.length === 1 ? '' : 's' }} not added</div>
@@ -145,7 +176,31 @@ function onlineDot(online: boolean | null | undefined) {
         <div class="flex items-center gap-3 px-4 py-3">
           <div class="min-w-0 flex-1">
             <div class="truncate text-[14px] font-semibold">{{ p.name }}</div>
-            <div class="text-xs text-muted">{{ p.files.length }} file{{ p.files.length === 1 ? '' : 's' }} → {{ p.dir_name }}</div>
+            <div class="num truncate text-xs text-muted" :title="`${downloadDir}/${p.dir_name}`">
+              {{ p.files.length }} file{{ p.files.length === 1 ? '' : 's' }} → {{ downloadDir ? `${downloadDir}/` : '' }}{{ p.dir_name }}
+            </div>
+            <div class="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                class="inline-flex h-[22px] items-center gap-1 rounded-full px-2"
+                :class="organizes(p) ? 'bg-accent/12 text-accent' : 'bg-panel-2 text-muted ring-1 ring-line ring-inset'"
+                :aria-pressed="organizes(p)"
+                :title="organizes(p) ? 'Will be organized into the media library — click to turn off' : 'Stays in the download folder — click to organize'"
+                @click="toggleOrganize(p)"
+              >
+                {{ organizes(p) ? '✓' : '✕' }} Organize
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-[22px] items-center gap-1 rounded-full px-2"
+                :class="extracts(p) ? 'bg-violet/12 text-violet' : 'bg-panel-2 text-muted ring-1 ring-line ring-inset'"
+                :aria-pressed="extracts(p)"
+                :title="extracts(p) ? 'Archives will be extracted — click to turn off' : 'Archives stay packed — click to extract'"
+                @click="toggleExtract(p)"
+              >
+                {{ extracts(p) ? '✓' : '✕' }} Extract
+              </button>
+            </div>
           </div>
           <span class="num text-muted">{{ bytes(p.files.reduce((s, f) => s + (f.size ?? 0), 0)) }}</span>
           <button class="btn h-[30px] px-2.5" title="Add to Downloads paused" @click="confirm(p.id, false)">Add</button>

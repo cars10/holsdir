@@ -6,7 +6,8 @@ use sqlx::SqlitePool;
 
 use crate::db::now;
 
-const COLS: &str = "id, package_id, first_part, depth, status, error, created_at, finished_at";
+const COLS: &str = "id, package_id, first_part, depth, status, error, created_at, finished_at, \
+                    extracted_to, extracted_bytes, extracted_files";
 
 /// Registers a set unless it is already known. Returns the new id.
 pub async fn create(
@@ -91,6 +92,25 @@ pub async fn set_status(
     .bind(error)
     .bind(password_used)
     .bind(finished)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn set_extracted(
+    db: &SqlitePool,
+    id: &str,
+    to: &str,
+    bytes: i64,
+    files: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE archive_sets SET extracted_to = ?, extracted_bytes = ?, extracted_files = ? WHERE id = ?",
+    )
+    .bind(to)
+    .bind(bytes)
+    .bind(files)
     .bind(id)
     .execute(db)
     .await?;

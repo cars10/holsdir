@@ -25,7 +25,8 @@ pub struct RetryExtraction {
     pub password: Option<String>,
 }
 
-/// Retries failed or password-blocked extractions of a package.
+/// Extracts a package now: retries failed or password-blocked archives and extracts archives
+/// that were skipped (e.g. extraction was off for it).
 #[utoipa::path(post, path = "/packages/{id}/extract", tag = "extraction", params(("id" = Uuid, Path)),
     request_body = RetryExtraction,
     responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]

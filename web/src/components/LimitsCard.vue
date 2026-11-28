@@ -15,8 +15,9 @@ async function save() {
   if (!form.value) return
   error.value = null
   const { max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm } = form.value
+  const download_dir = form.value.download_dir?.trim() || null
   const { data, error: err } = await api.PATCH('/api/v1/settings', {
-    body: { max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm },
+    body: { download_dir, max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm },
   })
   if (err) {
     error.value = errorMessage(err)
@@ -36,10 +37,14 @@ const fields = [
 </script>
 
 <template>
-  <form v-if="form" class="card max-w-3xl" @submit.prevent="save">
+  <form v-if="form" class="card" @submit.prevent="save">
     <div class="px-4 pt-4 font-semibold">Downloads</div>
     <p class="px-4 pt-1 text-muted">Changes apply immediately, also to running downloads.</p>
-    <div class="grid gap-4 p-4 sm:grid-cols-2">
+    <div class="px-4 pt-4">
+      <label class="label" for="download-dir">Download folder <span class="font-normal text-faint">· empty = downloads in the data folder</span></label>
+      <input id="download-dir" v-model="form.download_dir" class="input num" placeholder="/data/downloads" autocomplete="off" spellcheck="false" />
+    </div>
+    <div class="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-4">
       <div v-for="f in fields" :key="f.key">
         <label class="label" :for="f.key">{{ f.label }}</label>
         <input :id="f.key" v-model.number="form[f.key]" type="number" min="0" class="input num" />

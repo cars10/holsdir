@@ -10,7 +10,7 @@ A fast, lightweight, self-hosted download manager for share hosters. Rust backen
 
 ```sh
 docker build -t holsdir .
-docker run -d -p 8080:8080 -v holsdir-data:/data -v /path/to/downloads:/downloads holsdir
+docker run -d -p 8080:8080 -v holsdir-data:/data -v /path/to/downloads:/data/downloads holsdir
 docker logs <container>   # shows the one-time setup token
 ```
 
@@ -18,13 +18,12 @@ Open http://localhost:8080, enter the setup token and choose the admin password.
 
 ## Configuration
 
-Bootstrap settings come from environment variables, which override an optional `config.toml` (path in `HOLSDIR_CONFIG`). Everything else is configured at runtime through the UI or API.
+Bootstrap settings come from environment variables, which override an optional `config.toml` (path in `HOLSDIR_CONFIG`). Everything else, including the download folder (default: `downloads` in the data folder), is configured at runtime through the UI or API.
 
 | Variable | Default | |
 | --- | --- | --- |
 | `HOLSDIR_BIND` | `0.0.0.0:8080` | Listen address |
 | `HOLSDIR_DATA_DIR` | `./data` (`/data` in Docker) | Database and state |
-| `HOLSDIR_DOWNLOAD_DIR` | `./downloads` (`/downloads` in Docker) | Download target |
 | `HOLSDIR_WEBUI` | `enabled` | `disabled` serves only the API |
 | `HOLSDIR_AUTH` | `enabled` | `disabled` only behind an authenticating reverse proxy |
 | `HOLSDIR_LOG` | `info` | Log filter, e.g. `info,holsdir=debug` |

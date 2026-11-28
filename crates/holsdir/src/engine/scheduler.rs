@@ -372,9 +372,8 @@ impl Scheduler {
     }
 
     async fn remove(&mut self, id: &str, delete_files: bool) -> bool {
-        let dir_name = match db::get_package(&self.e.db, id).await {
-            Ok(Some(p)) => p.finished_at.map(|_| p.dir_name.clone()).ok_or(p.dir_name),
-            _ => return false,
+        let Ok(Some(p)) = db::get_package(&self.e.db, id).await else {
+            return false;
         };
         self.stop(|r| r.package_id == id).await;
         if let Err(e) = db::delete_package(&self.e.db, id).await {
@@ -382,9 +381,9 @@ impl Scheduler {
             return false;
         }
         // An unfinished package's partial files are useless without it, so they always go.
-        let dir = match dir_name {
-            Ok(finished) => delete_files.then(|| self.e.download_dir.join(finished)),
-            Err(incomplete) => Some(self.e.incomplete_dir().join(incomplete)),
+        let dir = match p.finished_at {
+            Some(_) => delete_files.then(|| self.e.package_dir(&p)),
+            None => Some(self.e.incomplete_dir().join(&p.dir_name)),
         };
         if let Some(dir) = dir
             && let Err(e) = tokio::fs::remove_dir_all(&dir).await
@@ -406,7 +405,7 @@ impl Scheduler {
         // Both: a finished package lives in the download dir, an unfinished one in .incomplete.
         let mut dirs = vec![self.e.incomplete_dir().join(&p.dir_name)];
         if p.finished_at.is_some() {
-            dirs.push(self.e.download_dir.join(&p.dir_name));
+            dirs.push(self.e.package_dir(&p));
         }
         for dir in dirs {
             if let Err(e) = tokio::fs::remove_dir_all(&dir).await

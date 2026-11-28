@@ -157,6 +157,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/organize/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Renders the organize templates with example releases (a movie, an episode, an unknown file). */
+        post: operations["organize_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/packages": {
         parameters: {
             query?: never;
@@ -219,7 +236,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Retries failed or password-blocked extractions of a package. */
+        /**
+         * Extracts a package now: retries failed or password-blocked archives and extracts archives
+         *     that were skipped (e.g. extraction was off for it).
+         */
         post: operations["retry_extraction"];
         delete?: never;
         options?: never;
@@ -238,6 +258,23 @@ export interface paths {
         get: operations["package_log"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/packages/{id}/organize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Organizes a finished package now: renames and moves its videos into the media library. */
+        post: operations["organize_package"];
         delete?: never;
         options?: never;
         head?: never;
@@ -469,12 +506,20 @@ export interface components {
             autostart?: boolean | null;
             /** @description The container file's content. */
             content: string;
+            /** @description Extract archives. Default: the `extract` setting. */
+            extract?: boolean | null;
+            /** @description Organize when finished. Default: the `organize` setting. */
+            organize?: boolean | null;
         };
         AddLinks: {
             /** @description Start right away instead of staging. Default: the `auto_confirm` setting. */
             autostart?: boolean | null;
+            /** @description Extract archives. Default: the `extract` setting. */
+            extract?: boolean | null;
             /** @description Put all links into one package with this name. Default: grouped by file names. */
             name?: string | null;
+            /** @description Organize when finished. Default: the `organize` setting. */
+            organize?: boolean | null;
             /** @description Archive password, used for extraction. */
             password?: string | null;
             /** @description Any text; every http(s) URL in it is used. */
@@ -501,6 +546,15 @@ export interface components {
              */
             depth: number;
             error?: string | null;
+            /**
+             * Format: int64
+             * @description Size and number of the extracted files.
+             */
+            extracted_bytes?: number | null;
+            /** Format: int64 */
+            extracted_files?: number | null;
+            /** @description Folder the archive was extracted into. */
+            extracted_to?: string | null;
             /** Format: int64 */
             finished_at?: number | null;
             /** @description First part, relative to the package directory. */
@@ -663,6 +717,19 @@ export interface components {
         LoginRequest: {
             password: string;
         };
+        /** @description A file organizing moved into the media library. */
+        MoveView: {
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int64 */
+            size?: number | null;
+            source: string;
+            target: string;
+            /** @description Not recognised; moved with the unsorted template. */
+            unsorted: boolean;
+        };
+        /** @enum {string} */
+        OrganizeStatus: "pending" | "running" | "done" | "partial" | "failed";
         PackageView: {
             /** @description Archive sets found in this package and their extraction state. */
             archives: components["schemas"]["ArchiveView"][];
@@ -670,19 +737,48 @@ export interface components {
             created_at: number;
             /** @description Directory name below the download dir. */
             dir_name: string;
+            /** @description Absolute folder the finished download was moved to. */
+            download_path?: string | null;
+            /** @description Extract archives; null = follow the `extract` setting. */
+            extract?: boolean | null;
             files: components["schemas"]["FileView"][];
             /**
              * Format: int64
              * @description Set once every file is done and the package was moved out of `.incomplete`.
              */
             finished_at?: number | null;
+            /** @description The package folder was deleted after organizing. */
+            folder_removed: boolean;
             /** Format: uuid */
             id: string;
+            /** @description Files moved by organizing, oldest first. */
+            moves: components["schemas"]["MoveView"][];
             name: string;
+            /** @description Organize after finishing; null = follow the `organize` setting. */
+            organize?: boolean | null;
+            /** @description What organizing did, or why it failed. */
+            organize_note?: string | null;
+            organize_status?: null | components["schemas"]["OrganizeStatus"];
             /** Format: int64 */
             priority: number;
             /** @description Waiting in the link grabber for confirmation. */
             staged: boolean;
+        };
+        Placeholder: {
+            description: string;
+            name: string;
+        };
+        Preview: {
+            movie: components["schemas"]["Rendered"];
+            placeholders: components["schemas"]["Placeholder"][];
+            series: components["schemas"]["Rendered"];
+            unsorted: components["schemas"]["Rendered"];
+        };
+        PreviewRequest: {
+            media_dir?: string | null;
+            movie_template: string;
+            series_template: string;
+            unsorted_template: string;
         };
         Progress: {
             files: components["schemas"]["FileProgress"][];
@@ -695,6 +791,11 @@ export interface components {
         Rejected: {
             reason: string;
             url: string;
+        };
+        /** @description A rendered example path, or why the template is invalid. */
+        Rendered: {
+            error?: string | null;
+            path?: string | null;
         };
         RetryExtraction: {
             /** @description Saved as the package password before retrying. */
@@ -720,6 +821,11 @@ export interface components {
              * @default false
              */
             auto_confirm: boolean;
+            /**
+             * @description Absolute path for downloads; None = `downloads` in the data folder.
+             * @default null
+             */
+            download_dir: string | null;
             /**
              * @description Extract archives automatically once all their parts are downloaded.
              * @default true
@@ -780,6 +886,27 @@ export interface components {
              */
             max_retries: number;
             /**
+             * @description Absolute path the templates are relative to.
+             * @default null
+             */
+            media_dir: string | null;
+            /**
+             * @description Naming templates (see `engine::organize::template`); relative to `media_dir`
+             *     unless they start with `/`. The file extension is appended.
+             * @default Movies/{title} ({year})/{title} ({year})
+             */
+            movie_template: string;
+            /**
+             * @description Move finished downloads into the media library (per package overridable).
+             * @default false
+             */
+            organize: boolean;
+            /**
+             * @description Language for looked-up names (ISO 639-1); None = from the release name, else English.
+             * @default null
+             */
+            organize_language: string | null;
+            /**
              * @description Global pause: running downloads stop, nothing new starts.
              * @default false
              */
@@ -790,12 +917,22 @@ export interface components {
              * @default 1000
              */
             progress_interval_ms: number;
+            /** @default Series/{show}/Season {season:02}/{show} - {sxe}{ - episode_title} */
+            series_template: string;
             /**
              * Format: int64
              * @description KiB/s across all downloads, 0 = unlimited.
              * @default 0
              */
             speed_limit_kib: number;
+            /**
+             * @description TMDB API key (v3 key or v4 read token): movie names and names in any language.
+             *     Without one, series are looked up on TVmaze (English) and movies keep the release name.
+             * @default null
+             */
+            tmdb_api_key: string | null;
+            /** @default Unsorted/{filename} */
+            unsorted_template: string;
         };
         /**
          * @description Any subset of `Settings`. Documentation only: the handler merges raw JSON so that
@@ -803,6 +940,8 @@ export interface components {
          */
         SettingsPatch: {
             auto_confirm?: boolean | null;
+            /** @description Null resets to `downloads` in the data folder. */
+            download_dir?: string | null;
             extract?: boolean | null;
             extract_cleanup?: null | components["schemas"]["Cleanup"];
             /** @description Null resets to extracting next to the downloads. */
@@ -823,11 +962,18 @@ export interface components {
             max_parallel_extractions?: number | null;
             /** Format: int32 */
             max_retries?: number | null;
+            media_dir?: string | null;
+            movie_template?: string | null;
+            organize?: boolean | null;
+            organize_language?: string | null;
             paused?: boolean | null;
             /** Format: int64 */
             progress_interval_ms?: number | null;
+            series_template?: string | null;
             /** Format: int64 */
             speed_limit_kib?: number | null;
+            tmdb_api_key?: string | null;
+            unsorted_template?: string | null;
         };
         SetupRequest: {
             password: string;
@@ -838,15 +984,23 @@ export interface components {
             auth_enabled: boolean;
             /** @description Free space where downloads and (if set apart) extracted files go. */
             disks: components["schemas"]["Disk"][];
+            /** @description Where finished downloads go (the setting, or its default). */
+            download_dir: string;
             /** @description The 7-Zip binary used for extraction; null if none was found. */
             extractor?: string | null;
+            /** @description The MediaInfo binary used for quality tags; null if none was found. */
+            mediainfo?: string | null;
             /** Format: int64 */
             uptime_secs: number;
             version: string;
             webui_enabled: boolean;
         };
         UpdatePackage: {
+            /** @description Extract archives, overriding the `extract` setting. */
+            extract?: boolean | null;
             name?: string | null;
+            /** @description Organize when finished, overriding the `organize` setting. */
+            organize?: boolean | null;
             /** @description Archive/file password; an empty string clears it. */
             password?: string | null;
             /**
@@ -1161,6 +1315,29 @@ export interface operations {
             };
         };
     };
+    organize_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preview"];
+                };
+            };
+        };
+    };
     list_packages: {
         parameters: {
             query?: never;
@@ -1400,6 +1577,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LogEntry"][];
+                };
+            };
+        };
+    };
+    organize_package: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
