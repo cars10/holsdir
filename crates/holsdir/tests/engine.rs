@@ -317,11 +317,23 @@ async fn redownload_finished_package() {
     let path = env.downloads().join("again").join("again.bin");
     std::fs::write(&path, b"corrupted").unwrap();
 
-    engine.redownload_package(&p.id).await.unwrap();
+    // Reset without starting: files deleted, package waits paused.
+    engine.redownload_package(&p.id, false).await.unwrap();
     let reset = engine.package(&p.id).await.unwrap();
     assert!(reset.finished_at.is_none());
     assert!(!path.exists(), "old files should be deleted");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let reset = engine.package(&p.id).await.unwrap();
+    assert_eq!(reset.files[0].status, FileStatus::Paused);
+    assert_eq!(reset.files[0].bytes_done, 0);
 
+    engine.resume_package(&p.id).await.unwrap();
+    wait_for(&engine, &p.id, 30, finished).await;
+    assert_content(path.clone(), size);
+
+    // Reset and start right away.
+    std::fs::write(&path, b"corrupted").unwrap();
+    engine.redownload_package(&p.id, true).await.unwrap();
     let p = wait_for(&engine, &p.id, 30, finished).await;
     assert_eq!(p.files[0].status, FileStatus::Done);
     assert_content(path, size);

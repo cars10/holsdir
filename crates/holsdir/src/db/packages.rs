@@ -151,7 +151,8 @@ pub async fn delete_package(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
 
 /// Puts a package back to its just-added state: every file queued from zero, no archives,
 /// not finished. The caller deletes the files on disk. Returns false if the package is unknown.
-pub async fn reset_package(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+/// Back to square one; files get `status` (queued, or paused to wait for a start).
+pub async fn reset_package(db: &SqlitePool, id: &str, status: FileStatus) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
     let res = sqlx::query("UPDATE packages SET finished_at = NULL WHERE id = ?")
         .bind(id)
@@ -165,10 +166,11 @@ pub async fn reset_package(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "UPDATE files SET status = 'queued', bytes_done = 0, retries = 0, retry_at = NULL,
+        "UPDATE files SET status = ?, bytes_done = 0, retries = 0, retry_at = NULL,
              error = NULL, route = NULL
          WHERE package_id = ?",
     )
+    .bind(status)
     .bind(id)
     .execute(&mut *tx)
     .await?;

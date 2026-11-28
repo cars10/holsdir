@@ -607,7 +607,7 @@
           {
             "name": "start",
             "in": "query",
-            "description": "False adds the package paused; it starts when resumed. Default: true.",
+            "description": "False leaves the package paused; it starts when resumed. Default: true.",
             "required": false,
             "schema": {
               "type": [
@@ -797,6 +797,18 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "description": "False leaves the package paused; it starts when resumed. Default: true.",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           }
         ],
@@ -1489,6 +1501,35 @@
           }
         ]
       },
+      "Disk": {
+        "type": "object",
+        "required": [
+          "role",
+          "path",
+          "free",
+          "total"
+        ],
+        "properties": {
+          "free": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes available to holsdir.",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "description": "\"downloads\" or \"extract\"."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "required": [
@@ -2086,6 +2127,14 @@
             ],
             "default": "delete"
           },
+          "extract_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absolute path; archives are extracted to `<extract_dir>/<package dir>`.\nNone = next to the downloaded files.",
+            "default": null
+          },
           "extract_max_depth": {
             "type": "integer",
             "format": "int32",
@@ -2191,6 +2240,13 @@
                 "$ref": "#/components/schemas/Cleanup"
               }
             ]
+          },
+          "extract_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null resets to extracting next to the downloads."
           },
           "extract_max_depth": {
             "type": [
@@ -2307,11 +2363,19 @@
           "version",
           "uptime_secs",
           "webui_enabled",
-          "auth_enabled"
+          "auth_enabled",
+          "disks"
         ],
         "properties": {
           "auth_enabled": {
             "type": "boolean"
+          },
+          "disks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Disk"
+            },
+            "description": "Free space where downloads and (if set apart) extracted files go."
           },
           "extractor": {
             "type": [

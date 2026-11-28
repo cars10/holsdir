@@ -83,18 +83,18 @@ async fn add_dlc(
 }
 
 #[derive(Deserialize, IntoParams)]
-pub struct ConfirmQuery {
-    /// False adds the package paused; it starts when resumed. Default: true.
+pub struct StartQuery {
+    /// False leaves the package paused; it starts when resumed. Default: true.
     pub start: Option<bool>,
 }
 
 /// Moves a staged package into the download list.
-#[utoipa::path(post, path = "/packages/{id}/confirm", tag = "packages", params(("id" = Uuid, Path), ConfirmQuery),
+#[utoipa::path(post, path = "/packages/{id}/confirm", tag = "packages", params(("id" = Uuid, Path), StartQuery),
     responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
 async fn confirm_package(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
-    Query(q): Query<ConfirmQuery>,
+    Query(q): Query<StartQuery>,
 ) -> ApiResult<StatusCode> {
     state
         .engine
@@ -191,12 +191,16 @@ async fn resume_package(
 }
 
 /// Deletes the package's files and downloads everything again from scratch.
-#[utoipa::path(post, path = "/packages/{id}/redownload", tag = "packages", params(("id" = Uuid, Path)),
+#[utoipa::path(post, path = "/packages/{id}/redownload", tag = "packages", params(("id" = Uuid, Path), StartQuery),
     responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
 async fn redownload_package(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(q): Query<StartQuery>,
 ) -> ApiResult<StatusCode> {
-    state.engine.redownload_package(&id.to_string()).await?;
+    state
+        .engine
+        .redownload_package(&id.to_string(), q.start.unwrap_or(true))
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -3,7 +3,7 @@
 //!
 //! Each matching hook runs as `sh -c <command>` with:
 //! - env: `HOLSDIR_EVENT`, `HOLSDIR_PACKAGE_ID`, `HOLSDIR_PACKAGE_NAME`, `HOLSDIR_PACKAGE_DIR`,
-//!   `HOLSDIR_DOWNLOAD_DIR`, plus event-specific ones (e.g. `HOLSDIR_FILE_NAME`)
+//!   `HOLSDIR_EXTRACT_DIR`, `HOLSDIR_DOWNLOAD_DIR`, plus event-specific ones (e.g. `HOLSDIR_FILE_NAME`)
 //! - stdin: the full event as JSON (`{"event": ..., "package": {...}, ...}`)
 //! - cwd: the package directory if it exists, else the download directory
 
@@ -49,6 +49,10 @@ pub(crate) fn fire(
         env.push(("HOLSDIR_PACKAGE_ID".into(), p.id.clone()));
         env.push(("HOLSDIR_PACKAGE_NAME".into(), p.name.clone()));
         env.push(("HOLSDIR_PACKAGE_DIR".into(), d.display().to_string()));
+        env.push((
+            "HOLSDIR_EXTRACT_DIR".into(),
+            e.extract_dir(p).display().to_string(),
+        ));
     }
     let mut payload = json!({ "event": event, "package": package });
     for (k, v) in extra {

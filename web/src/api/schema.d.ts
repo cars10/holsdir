@@ -527,6 +527,18 @@ export interface components {
             /** @description The bearer token. Shown once; only its hash is stored. */
             token: string;
         };
+        Disk: {
+            /**
+             * Format: int64
+             * @description Bytes available to holsdir.
+             */
+            free: number;
+            path: string;
+            /** @description "downloads" or "extract". */
+            role: string;
+            /** Format: int64 */
+            total: number;
+        };
         ErrorBody: {
             error: string;
         };
@@ -716,6 +728,12 @@ export interface components {
             /** @default delete */
             extract_cleanup: components["schemas"]["Cleanup"];
             /**
+             * @description Absolute path; archives are extracted to `<extract_dir>/<package dir>`.
+             *     None = next to the downloaded files.
+             * @default null
+             */
+            extract_dir: string | null;
+            /**
              * Format: int32
              * @description How deep archives inside archives are extracted (0 = only downloaded ones).
              * @default 5
@@ -787,6 +805,8 @@ export interface components {
             auto_confirm?: boolean | null;
             extract?: boolean | null;
             extract_cleanup?: null | components["schemas"]["Cleanup"];
+            /** @description Null resets to extracting next to the downloads. */
+            extract_dir?: string | null;
             /** Format: int32 */
             extract_max_depth?: number | null;
             /** Format: int64 */
@@ -816,6 +836,8 @@ export interface components {
         };
         SystemInfo: {
             auth_enabled: boolean;
+            /** @description Free space where downloads and (if set apart) extracted files go. */
+            disks: components["schemas"]["Disk"][];
             /** @description The 7-Zip binary used for extraction; null if none was found. */
             extractor?: string | null;
             /** Format: int64 */
@@ -1284,7 +1306,7 @@ export interface operations {
     confirm_package: {
         parameters: {
             query?: {
-                /** @description False adds the package paused; it starts when resumed. Default: true. */
+                /** @description False leaves the package paused; it starts when resumed. Default: true. */
                 start?: boolean | null;
             };
             header?: never;
@@ -1411,7 +1433,10 @@ export interface operations {
     };
     redownload_package: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description False leaves the package paused; it starts when resumed. Default: true. */
+                start?: boolean | null;
+            };
             header?: never;
             path: {
                 id: string;

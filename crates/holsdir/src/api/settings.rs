@@ -34,6 +34,8 @@ pub struct SettingsPatch {
     progress_interval_ms: Option<u64>,
     auto_confirm: Option<bool>,
     extract: Option<bool>,
+    /// Null resets to extracting next to the downloads.
+    extract_dir: Option<String>,
     extract_cleanup: Option<crate::settings::Cleanup>,
     extract_max_depth: Option<u32>,
     max_parallel_extractions: Option<u32>,

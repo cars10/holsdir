@@ -23,6 +23,9 @@ pub struct Settings {
     pub auto_confirm: bool,
     /// Extract archives automatically once all their parts are downloaded.
     pub extract: bool,
+    /// Absolute path; archives are extracted to `<extract_dir>/<package dir>`.
+    /// None = next to the downloaded files.
+    pub extract_dir: Option<String>,
     /// What happens to archive parts after a successful extraction.
     pub extract_cleanup: Cleanup,
     /// How deep archives inside archives are extracted (0 = only downloaded ones).
@@ -93,6 +96,7 @@ impl Default for Settings {
             progress_interval_ms: 1000,
             auto_confirm: false,
             extract: true,
+            extract_dir: None,
             extract_cleanup: Cleanup::Delete,
             extract_max_depth: 5,
             max_parallel_extractions: 1,
@@ -130,6 +134,11 @@ impl Settings {
             if h.command.trim().is_empty() {
                 return Err("hook command must not be empty".into());
             }
+        }
+        if let Some(d) = &self.extract_dir
+            && !std::path::Path::new(d).is_absolute()
+        {
+            return Err("extract_dir must be an absolute path".into());
         }
         if self.max_retries > 100 {
             return Err("max_retries must be at most 100".into());

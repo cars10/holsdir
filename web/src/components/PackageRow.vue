@@ -96,6 +96,7 @@ function placeMenu(e: ToggleEvent) {
 
 const actions = computed(() => [
   { key: 'redownload', label: 'Redownload', note: 'Delete files, start over', danger: true, show: !props.pkg.staged },
+  { key: 'reset', label: 'Reset', note: 'Delete files, wait paused until started', danger: true, show: !props.pkg.staged },
   { key: 'remove', label: 'Remove from list', note: props.pkg.finished_at ? 'Keeps files on disk' : 'Partial files are deleted', danger: !props.pkg.finished_at, show: true },
   { key: 'delete', label: 'Remove and delete files', note: 'Cannot be undone', danger: true, show: !!props.pkg.finished_at },
 ])
@@ -106,8 +107,8 @@ async function run(key: string, danger: boolean) {
   actionError.value = null
   const id = { path: { id: props.pkg.id } }
   const { error } =
-    key === 'redownload'
-      ? await api.POST('/api/v1/packages/{id}/redownload', { params: id })
+    key === 'redownload' || key === 'reset'
+      ? await api.POST('/api/v1/packages/{id}/redownload', { params: { ...id, query: { start: key === 'redownload' } } })
       : await api.DELETE('/api/v1/packages/{id}', { params: { ...id, query: { delete_files: key === 'delete' } } })
   if (error) actionError.value = errorMessage(error)
 }
@@ -174,6 +175,7 @@ async function run(key: string, danger: boolean) {
           <div class="flex min-w-0 items-center gap-2">
             <HosterIcon :url="f.url" :title="f.hoster" />
             <span class="num truncate">{{ f.name }}</span>
+            <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint hover:text-accent" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>
           </div>
           <div class="truncate pl-[22px] text-xs" :class="f.error && f.status !== 'downloading' ? 'text-red' : 'text-muted'">{{ fileNote(f) }}</div>
         </div>

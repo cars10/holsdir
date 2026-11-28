@@ -7,6 +7,7 @@ import HooksCard from '../components/HooksCard.vue'
 import LimitsCard from '../components/LimitsCard.vue'
 
 const tokens = ref<Schemas['ApiToken'][]>([])
+const version = ref<string | null>(null)
 const name = ref('')
 const created = ref<string | null>(null)
 const error = ref<string | null>(null)
@@ -37,7 +38,10 @@ function date(ts: number | null | undefined) {
   return ts ? new Date(ts * 1000).toLocaleString() : 'never'
 }
 
-onMounted(load)
+onMounted(async () => {
+  load()
+  version.value = (await api.GET('/api/v1/system')).data?.version ?? null
+})
 </script>
 
 <template>
@@ -70,4 +74,5 @@ onMounted(load)
       <li v-if="!tokens.length" class="border-t border-line px-4 py-3 text-muted">No tokens yet.</li>
     </ul>
   </div>
+  <p v-if="version" class="num max-w-3xl text-xs text-faint">holsdir {{ version }}</p>
 </template>

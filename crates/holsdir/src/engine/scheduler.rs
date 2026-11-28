@@ -85,8 +85,8 @@ impl Scheduler {
                         let _ = reply.send(self.remove(&id, delete_files).await);
                         fill = true;
                     }
-                    Some(Cmd::Redownload(id, reply)) => {
-                        let _ = reply.send(self.redownload(&id).await);
+                    Some(Cmd::Redownload { id, start, reply }) => {
+                        let _ = reply.send(self.redownload(&id, start).await);
                         fill = true;
                     }
                     Some(Cmd::Shutdown(reply)) => {
@@ -398,7 +398,7 @@ impl Scheduler {
         true
     }
 
-    async fn redownload(&mut self, id: &str) -> bool {
+    async fn redownload(&mut self, id: &str, start: bool) -> bool {
         let Ok(Some(p)) = db::get_package(&self.e.db, id).await else {
             return false;
         };
@@ -415,7 +415,12 @@ impl Scheduler {
                 tracing::warn!("removing {}: {e}", dir.display());
             }
         }
-        match db::reset_package(&self.e.db, id).await {
+        let status = if start {
+            FileStatus::Queued
+        } else {
+            FileStatus::Paused
+        };
+        match db::reset_package(&self.e.db, id, status).await {
             Ok(true) => {}
             Ok(false) => return false,
             Err(e) => {

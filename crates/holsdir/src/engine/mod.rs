@@ -76,7 +76,11 @@ enum Cmd {
         delete_files: bool,
         reply: oneshot::Sender<bool>,
     },
-    Redownload(String, oneshot::Sender<bool>),
+    Redownload {
+        id: String,
+        start: bool,
+        reply: oneshot::Sender<bool>,
+    },
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -146,6 +150,14 @@ impl Inner {
         match p.finished_at {
             Some(_) => self.download_dir.join(&p.dir_name),
             None => self.incomplete_dir().join(&p.dir_name),
+        }
+    }
+
+    /// Where the package's archives are extracted to.
+    fn extract_dir(&self, p: &PackageView) -> PathBuf {
+        match self.settings().extract_dir {
+            Some(d) => PathBuf::from(d).join(&p.dir_name),
+            None => self.package_dir(p),
         }
     }
 
@@ -343,7 +355,8 @@ impl Engine {
     }
 
     /// Deletes the package's files on disk and downloads everything again from scratch.
-    pub async fn redownload_package(&self, id: &str) -> Result<(), EngineError> {
+    /// With `start` false the reset package waits paused.
+    pub async fn redownload_package(&self, id: &str, start: bool) -> Result<(), EngineError> {
         let p = self.package(id).await?;
         if p.staged {
             return Err(EngineError::Invalid("package is not confirmed yet".into()));
@@ -360,7 +373,11 @@ impl Engine {
         let (tx, rx) = oneshot::channel();
         self.inner
             .cmd
-            .send(Cmd::Redownload(id.to_string(), tx))
+            .send(Cmd::Redownload {
+                id: id.to_string(),
+                start,
+                reply: tx,
+            })
             .map_err(|_| EngineError::Stopped)?;
         match rx.await.map_err(|_| EngineError::Stopped)? {
             true => Ok(()),

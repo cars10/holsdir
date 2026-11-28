@@ -141,9 +141,19 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
     )
     .await;
 
-    let dir = e.package_dir(&p);
+    // Downloaded archives sit in the package dir; nested ones were extracted into the output dir.
+    // shortcut: changing extract_dir while a nested set waits makes it "not found"; retry fixes it.
+    let out = e.extract_dir(&p);
+    let dir = if set.depth == 0 {
+        e.package_dir(&p)
+    } else {
+        out.clone()
+    };
     let first = dir.join(&set.first_part);
-    let outcome = extract(e, tool, &p, &set, &first, &dir).await;
+    let outcome = match tokio::fs::create_dir_all(&out).await {
+        Ok(()) => extract(e, tool, &p, &set, &first, &out).await,
+        Err(err) => Outcome::Failed(format!("extract dir {}: {err}", out.display())),
+    };
 
     match outcome {
         Outcome::Done { entries, password } => {
@@ -151,7 +161,7 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
                 let _ = archives::password_used(&e.db, pw).await;
             }
             cleanup(e, &p, &set, &dir).await;
-            let nested = register_nested(e, &p, &set, &dir, &entries).await;
+            let nested = register_nested(e, &p, &set, &out, &entries).await;
             let _ = archives::set_status(
                 &e.db,
                 &set.id,
@@ -231,14 +241,14 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
     e.emit_package(&p.id).await;
 }
 
-/// Picks a password and extracts.
+/// Picks a password and extracts into `out`.
 async fn extract(
     e: &Inner,
     tool: &SevenZip,
     p: &PackageView,
     set: &ArchiveView,
     first: &Path,
-    dir: &Path,
+    out: &Path,
 ) -> Outcome {
     if !first.is_file() {
         return Outcome::Failed(format!("{} not found", set.first_part));
@@ -310,7 +320,7 @@ async fn extract(
         .extract(
             first,
             password.as_deref().unwrap_or(NO_PASSWORD),
-            dir,
+            out,
             progress,
         )
         .await

@@ -19,8 +19,9 @@ async function save() {
   if (!form.value) return
   error.value = null
   const { extract, extract_cleanup, extract_max_depth, max_parallel_extractions } = form.value
+  const extract_dir = form.value.extract_dir?.trim() || null
   const [s, p] = await Promise.all([
-    api.PATCH('/api/v1/settings', { body: { extract, extract_cleanup, extract_max_depth, max_parallel_extractions } }),
+    api.PATCH('/api/v1/settings', { body: { extract, extract_dir, extract_cleanup, extract_max_depth, max_parallel_extractions } }),
     api.PUT('/api/v1/passwords', { body: passwords.value.split('\n') }),
   ])
   if (s.error || p.error) {
@@ -42,6 +43,10 @@ async function save() {
       <span v-if="extractor === null" class="text-red">7-Zip was not found on the server — extraction is off.</span>
       <span v-else-if="extractor" class="text-faint">Using <code class="num">{{ extractor }}</code>.</span>
     </p>
+    <div class="px-4 pt-4">
+      <label class="label" for="extract-dir">Extract to <span class="font-normal text-faint">· absolute path on the server, a folder per package is created inside; empty = next to the downloaded files</span></label>
+      <input id="extract-dir" v-model="form.extract_dir" class="input num" placeholder="next to the downloads" autocomplete="off" spellcheck="false" />
+    </div>
     <div class="grid gap-4 p-4 sm:grid-cols-3">
       <div>
         <label class="label" for="cleanup">After extraction</label>

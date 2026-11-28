@@ -344,3 +344,45 @@ async fn missing_part_is_reported() {
         p.archives
     );
 }
+
+#[tokio::test]
+async fn extracts_to_separate_dir() {
+    let Some(env) = Env::new("outdir").await else {
+        return;
+    };
+    let out = env.dir.join("extracted");
+    let settings = Settings {
+        extract_dir: Some(out.display().to_string()),
+        ..env.engine.settings()
+    };
+    env.engine.update_settings(settings).await.unwrap();
+
+    env.write_src("inner.txt", b"nested content");
+    env.sevenzip(&["a", "nested.zip", "inner.txt"]);
+    env.write_src("movie.bin", b"movie");
+    env.sevenzip(&["a", "Show.7z", "movie.bin", "nested.zip"]);
+    let urls = env.publish(&["Show.7z"]);
+
+    let p = env.add(urls, "Show").await;
+    let p = env
+        .wait(&p.id, "extraction", |p| settled(p) && p.archives.len() == 2)
+        .await;
+    assert!(
+        p.archives.iter().all(|a| a.status == ArchiveStatus::Done),
+        "{:?}",
+        p.archives
+    );
+    assert_eq!(
+        files_in(&out.join("Show")),
+        ["inner.txt", "movie.bin"],
+        "both levels land in the extract dir, nested archive cleaned up there"
+    );
+    assert!(
+        files_in(&env.served("Show")).is_empty(),
+        "download dir keeps nothing after cleanup"
+    );
+
+    let mut bad = env.engine.settings();
+    bad.extract_dir = Some("relative/path".into());
+    assert!(env.engine.update_settings(bad).await.is_err());
+}

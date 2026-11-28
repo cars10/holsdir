@@ -4,6 +4,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.dev
+    # A real init as PID 1 passes Ctrl+C on; otherwise Docker waits 10 s and kills.
+    init: true
     command: cargo watch -w crates -w Cargo.toml -x "run -p holsdir"
     environment:
       HOLSDIR_DATA_DIR: /data
@@ -22,7 +24,8 @@ services:
   web:
     image: node:24-alpine
     working_dir: /app/web
-    command: sh -c "npm ci && npm run dev -- --host 0.0.0.0"
+    init: true
+    command: sh -c "npm ci && exec npm run dev -- --host 0.0.0.0"
     environment:
       VITE_API_TARGET: http://api:8080
     ports:

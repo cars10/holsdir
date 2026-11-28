@@ -156,7 +156,7 @@ function onlineDot(online: boolean | null | undefined) {
           <li v-for="f in p.files" :key="f.id" class="grid grid-cols-[10px_100px_1fr_auto] items-center gap-3 px-4 py-1.5 pl-6 text-[12.5px]">
             <span class="size-2 rounded-full" :class="onlineDot(f.online)" :title="f.online === false ? 'offline' : f.online ? 'online' : 'not checked'" />
             <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted"><HosterIcon :url="f.url" /><span class="truncate">{{ f.hoster }}</span></span>
-            <span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span>
+            <span class="flex min-w-0 items-center gap-1.5"><span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span><a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint hover:text-accent" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a></span>
             <span class="num text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
           </li>
         </ul>
