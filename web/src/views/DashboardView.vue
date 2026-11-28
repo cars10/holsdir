@@ -3,9 +3,10 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import HosterIcon from '../components/HosterIcon.vue'
+import PackageRow from '../components/PackageRow.vue'
 import Icon from '../components/Icon.vue'
 import { ago, bytes, duration } from '../format'
-import { barClass, packageState, toneClass } from '../packageState'
+import { barClass, packageState } from '../packageState'
 import { queueOf, swapInQueue } from '../queue'
 import { useLive } from '../stores/live'
 
@@ -34,17 +35,8 @@ onUnmounted(() => ticks.forEach(clearInterval))
 // --- Up next: unfinished packages in download order (live.list is sorted like the scheduler).
 const queue = computed(() => queueOf(live.list))
 
-function progress(p: Package) {
-  const sized = p.files.filter((f) => f.size != null)
-  const total = sized.reduce((s, f) => s + f.size!, 0)
-  const done = sized.reduce((s, f) => s + Math.min(live.fileDone(f), f.size!), 0)
-  return { total, pct: total ? (done / total) * 100 : 0, files: `${p.files.filter((f) => f.status === 'done').length}/${p.files.length}` }
-}
-
-async function toggle(p: Package) {
-  const path = packageState(p).active ? '/api/v1/packages/{id}/pause' : '/api/v1/packages/{id}/resume'
-  await api.POST(path, { params: { path: { id: p.id } } })
-}
+const organizeDefault = ref(false)
+onMounted(async () => (organizeDefault.value = (await api.GET('/api/v1/settings')).data?.organize ?? false))
 
 async function move(index: number, by: -1 | 1) {
   const q = queue.value
@@ -126,14 +118,8 @@ const finished = computed(() =>
     .slice(0, 6),
 )
 
-function unpackNote(p: Package) {
-  const organized = { done: 'organized', partial: 'partly unsorted', failed: 'organize failed', pending: 'organizing', running: 'organizing' }
-  if (p.organize_status) return organized[p.organize_status]
-  if (!p.archives.length) return 'no archives'
-  if (p.archives.every((a) => a.status === 'done')) return 'unpacked'
-  if (p.archives.some((a) => a.status === 'extracting' || a.status === 'pending')) return 'unpacking'
-  return 'unpack failed'
-}
+const sizeOf = (p: Package) => p.files.reduce((n, f) => n + (f.size ?? 0), 0)
+const toneText = { green: 'text-accent', blue: 'text-blue', amber: 'text-amber', red: 'text-red', violet: 'text-violet', gray: 'text-muted' }
 
 // --- Accounts
 const accountDot: Record<Schemas['AccountStatus'], string> = {
@@ -170,30 +156,16 @@ function diskTone(d: Schemas['Disk']) {
           <div class="flex-1" />
           <RouterLink to="/downloads" class="text-xs text-muted hover:text-text">All downloads →</RouterLink>
         </header>
-        <ol>
-          <!-- Phones: name and buttons on one line, progress below. Wider: one row. -->
-          <li v-for="(p, i) in queue" :key="p.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line px-4 py-3">
-            <span class="num w-4 shrink-0 text-right text-xs text-faint">{{ i + 1 }}</span>
-            <div class="min-w-0 flex-1">
-              <div class="truncate font-semibold" :title="p.name">{{ p.name }}</div>
-              <div class="num text-xs text-muted">{{ progress(p).files }} files · {{ bytes(progress(p).total) }}</div>
-            </div>
-            <span class="hidden h-[22px] w-[130px] shrink-0 items-center justify-center rounded-full px-2 text-[11px] font-semibold md:inline-flex" :class="toneClass[packageState(p).tone]">
-              {{ packageState(p).label }}
-            </span>
-            <div class="order-last flex w-full items-center gap-2 pl-8 md:order-none md:w-[170px] md:pl-0">
-              <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-line">
-                <div class="h-full rounded-full transition-[width] duration-500" :class="barClass[packageState(p).tone]" :style="{ width: `${progress(p).pct}%` }" />
-              </div>
-              <span class="num w-9 text-right text-xs text-muted">{{ progress(p).pct.toFixed(0) }}%</span>
-            </div>
-            <div class="flex shrink-0 items-center gap-1">
-              <button class="btn h-[28px] w-[64px] px-0 text-xs" @click="toggle(p)">{{ packageState(p).active ? 'Pause' : 'Start' }}</button>
-              <button class="btn h-[28px] w-[28px] px-0 text-muted" :disabled="i === 0" :aria-label="`Move ${p.name} up`" @click="move(i, -1)">↑</button>
-              <button class="btn h-[28px] w-[28px] px-0 text-muted" :disabled="i === queue.length - 1" :aria-label="`Move ${p.name} down`" @click="move(i, 1)">↓</button>
-            </div>
-          </li>
-        </ol>
+        <div v-if="queue.length" class="border-t border-line">
+          <PackageRow
+            v-for="(p, i) in queue"
+            :key="p.id"
+            :pkg="p"
+            :organize-default="organizeDefault"
+            :order="{ up: i > 0, down: i < queue.length - 1 }"
+            @move="(by) => move(i, by)"
+          />
+        </div>
         <p v-if="!queue.length" class="border-t border-line px-4 py-8 text-center text-muted">
           Nothing queued. <RouterLink to="/add" class="text-accent">Add links</RouterLink> or paste them anywhere.
         </p>
@@ -203,11 +175,15 @@ function diskTone(d: Schemas['Disk']) {
       <section class="card overflow-hidden">
         <header class="px-4 pt-4 pb-3 font-semibold">Recently finished</header>
         <ul>
-          <li v-for="p in finished" :key="p.id" class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-t border-line px-4 py-2.5 md:grid-cols-[minmax(0,1fr)_90px_100px_80px]">
-            <span class="truncate font-medium" :title="p.name">{{ p.name }}</span>
-            <span class="num hidden text-right text-xs text-muted md:block">{{ bytes(progress(p).total) }}</span>
-            <span class="hidden text-xs md:block" :class="['unpack failed', 'organize failed'].includes(unpackNote(p)) ? 'text-red' : unpackNote(p) === 'partly unsorted' ? 'text-amber' : 'text-muted'">{{ unpackNote(p) }}</span>
-            <span class="num text-right text-xs text-faint">{{ ago(p.finished_at!) }}</span>
+          <li v-for="p in finished" :key="p.id" class="flex items-center gap-4 border-t border-line px-4 py-2.5">
+            <span class="min-w-0 flex-1">
+              <span class="block truncate font-medium" :title="p.name">{{ p.name }}</span>
+              <span class="num block truncate text-xs text-muted">
+                <span class="font-medium" :class="toneText[packageState(p).tone]">{{ packageState(p).tone === 'green' ? '✓ ' : '' }}{{ packageState(p).label }}</span>
+                · {{ bytes(sizeOf(p)) }}
+              </span>
+            </span>
+            <span class="num shrink-0 text-xs text-muted" :title="new Date(p.finished_at! * 1000).toLocaleString()">{{ ago(p.finished_at!) }}</span>
           </li>
         </ul>
         <p v-if="!finished.length" class="border-t border-line px-4 py-8 text-center text-muted">Finished packages show up here.</p>
@@ -215,11 +191,12 @@ function diskTone(d: Schemas['Disk']) {
     </div>
 
     <div class="flex min-w-0 flex-col gap-4">
-      <!-- Needs attention -->
-      <section class="card overflow-hidden">
+      <!-- Needs attention: a full card only when something does. -->
+      <p v-if="!issues.length" class="card px-4 py-3 text-muted"><span class="text-accent">✓</span> Nothing needs attention</p>
+      <section v-else class="card overflow-hidden">
         <header class="flex items-center gap-2 px-4 pt-4 pb-3">
           <h2 class="font-semibold">Needs attention</h2>
-          <span v-if="issues.length" class="num inline-flex h-[20px] items-center rounded-full bg-red/12 px-2 text-[11px] font-semibold text-red">{{ issues.length }}</span>
+          <span class="num inline-flex h-[20px] items-center rounded-full bg-red/12 px-2 text-[11px] font-semibold text-red">{{ issues.length }}</span>
         </header>
         <ul>
           <li v-for="i in issues" :key="i.key" class="border-t border-line px-4 py-2.5">
@@ -239,48 +216,41 @@ function diskTone(d: Schemas['Disk']) {
             <p v-if="issueError[i.key]" class="pl-[22px] text-xs text-red" role="alert">{{ issueError[i.key] }}</p>
           </li>
         </ul>
-        <p v-if="!issues.length" class="border-t border-line px-4 py-6 text-center text-muted">All good.</p>
       </section>
 
-      <!-- Accounts -->
+      <!-- System: accounts and disks, one line each. -->
       <section class="card overflow-hidden">
         <header class="flex items-center px-4 pt-4 pb-3">
-          <h2 class="font-semibold">Accounts</h2>
+          <h2 class="font-semibold">System</h2>
           <div class="flex-1" />
-          <RouterLink to="/accounts" class="text-xs text-muted hover:text-text">Manage →</RouterLink>
+          <RouterLink to="/accounts" class="text-xs text-muted hover:text-text">Accounts →</RouterLink>
         </header>
-        <ul>
-          <li v-for="a in accounts" :key="a.id" class="grid grid-cols-[8px_minmax(0,1fr)_auto] items-center gap-x-3 border-t border-line px-4 py-2.5">
-            <span class="size-2 rounded-full" :class="a.enabled ? accountDot[a.status] : 'bg-faint'" :title="a.status" />
-            <div class="min-w-0">
-              <div class="truncate font-medium">{{ a.service }} <span class="font-normal text-muted">· {{ a.login }}</span></div>
-              <div class="truncate text-xs text-muted">{{ accountNote(a) }}</div>
-            </div>
-            <span class="num text-right text-xs" :class="a.traffic_left != null ? 'text-text' : 'text-faint'" title="Traffic left">
+        <ul class="border-t border-line py-1.5">
+          <li v-for="a in accounts" :key="a.id" class="flex items-center gap-2.5 px-4 py-1.5" :title="accountNote(a)">
+            <span class="size-2 shrink-0 rounded-full" :class="a.enabled ? accountDot[a.status] : 'bg-faint'" />
+            <span class="min-w-0 flex-1 truncate">
+              <span class="font-medium">{{ a.service }}</span>
+              <span class="text-xs text-muted"> · {{ accountNote(a) }}</span>
+            </span>
+            <span class="num shrink-0 text-xs" :class="a.traffic_left != null ? 'text-text' : 'text-faint'" title="Traffic left">
               {{ a.traffic_left != null ? bytes(a.traffic_left) : 'unlimited' }}
             </span>
           </li>
+          <li v-if="!accounts.length" class="px-4 py-1.5 text-xs text-muted">
+            No accounts. <RouterLink to="/accounts" class="text-accent">Add one</RouterLink> for premium speed.
+          </li>
         </ul>
-        <p v-if="!accounts.length" class="border-t border-line px-4 py-6 text-center text-muted">
-          No accounts. Free downloads still work; <RouterLink to="/accounts" class="text-accent">add one</RouterLink> for premium speed.
-        </p>
-      </section>
-
-      <!-- Storage -->
-      <section class="card overflow-hidden">
-        <header class="px-4 pt-4 pb-3 font-semibold">Storage</header>
-        <div v-for="d in info?.disks ?? []" :key="d.role" class="border-t border-line px-4 py-3">
-          <div class="flex items-baseline gap-2">
-            <span class="caps">{{ d.role === 'extract' ? 'Extract to' : 'Downloads' }}</span>
-            <span class="num min-w-0 flex-1 truncate text-xs text-faint" :title="d.path">{{ d.path }}</span>
-            <span class="num text-xs" :class="{ red: 'text-red', amber: 'text-amber', green: 'text-text' }[diskTone(d)]">{{ bytes(d.free) }} free</span>
-          </div>
-          <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-line">
-            <div class="h-full rounded-full" :class="barClass[diskTone(d)]" :style="{ width: `${d.total ? ((d.total - d.free) / d.total) * 100 : 0}%` }" />
-          </div>
-          <div class="num mt-1 text-right text-[11px] text-faint">{{ bytes(d.total - d.free) }} of {{ bytes(d.total) }} used</div>
-        </div>
-        <p v-if="info && !info.disks.length" class="border-t border-line px-4 py-6 text-center text-muted">Disk space isn't available on this platform.</p>
+        <ul v-if="info?.disks.length" class="border-t border-line py-1.5">
+          <li v-for="d in info.disks" :key="d.role" class="px-4 py-1.5" :title="`${d.path} · ${bytes(d.total - d.free)} of ${bytes(d.total)} used`">
+            <div class="flex items-baseline gap-2">
+              <span class="min-w-0 flex-1 truncate text-xs text-muted">{{ d.role === 'extract' ? 'Extract to' : 'Downloads' }}</span>
+              <span class="num shrink-0 text-xs" :class="{ red: 'text-red', amber: 'text-amber', green: 'text-text' }[diskTone(d)]">{{ bytes(d.free) }} free</span>
+            </div>
+            <div class="mt-1 h-1 overflow-hidden rounded-full bg-line">
+              <div class="h-full rounded-full" :class="barClass[diskTone(d)]" :style="{ width: `${d.total ? ((d.total - d.free) / d.total) * 100 : 0}%` }" />
+            </div>
+          </li>
+        </ul>
       </section>
     </div>
   </div>

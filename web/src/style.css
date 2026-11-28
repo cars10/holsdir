@@ -11,6 +11,7 @@
    Contrast on panels: text >= 15:1, muted >= 7.5:1, faint and status colours >= 4.5:1. */
 :root,
 [data-theme='light'] {
+  color-scheme: light; /* native controls (checkboxes, scrollbars) follow the app theme, not the OS */
   --bg: #e9ecf1;
   --panel: #ffffff;
   --panel-2: #f4f6f9;
@@ -28,6 +29,7 @@
   --glow: transparent;
 }
 [data-theme='dark'] {
+  color-scheme: dark;
   --bg: #07090c;
   --panel: #0f141b;
   --panel-2: #151c25;
