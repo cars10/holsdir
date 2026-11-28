@@ -7,9 +7,9 @@ import { useLive } from '../stores/live'
 import HosterIcon from './HosterIcon.vue'
 import Icon from './Icon.vue'
 
-// organizeDefault: the global organize setting, for packages without their own choice.
+// organizeDefault/extractDefault: the global settings, for packages without their own choice.
 // order: shows ↑/↓ to move the package in the download queue (the Unfinished tab).
-const props = defineProps<{ pkg: Schemas['PackageView']; organizeDefault?: boolean; order?: { up: boolean; down: boolean } }>()
+const props = defineProps<{ pkg: Schemas['PackageView']; organizeDefault?: boolean; extractDefault?: boolean; order?: { up: boolean; down: boolean } }>()
 const emit = defineEmits<{ move: [by: -1 | 1] }>()
 const live = useLive()
 const open = ref(false)
@@ -115,9 +115,24 @@ function placeMenu(e: ToggleEvent) {
   menuPos.value = { top: r.bottom + 6, right: window.innerWidth - r.right }
 }
 
+// Anything on disk to throw away: some bytes in, or a file got past queued.
+const started = computed(() => !props.pkg.staged && props.pkg.files.some((f) => live.fileDone(f) > 0 || !['queued', 'paused', 'offline'].includes(f.status)))
+
+// Extract/Organize are settings until their step begins: the chip toggles them, as on staged packages.
+const extracts = computed(() => props.pkg.extract ?? props.extractDefault ?? false)
+const organizes = computed(() => props.pkg.organize ?? props.organizeDefault ?? false)
+const toggles = computed<Record<string, { on: boolean; flip: () => Promise<unknown> } | undefined>>(() => {
+  if (props.pkg.finished_at) return {}
+  const id = { path: { id: props.pkg.id } }
+  return {
+    EX: props.pkg.archives.length ? undefined : { on: extracts.value, flip: () => api.PATCH('/api/v1/packages/{id}', { params: id, body: { extract: !extracts.value } }) },
+    ORG: props.pkg.organize_status ? undefined : { on: organizes.value, flip: () => api.PATCH('/api/v1/packages/{id}', { params: id, body: { organize: !organizes.value } }) },
+  }
+})
+
 const actions = computed(() => [
-  { key: 'redownload', label: 'Redownload', note: 'Delete files, start over', danger: true, show: !props.pkg.staged },
-  { key: 'reset', label: 'Reset', note: 'Delete files, wait paused until started', danger: true, show: !props.pkg.staged },
+  { key: 'redownload', label: 'Redownload', note: 'Delete files, start over', danger: true, show: started.value },
+  { key: 'reset', label: 'Reset', note: 'Delete files, wait paused until started', danger: true, show: started.value },
   { key: 'remove', label: 'Remove from list', note: props.pkg.finished_at ? 'Keeps files on disk' : 'Partial files are deleted', danger: !props.pkg.finished_at, show: true },
   { key: 'delete', label: 'Remove and delete files', note: 'Cannot be undone', danger: true, show: !!props.pkg.finished_at },
   {
@@ -134,10 +149,6 @@ const actions = computed(() => [
     danger: false,
     show: !props.pkg.staged && !props.pkg.archives.length && props.pkg.files.some((f) => f.status === 'done'),
   },
-  { key: 'extract-on', label: 'Extract archives', note: 'For this package, whatever the setting', danger: false, show: !props.pkg.finished_at && props.pkg.extract !== true },
-  { key: 'extract-off', label: "Don't extract", note: 'For this package, whatever the setting', danger: false, show: !props.pkg.finished_at && props.pkg.extract !== false },
-  { key: 'organize-on', label: 'Organize when finished', note: 'For this package, whatever the setting', danger: false, show: !props.pkg.finished_at && props.pkg.organize !== true },
-  { key: 'organize-off', label: "Don't organize", note: 'For this package, whatever the setting', danger: false, show: !props.pkg.finished_at && props.pkg.organize !== false },
 ])
 
 // Trash button: one click removes a finished package (files stay); an unfinished one asks first,
@@ -157,12 +168,8 @@ async function run(key: string, danger: boolean) {
   const { error } =
     key === 'organize'
       ? await api.POST('/api/v1/packages/{id}/organize', { params: id })
-      : key === 'organize-on' || key === 'organize-off'
-      ? await api.PATCH('/api/v1/packages/{id}', { params: id, body: { organize: key === 'organize-on' } })
       : key === 'extract-now'
       ? await api.POST('/api/v1/packages/{id}/extract', { params: id, body: { password: null } })
-      : key === 'extract-on' || key === 'extract-off'
-      ? await api.PATCH('/api/v1/packages/{id}', { params: id, body: { extract: key === 'extract-on' } })
       : key === 'redownload' || key === 'reset'
       ? await api.POST('/api/v1/packages/{id}/redownload', { params: { ...id, query: { start: key === 'redownload' } } })
       : await api.DELETE('/api/v1/packages/{id}', { params: { ...id, query: { delete_files: key === 'delete' } } })
@@ -243,11 +250,22 @@ async function run(key: string, danger: boolean) {
     <!-- The three steps, spelled out: the row itself only shows the current state. -->
     <div v-if="open" class="flex flex-wrap gap-x-4 gap-y-1.5 border-t border-line bg-panel-2 px-4 py-2.5 pl-10 text-xs text-muted">
       <span v-for="st in steps" :key="st.label" class="inline-flex items-center gap-1.5">
-        <span class="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[11px] font-semibold" :class="stepStyle[st.state].cls">
+        <button
+          v-if="toggles[st.label]"
+          type="button"
+          class="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[11px] font-semibold"
+          :class="toggles[st.label]!.on ? (st.label === 'EX' ? 'bg-violet/12 text-violet' : 'bg-accent/12 text-accent') : 'bg-panel text-muted ring-1 ring-line-2 ring-inset'"
+          :aria-pressed="toggles[st.label]!.on"
+          :title="`Click to turn ${stepNames[st.label]?.toLowerCase()} ${toggles[st.label]!.on ? 'off' : 'on'} for this package`"
+          @click="toggles[st.label]!.flip()"
+        >
+          {{ toggles[st.label]!.on ? '✓' : '✕' }} {{ stepNames[st.label] }}
+        </button>
+        <span v-else class="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[11px] font-semibold" :class="stepStyle[st.state].cls">
           <Icon v-if="stepStyle[st.state].icon === 'pause'" name="pause" :size="11" />
           <span v-else-if="stepStyle[st.state].icon" aria-hidden="true">{{ stepStyle[st.state].icon }}</span>{{ stepNames[st.label] }}
         </span>
-        {{ st.note }}
+        {{ toggles[st.label] ? (toggles[st.label]!.on ? 'when downloaded' : 'off') : st.note }}
       </span>
     </div>
     <!-- What happened to the package: downloaded → extracted → organized. -->

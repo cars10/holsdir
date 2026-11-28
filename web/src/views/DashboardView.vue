@@ -36,7 +36,12 @@ onUnmounted(() => ticks.forEach(clearInterval))
 const queue = computed(() => queueOf(live.list))
 
 const organizeDefault = ref(false)
-onMounted(async () => (organizeDefault.value = (await api.GET('/api/v1/settings')).data?.organize ?? false))
+const extractDefault = ref(false)
+onMounted(async () => {
+  const s = (await api.GET('/api/v1/settings')).data
+  organizeDefault.value = s?.organize ?? false
+  extractDefault.value = s?.extract ?? false
+})
 
 async function move(index: number, by: -1 | 1) {
   const q = queue.value
@@ -162,6 +167,7 @@ function diskTone(d: Schemas['Disk']) {
             :key="p.id"
             :pkg="p"
             :organize-default="organizeDefault"
+            :extract-default="extractDefault"
             :order="{ up: i > 0, down: i < queue.length - 1 }"
             @move="(by) => move(i, by)"
           />

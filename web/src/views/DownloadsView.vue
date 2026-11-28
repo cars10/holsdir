@@ -8,7 +8,12 @@ import { useLive } from '../stores/live'
 
 const live = useLive()
 const organizeDefault = ref(false)
-onMounted(async () => (organizeDefault.value = (await api.GET('/api/v1/settings')).data?.organize ?? false))
+const extractDefault = ref(false)
+onMounted(async () => {
+  const s = (await api.GET('/api/v1/settings')).data
+  organizeDefault.value = s?.organize ?? false
+  extractDefault.value = s?.extract ?? false
+})
 const filter = ref<'unfinished' | 'all' | 'active' | 'finished' | 'attention'>('unfinished')
 
 const groups = computed(() => {
@@ -69,6 +74,7 @@ const tabs = [
       :key="p.id"
       :pkg="p"
       :organize-default="organizeDefault"
+      :extract-default="extractDefault"
       :order="filter === 'unfinished' ? { up: i > 0, down: i < shown.length - 1 } : undefined"
       @move="(by) => move(i, by)"
     />
