@@ -154,9 +154,6 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
             <Icon name="edit" :size="15" />
           </button>
         </div>
-        <div class="num truncate text-xs text-muted" :title="`${downloadDir}/${pkg.dir_name}`">
-          {{ pkg.files.length }} file{{ pkg.files.length === 1 ? '' : 's' }} · {{ bytes(size) }} → {{ downloadDir ? `${downloadDir}/` : '' }}{{ pkg.dir_name }}
-        </div>
         <!-- Visible while collapsed: are the links alive, and where from. -->
         <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           <span class="inline-flex items-center gap-1.5 font-medium" :class="online.cls"><span class="size-2 rounded-full" :class="online.dot" />{{ online.text }}</span>
@@ -168,6 +165,7 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
           >
             {{ checking ? 'Checking…' : 'Check again' }}
           </button>
+          <span class="num text-muted">{{ bytes(size) }}</span>
           <span v-for="h in hosterSummary" :key="h.name" class="inline-flex items-center gap-1.5 text-muted">
             <HosterIcon :url="h.url" />{{ h.name }}<span v-if="hosterSummary.length > 1" class="num text-faint">×{{ h.count }}</span>
           </span>
@@ -179,6 +177,9 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
     </div>
 
     <!-- Settings for this package, when opened. -->
+    <div v-if="open" class="num truncate px-4 pt-2 pl-[68px] text-xs text-muted" :title="`${downloadDir}/${pkg.dir_name}`">
+      → {{ downloadDir ? `${downloadDir}/` : '' }}{{ pkg.dir_name }}
+    </div>
     <div v-if="open" class="flex flex-wrap items-center gap-2 px-4 pt-2 pl-[68px]">
       <button type="button" :class="[chip, organizes ? 'bg-accent/12 text-accent' : chipOff]" :aria-pressed="organizes" title="Organize into the media library when finished" @click="patch({ organize: !organizes })">
         {{ organizes ? '✓' : '✕' }} Organize
@@ -211,17 +212,17 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
     <div v-if="!open" class="pb-3" />
 
     <ul v-if="open" class="pt-1 pb-2">
-      <li v-for="f in pkg.files" :key="f.id" class="group grid grid-cols-[16px_8px_110px_minmax(0,1fr)_auto_24px] items-center gap-2.5 px-4 py-1 pl-[68px] text-[12.5px] hover:bg-panel-2">
-        <input type="checkbox" class="accent-accent" :checked="picked.has(f.id)" :aria-label="`Select ${f.name}`" @change="pick(f.id, ($event.target as HTMLInputElement).checked)" />
+      <li v-for="f in pkg.files" :key="f.id" class="group grid grid-cols-[16px_8px_110px_minmax(0,1fr)_auto_24px] items-center gap-2.5 px-4 py-1 pl-[68px] text-[12.5px] cursor-pointer hover:bg-panel-2" @click="pick(f.id, !picked.has(f.id))">
+        <input type="checkbox" class="accent-accent" :checked="picked.has(f.id)" :aria-label="`Select ${f.name}`" @click.stop @change="pick(f.id, ($event.target as HTMLInputElement).checked)" />
         <span v-if="live.checking.has(f.id)" class="size-2 animate-pulse rounded-full bg-faint" title="checking…" />
         <span v-else class="size-2 rounded-full" :class="onlineDot(f.online)" :title="f.online === false ? 'offline' : f.online ? 'online' : 'not checked'" />
         <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted"><HosterIcon :url="f.url" /><span class="truncate">{{ f.hoster }}</span></span>
         <span class="flex min-w-0 items-center gap-1.5">
           <span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span>
-          <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint hover:text-accent" :title="f.url" :aria-label="`Open link for ${f.name}`"><Icon name="external" :size="13" /></a>
+          <a :href="f.url" target="_blank" @click.stop rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint hover:text-accent" :title="f.url" :aria-label="`Open link for ${f.name}`"><Icon name="external" :size="13" /></a>
         </span>
         <span class="num text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
-        <button class="rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-red focus-visible:opacity-100" :aria-label="`Remove ${f.name}`" title="Remove link" @click="removeLinks([f.id])">✕</button>
+        <button class="rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-red focus-visible:opacity-100" :aria-label="`Remove ${f.name}`" title="Remove link" @click.stop="removeLinks([f.id])">✕</button>
       </li>
     </ul>
   </div>

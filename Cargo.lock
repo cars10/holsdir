@@ -885,6 +885,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "cbc",
+ "hex",
  "percent-encoding",
  "regex",
  "reqwest",

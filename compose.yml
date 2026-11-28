@@ -10,8 +10,11 @@ services:
     environment:
       HOLSDIR_DATA_DIR: /data
       HOLSDIR_LOG: info,holsdir=debug
+      HOLSDIR_CLICKNLOAD_BIND: 0.0.0.0:9666
     ports:
       - "8080:8080"
+      # Click'n'Load: loopback only, it has no authentication.
+      - "127.0.0.1:9666:9666"
     volumes:
       - .:/app
       - cargo-registry:/usr/local/cargo/registry

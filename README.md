@@ -10,7 +10,7 @@ A fast, lightweight, self-hosted download manager for share hosters. Rust backen
 
 ```sh
 docker build -t holsdir .
-docker run -d -p 8080:8080 -v holsdir-data:/data -v /path/to/downloads:/data/downloads holsdir
+docker run -d -p 8080:8080 -p 127.0.0.1:9666:9666 -v holsdir-data:/data -v /path/to/downloads:/data/downloads holsdir
 docker logs <container>   # shows the one-time setup token
 ```
 
@@ -27,6 +27,8 @@ Bootstrap settings come from environment variables, which override an optional `
 | `HOLSDIR_WEBUI` | `enabled` | `disabled` serves only the API |
 | `HOLSDIR_AUTH` | `enabled` | `disabled` only behind an authenticating reverse proxy |
 | `HOLSDIR_LOG` | `info` | Log filter, e.g. `info,holsdir=debug` |
+| `HOLSDIR_CLICKNLOAD` | `enabled` | Click'n'Load listener (see below) |
+| `HOLSDIR_CLICKNLOAD_BIND` | `127.0.0.1:9666` (`0.0.0.0:9666` in Docker) | Click'n'Load listen address |
 
 ## Hosters and accounts
 
@@ -38,6 +40,8 @@ Bootstrap settings come from environment variables, which override an optional `
 Downloads are routed premium account → debrid → free mode. Accounts are checked when added and every 6 hours; credentials are encrypted with a key stored outside the database (`HOLSDIR_SECRET_KEY`, `HOLSDIR_SECRET_KEY_FILE`, or `<data dir>/secret.key` — back it up with the database).
 
 Added links are checked and grouped into packages in a staging area (Add links page) until confirmed; enable *auto confirm* in Settings or pass `autostart: true` to skip that. DLC containers can be uploaded there too.
+
+**Click'n'Load**: link sites with a Click'n'Load button send their links to holsdir as they would to JDownloader (plain, encrypted v2, and DLC). Sites post to `127.0.0.1:9666` *in your browser*, so holsdir must be reachable there: run it on the same machine, or forward the port from the machine holsdir runs on (`ssh -NL 9666:localhost:9666 server`). Click'n'Load has no authentication, so its links always land in the staging area and never start on their own, even with *auto confirm*. Keep the port on loopback; if JDownloader already holds it, holsdir logs a warning and runs without it.
 
 ## Extraction and hooks
 

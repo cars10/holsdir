@@ -12,6 +12,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Serialize;
 
+pub mod cnl;
 pub mod dlc;
 mod html;
 pub mod plugins;

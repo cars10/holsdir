@@ -29,6 +29,9 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub webui: Toggle,
     pub auth: Toggle,
+    /// Click'n'Load listener for link sites; they post to 127.0.0.1:9666 in the browser.
+    pub clicknload: Toggle,
+    pub clicknload_bind: SocketAddr,
     pub update_channel: String,
     pub log: String,
 }
@@ -40,6 +43,9 @@ impl Default for Config {
             data_dir: "./data".into(),
             webui: Toggle::Enabled,
             auth: Toggle::Enabled,
+            clicknload: Toggle::Enabled,
+            // Loopback only: the protocol has no authentication.
+            clicknload_bind: ([127, 0, 0, 1], 9666).into(),
             update_channel: "off".into(),
             log: "info".into(),
         }

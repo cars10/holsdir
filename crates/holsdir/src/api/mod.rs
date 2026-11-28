@@ -9,6 +9,7 @@ use utoipa_scalar::{Scalar, Servable};
 
 mod accounts;
 pub mod auth;
+pub mod clicknload;
 mod error;
 mod extraction;
 mod packages;

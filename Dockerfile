@@ -27,10 +27,13 @@ RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.li
     && chown holsdir:holsdir /data
 COPY --from=build /src/target/release/holsdir /usr/local/bin/holsdir
 USER holsdir
+# Click'n'Load listens on all container interfaces; publish it on the host's loopback only
+# (-p 127.0.0.1:9666:9666), since the protocol has no authentication.
 ENV HOLSDIR_DATA_DIR=/data \
-    HOLSDIR_CONFIG=/data/config.toml
+    HOLSDIR_CONFIG=/data/config.toml \
+    HOLSDIR_CLICKNLOAD_BIND=0.0.0.0:9666
 # Downloads go to /data/downloads unless another folder is set under Settings → Downloads.
 VOLUME ["/data"]
-EXPOSE 8080
+EXPOSE 8080 9666
 HEALTHCHECK --interval=30s --timeout=5s CMD ["holsdir", "health"]
 ENTRYPOINT ["holsdir"]

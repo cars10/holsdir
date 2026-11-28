@@ -53,6 +53,10 @@ async fn serve() -> anyhow::Result<()> {
         .context("opening database")?;
     let bind = config.bind;
     let webui = config.webui.is_enabled();
+    let clicknload = config
+        .clicknload
+        .is_enabled()
+        .then_some(config.clicknload_bind);
     let vault = holsdir::db::vault::Vault::load_or_create(&config.data_dir)
         .context("loading secret key")?;
     // Used until a download folder is set in the settings.
@@ -63,6 +67,9 @@ async fn serve() -> anyhow::Result<()> {
         .context("starting download engine")?;
     let state = holsdir::api::AppState::new(db, config, engine.clone()).await?;
     let shutdown = state.shutdown.clone();
+    if let Some(addr) = clicknload {
+        spawn_clicknload(addr, engine.clone(), shutdown.clone()).await;
+    }
 
     let mut app = holsdir::api::router(state);
     if webui {
@@ -83,6 +90,30 @@ async fn serve() -> anyhow::Result<()> {
     engine.shutdown().await;
     tracing::info!("shut down");
     Ok(())
+}
+
+/// Not fatal when the port is taken (e.g. by JDownloader): holsdir runs without it.
+async fn spawn_clicknload(
+    addr: std::net::SocketAddr,
+    engine: holsdir::engine::Engine,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(err) => {
+            tracing::warn!("click'n'load disabled: binding {addr}: {err}");
+            return;
+        }
+    };
+    tracing::info!(%addr, "click'n'load listening");
+    let app = holsdir::api::clicknload::router(engine);
+    tokio::spawn(async move {
+        let serve = axum::serve(listener, app)
+            .with_graceful_shutdown(async move { shutdown.cancelled().await });
+        if let Err(err) = serve.await {
+            tracing::warn!("click'n'load stopped: {err}");
+        }
+    });
 }
 
 fn health() -> anyhow::Result<()> {
