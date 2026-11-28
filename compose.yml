@@ -14,7 +14,7 @@ services:
     ports:
       - "8080:8080"
       # Click'n'Load: loopback only, it has no authentication.
-      - "127.0.0.1:9666:9666"
+      - "12345:9666"
     volumes:
       - .:/app
       - cargo-registry:/usr/local/cargo/registry

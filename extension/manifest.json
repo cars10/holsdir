@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "holsdir Click'n'Load",
+  "version": "1.0",
+  "description": "Forwards Click'n'Load (127.0.0.1:9666) to holsdir on another machine.",
+  "permissions": [
+    "declarativeNetRequest",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
+  },
+  "action": {
+    "default_popup": "options.html"
+  }
+}

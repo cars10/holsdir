@@ -1,0 +1,1 @@
+window.jdownloader = true

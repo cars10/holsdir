@@ -43,6 +43,8 @@ Added links are checked and grouped into packages in a staging area (Add links p
 
 **Click'n'Load**: link sites with a Click'n'Load button send their links to holsdir as they would to JDownloader (plain, encrypted v2, and DLC). Sites post to `127.0.0.1:9666` *in your browser*, so holsdir must be reachable there: run it on the same machine, or forward the port from the machine holsdir runs on (`ssh -NL 9666:localhost:9666 server`). Click'n'Load has no authentication, so its links always land in the staging area and never start on their own, even with *auto confirm*. Keep the port on loopback; if JDownloader already holds it, holsdir logs a warning and runs without it.
 
+Without port forwarding, the Chrome extension in `extension/` redirects `127.0.0.1:9666` to holsdir on another machine: load it unpacked (`chrome://extensions`, developer mode), click its icon and enter e.g. `http://192.168.1.10:9666`. holsdir's port must then be published on the LAN (`-p 9666:9666`), which lets anyone on that network stage links.
+
 ## Extraction and hooks
 
 Archives (multi-part RAR, split 7z/zip, single archives) are extracted as soon as all their parts are downloaded, archives inside archives too (default depth 5). Passwords are tried in this order: the package password, then the global list (Settings → Extraction), most recently successful first. Archive parts are deleted afterwards (or kept / moved to `.trash`). Archives with paths escaping the package folder are refused.
