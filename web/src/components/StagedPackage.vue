@@ -1,0 +1,170 @@
+<script setup lang="ts">
+// One staged package on the Add links page: review and edit before it starts.
+import { computed, nextTick, ref, watch } from 'vue'
+import { api, errorMessage, type Schemas } from '../api/client'
+import { bytes } from '../format'
+import HosterIcon from './HosterIcon.vue'
+import Icon from './Icon.vue'
+
+type Package = Schemas['PackageView']
+
+const props = defineProps<{ pkg: Package; downloadDir: string; organizeDefault: boolean; extractDefault: boolean; selected: boolean }>()
+const emit = defineEmits<{ 'update:selected': [value: boolean] }>()
+
+const error = ref<string | null>(null)
+const size = computed(() => props.pkg.files.reduce((s, f) => s + (f.size ?? 0), 0))
+const organizes = computed(() => props.pkg.organize ?? props.organizeDefault)
+const extracts = computed(() => props.pkg.extract ?? props.extractDefault)
+const offline = computed(() => props.pkg.files.filter((f) => f.online === false))
+const hosters = computed(() => [...new Set(props.pkg.files.map((f) => f.hoster))])
+
+async function run(p: Promise<{ error?: unknown }>) {
+  const { error: err } = await p
+  error.value = err ? errorMessage(err) : null
+}
+
+const patch = (body: Schemas['UpdatePackage']) => run(api.PATCH('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id } }, body }))
+
+// --- Rename: click the name or the pencil, Enter saves, Escape cancels.
+const editing = ref(false)
+const nameDraft = ref('')
+const nameInput = ref<HTMLInputElement | null>(null)
+async function startRename() {
+  nameDraft.value = props.pkg.name
+  editing.value = true
+  await nextTick()
+  nameInput.value?.select()
+}
+async function rename() {
+  editing.value = false
+  const name = nameDraft.value.trim()
+  if (name && name !== props.pkg.name) await patch({ name })
+}
+
+// --- Password: saved when the field loses focus or on Enter.
+const password = ref(props.pkg.password ?? '')
+watch(
+  () => props.pkg.password,
+  (v) => (password.value = v ?? ''),
+)
+async function savePassword() {
+  if (password.value !== (props.pkg.password ?? '')) await patch({ password: password.value })
+}
+
+// --- Links: select some to split them off or remove them.
+const picked = ref(new Set<string>())
+watch(
+  () => props.pkg.files.map((f) => f.id).join(),
+  () => (picked.value = new Set([...picked.value].filter((id) => props.pkg.files.some((f) => f.id === id)))),
+)
+function pick(id: string, on: boolean) {
+  const next = new Set(picked.value)
+  if (on) next.add(id)
+  else next.delete(id)
+  picked.value = next
+}
+
+const removeLinks = (ids: string[]) => run(api.POST('/api/v1/links/remove', { body: { ids } }))
+const splitOff = (ids: string[], name: string) => run(api.POST('/api/v1/links/move', { body: { ids, new_name: name } }))
+
+async function splitPicked() {
+  await splitOff([...picked.value], `${props.pkg.name} (2)`)
+  picked.value = new Set()
+}
+
+// The biggest hoster group stays; every other hoster gets its own package.
+async function splitByHoster() {
+  const groups = hosters.value.map((h) => props.pkg.files.filter((f) => f.hoster === h)).sort((a, b) => b.length - a.length)
+  for (const g of groups.slice(1)) await splitOff(g.map((f) => f.id), `${props.pkg.name} (${g[0]!.hoster})`)
+}
+
+const confirm = (start: boolean) => run(api.POST('/api/v1/packages/{id}/confirm', { params: { path: { id: props.pkg.id }, query: { start } } }))
+const discard = () => run(api.DELETE('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id }, query: { delete_files: false } } }))
+
+function onlineDot(online: boolean | null | undefined) {
+  if (online === true) return 'bg-accent'
+  if (online === false) return 'bg-red'
+  return 'bg-faint'
+}
+
+const chip = 'inline-flex h-[24px] items-center gap-1 rounded-full px-2.5 text-[11.5px] font-semibold'
+const chipOff = 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset'
+const linkBtn = 'text-xs font-medium text-muted hover:text-text'
+</script>
+
+<template>
+  <div class="border-t border-line">
+    <div class="flex items-start gap-3 px-4 pt-3">
+      <input type="checkbox" class="mt-1 accent-accent" :checked="selected" :aria-label="`Select ${pkg.name} for merging`" @change="emit('update:selected', ($event.target as HTMLInputElement).checked)" />
+      <div class="min-w-0 flex-1">
+        <input
+          v-if="editing"
+          ref="nameInput"
+          v-model="nameDraft"
+          class="input h-[30px] font-semibold"
+          :aria-label="`New name for ${pkg.name}`"
+          @keydown.enter.prevent="rename"
+          @keydown.esc="editing = false"
+          @blur="rename"
+        />
+        <button v-else class="group flex max-w-full items-center gap-2 text-left" title="Rename" @click="startRename">
+          <span class="truncate text-[14px] font-semibold">{{ pkg.name }}</span>
+          <span class="grid size-6 shrink-0 place-items-center rounded-md text-muted group-hover:bg-panel-2 group-hover:text-accent">
+            <Icon name="edit" :size="15" />
+          </span>
+        </button>
+        <div class="num truncate text-xs text-muted" :title="`${downloadDir}/${pkg.dir_name}`">
+          {{ pkg.files.length }} file{{ pkg.files.length === 1 ? '' : 's' }} · {{ bytes(size) }} → {{ downloadDir ? `${downloadDir}/` : '' }}{{ pkg.dir_name }}
+        </div>
+      </div>
+      <button class="btn h-[30px] px-2.5" title="Add to Downloads paused" @click="confirm(false)">Add</button>
+      <button class="btn h-[30px] px-2.5" @click="confirm(true)">Start</button>
+      <button class="btn h-[30px] px-2 text-muted" :aria-label="`Discard ${pkg.name}`" title="Discard" @click="discard"><Icon name="trash" :size="14" /></button>
+    </div>
+
+    <!-- Settings for this package. -->
+    <div class="flex flex-wrap items-center gap-2 px-4 pt-2 pl-10">
+      <button type="button" :class="[chip, organizes ? 'bg-accent/12 text-accent' : chipOff]" :aria-pressed="organizes" title="Organize into the media library when finished" @click="patch({ organize: !organizes })">
+        {{ organizes ? '✓' : '✕' }} Organize
+      </button>
+      <button type="button" :class="[chip, extracts ? 'bg-violet/12 text-violet' : chipOff]" :aria-pressed="extracts" title="Extract archives" @click="patch({ extract: !extracts })">
+        {{ extracts ? '✓' : '✕' }} Extract
+      </button>
+      <input
+        v-model="password"
+        class="input num h-[26px] w-48 text-xs"
+        placeholder="archive password"
+        autocomplete="off"
+        :aria-label="`Archive password for ${pkg.name}`"
+        @keydown.enter.prevent="savePassword"
+        @blur="savePassword"
+      />
+    </div>
+
+    <!-- Package-wide link actions, shown only when they apply. -->
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pt-2 pl-10">
+      <button v-if="hosters.length > 1" :class="linkBtn" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
+      <button v-if="offline.length" :class="linkBtn" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
+      <template v-if="picked.size">
+        <span class="text-xs text-text">{{ picked.size }} selected:</span>
+        <button :class="linkBtn" :disabled="picked.size === pkg.files.length" @click="splitPicked">Split into new package</button>
+        <button :class="[linkBtn, 'hover:text-red']" @click="removeLinks([...picked])">Remove</button>
+      </template>
+    </div>
+    <p v-if="error" class="px-4 pt-2 pl-10 text-xs text-red" role="alert">{{ error }}</p>
+
+    <ul class="pt-1 pb-2">
+      <li v-for="f in pkg.files" :key="f.id" class="group grid grid-cols-[16px_8px_110px_minmax(0,1fr)_auto_24px] items-center gap-2.5 px-4 py-1 pl-10 text-[12.5px] hover:bg-panel-2">
+        <input type="checkbox" class="accent-accent" :checked="picked.has(f.id)" :aria-label="`Select ${f.name}`" @change="pick(f.id, ($event.target as HTMLInputElement).checked)" />
+        <span class="size-2 rounded-full" :class="onlineDot(f.online)" :title="f.online === false ? 'offline' : f.online ? 'online' : 'not checked'" />
+        <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted"><HosterIcon :url="f.url" /><span class="truncate">{{ f.hoster }}</span></span>
+        <span class="flex min-w-0 items-center gap-1.5">
+          <span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span>
+          <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint hover:text-accent" :title="f.url" :aria-label="`Open link for ${f.name}`"><Icon name="external" :size="13" /></a>
+        </span>
+        <span class="num text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
+        <button class="rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-red focus-visible:opacity-100" :aria-label="`Remove ${f.name}`" title="Remove link" @click="removeLinks([f.id])">✕</button>
+      </li>
+    </ul>
+  </div>
+</template>

@@ -140,6 +140,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/links/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Moves links between staged packages: split some off into a new package, or merge them
+         *     into another. Packages left without links are removed.
+         */
+        post: operations["move_links"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/links/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Removes links from staged packages. A package left without links is removed too. */
+        post: operations["remove_links"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/log": {
         parameters: {
             query?: never;
@@ -717,6 +754,20 @@ export interface components {
         LoginRequest: {
             password: string;
         };
+        MoveLinks: {
+            /** @description File ids; their packages must still be staged. */
+            ids: string[];
+            /**
+             * @description ... or the name of a new package (split); it takes password and settings from the
+             *     package of the first link.
+             */
+            new_name?: string | null;
+            /**
+             * Format: uuid
+             * @description Staged package to move them into (merge) ...
+             */
+            package_id?: string | null;
+        };
         /** @description A file organizing moved into the media library. */
         MoveView: {
             /** Format: int64 */
@@ -759,6 +810,8 @@ export interface components {
             /** @description What organizing did, or why it failed. */
             organize_note?: string | null;
             organize_status?: null | components["schemas"]["OrganizeStatus"];
+            /** @description Archive password tried first when extracting. */
+            password?: string | null;
             /** Format: int64 */
             priority: number;
             /** @description Waiting in the link grabber for confirmation. */
@@ -791,6 +844,10 @@ export interface components {
         Rejected: {
             reason: string;
             url: string;
+        };
+        RemoveLinks: {
+            /** @description File ids; their packages must still be staged. */
+            ids: string[];
         };
         /** @description A rendered example path, or why the template is invalid. */
         Rendered: {
@@ -1284,6 +1341,82 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    move_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoveLinks"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveLinks"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

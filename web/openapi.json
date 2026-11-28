@@ -352,6 +352,101 @@
         }
       }
     },
+    "/api/v1/links/move": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Moves links between staged packages: split some off into a new package, or merge them\ninto another. Packages left without links are removed.",
+        "operationId": "move_links",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveLinks"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/links/remove": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Removes links from staged packages. A package left without links is removed too.",
+        "operationId": "remove_links",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveLinks"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/log": {
       "get": {
         "tags": [
@@ -2075,6 +2170,37 @@
           }
         }
       },
+      "MoveLinks": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "File ids; their packages must still be staged."
+          },
+          "new_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "... or the name of a new package (split); it takes password and settings from the\npackage of the first link."
+          },
+          "package_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Staged package to move them into (merge) ..."
+          }
+        }
+      },
       "MoveView": {
         "type": "object",
         "description": "A file organizing moved into the media library.",
@@ -2218,6 +2344,13 @@
               }
             ]
           },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Archive password tried first when extracting."
+          },
           "priority": {
             "type": "integer",
             "format": "int64"
@@ -2327,6 +2460,22 @@
           },
           "url": {
             "type": "string"
+          }
+        }
+      },
+      "RemoveLinks": {
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "File ids; their packages must still be staged."
           }
         }
       },

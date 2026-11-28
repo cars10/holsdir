@@ -273,7 +273,7 @@ impl Engine {
         Ok(out)
     }
 
-    async fn unique_dir_name(&self, base: &str) -> Result<String, EngineError> {
+    pub(crate) async fn unique_dir_name(&self, base: &str) -> Result<String, EngineError> {
         let e = &self.inner;
         for i in 1.. {
             let candidate = if i == 1 {

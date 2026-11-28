@@ -97,7 +97,7 @@ export const stepStyle: Record<StepState, { icon: string; cls: string }> = {
   done: { icon: '✓', cls: 'bg-accent/12 text-accent' },
   running: { icon: '↻', cls: 'bg-blue/12 text-blue' },
   waiting: { icon: '…', cls: 'bg-amber/12 text-amber' },
-  paused: { icon: '‖', cls: 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset' },
+  paused: { icon: 'pause', cls: 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset' },
   warn: { icon: '!', cls: 'bg-amber/12 text-amber' },
   failed: { icon: '✕', cls: 'bg-red/12 text-red' },
   skipped: { icon: '', cls: 'text-faint ring-1 ring-line-2 ring-inset' },

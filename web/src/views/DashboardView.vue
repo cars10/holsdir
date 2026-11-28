@@ -6,6 +6,7 @@ import HosterIcon from '../components/HosterIcon.vue'
 import Icon from '../components/Icon.vue'
 import { ago, bytes, duration } from '../format'
 import { barClass, packageState, toneClass } from '../packageState'
+import { queueOf, swapInQueue } from '../queue'
 import { useLive } from '../stores/live'
 
 type Package = Schemas['PackageView']
@@ -31,7 +32,7 @@ onMounted(() => {
 onUnmounted(() => ticks.forEach(clearInterval))
 
 // --- Up next: unfinished packages in download order (live.list is sorted like the scheduler).
-const queue = computed(() => live.list.filter((p) => !p.staged && !p.finished_at))
+const queue = computed(() => queueOf(live.list))
 
 function progress(p: Package) {
   const sized = p.files.filter((f) => f.size != null)
@@ -45,17 +46,9 @@ async function toggle(p: Package) {
   await api.POST(path, { params: { path: { id: p.id } } })
 }
 
-// Moving renumbers the whole queue (n..1) so the order is total; new packages arrive at 0, i.e. last.
 async function move(index: number, by: -1 | 1) {
-  const order = [...queue.value]
-  const [p] = order.splice(index, 1)
-  order.splice(index + by, 0, p!)
-  await Promise.all(
-    order.map((q, i) => {
-      const priority = order.length - i
-      return q.priority === priority ? null : api.PATCH('/api/v1/packages/{id}', { params: { path: { id: q.id } }, body: { priority } })
-    }),
-  )
+  const q = queue.value
+  await swapInQueue(q, q[index]!.id, q[index + by]!.id)
 }
 
 // --- Needs attention

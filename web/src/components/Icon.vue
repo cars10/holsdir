@@ -14,6 +14,8 @@ const paths = {
   copy: 'M8 8h12v12H8zM4 16V4h12',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
+  pause: 'M9 6v12M15 6v12',
+  edit: 'M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4',
   archive: 'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
 } as const
 

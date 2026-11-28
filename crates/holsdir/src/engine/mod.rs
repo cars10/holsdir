@@ -4,6 +4,7 @@
 
 mod accounts;
 mod bucket;
+mod edit;
 mod error;
 pub mod extract;
 mod hooks;
@@ -365,8 +366,13 @@ impl Engine {
         if name.is_empty() {
             return Err(EngineError::Invalid("name must not be empty".into()));
         }
-        if !db::rename_package(&self.inner.db, id, name).await? {
-            return Err(EngineError::NotFound);
+        let p = self.package(id).await?;
+        db::rename_package(&self.inner.db, id, name).await?;
+        // Nothing on disk yet: the download folder follows the new name.
+        let base = http::sanitize(name);
+        if p.staged && base != p.dir_name {
+            let dir_name = self.unique_dir_name(&base).await?;
+            db::set_dir_name(&self.inner.db, id, &dir_name).await?;
         }
         self.inner.emit_package(id).await;
         Ok(())

@@ -449,3 +449,80 @@ async fn plugin_connection_limit_applies() {
         "FakeHoster allows 2 connections; settings allow 8"
     );
 }
+
+#[tokio::test]
+async fn edit_staged_packages() {
+    let (env, _) = Env::new("edit", Ok(()), "").await;
+    let packages = env
+        .add(
+            &[
+                "https://fake.host/100/Show.part1.rar",
+                "https://fake.host/100/Show.part2.rar",
+                "https://fake.host/100/Show.part3.rar",
+                "https://fake.host/100/other.zip",
+            ],
+            false,
+        )
+        .await;
+    let (show, other) = (&packages[0], &packages[1]);
+    assert_eq!((show.name.as_str(), show.files.len()), ("Show", 3));
+
+    // Rename and password; the folder follows the name while nothing is on disk.
+    env.engine
+        .rename_package(&show.id, "Renamed")
+        .await
+        .unwrap();
+    env.engine.set_password(&show.id, Some("pw")).await.unwrap();
+    let show = env.engine.package(&show.id).await.unwrap();
+    assert_eq!(
+        (show.dir_name.as_str(), show.password.as_deref()),
+        ("Renamed", Some("pw"))
+    );
+
+    // Split one link into a new package: it takes over the password.
+    let part3 = show.files[2].id.clone();
+    let split = env
+        .engine
+        .move_files(&[part3], None, Some("Split"))
+        .await
+        .unwrap();
+    assert!(split.staged);
+    assert_eq!(
+        (split.files.len(), split.password.as_deref()),
+        (1, Some("pw"))
+    );
+    assert_eq!(env.engine.package(&show.id).await.unwrap().files.len(), 2);
+
+    // Merge: all of `other` into the renamed package; the emptied one goes away.
+    let ids: Vec<String> = other.files.iter().map(|f| f.id.clone()).collect();
+    let merged = env
+        .engine
+        .move_files(&ids, Some(&show.id), None)
+        .await
+        .unwrap();
+    assert_eq!(merged.files.len(), 3);
+    assert!(env.engine.package(&other.id).await.is_err());
+
+    // Removing a package's last link removes the package.
+    let last = split.files[0].id.clone();
+    env.engine.remove_files(&[last]).await.unwrap();
+    assert!(env.engine.package(&split.id).await.is_err());
+
+    // Once started, links stay as they are.
+    env.engine.confirm_package(&show.id, false).await.unwrap();
+    let first = merged.files[0].id.clone();
+    assert!(
+        env.engine
+            .remove_files(std::slice::from_ref(&first))
+            .await
+            .is_err()
+    );
+    assert!(
+        env.engine
+            .move_files(&[first], None, Some("x"))
+            .await
+            .is_err()
+    );
+    let unknown = "00000000-0000-7000-8000-000000000000".to_string();
+    assert!(env.engine.remove_files(&[unknown]).await.is_err());
+}

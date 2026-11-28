@@ -58,6 +58,8 @@ pub struct PackageView {
     pub name: String,
     /// Directory name below the download dir.
     pub dir_name: String,
+    /// Archive password tried first when extracting.
+    pub password: Option<String>,
     pub priority: i64,
     pub created_at: i64,
     /// Set once every file is done and the package was moved out of `.incomplete`.

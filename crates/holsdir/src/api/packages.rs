@@ -22,6 +22,8 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(resume_package))
         .routes(routes!(redownload_package))
         .routes(routes!(organize_package))
+        .routes(routes!(remove_links))
+        .routes(routes!(move_links))
 }
 
 /// All packages with their files.
@@ -244,4 +246,51 @@ async fn organize_package(
 ) -> ApiResult<StatusCode> {
     state.engine.organize_package(&id.to_string()).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct RemoveLinks {
+    /// File ids; their packages must still be staged.
+    pub ids: Vec<Uuid>,
+}
+
+/// Removes links from staged packages. A package left without links is removed too.
+#[utoipa::path(post, path = "/links/remove", tag = "packages", request_body = RemoveLinks,
+    responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
+async fn remove_links(
+    State(state): State<AppState>,
+    Json(req): Json<RemoveLinks>,
+) -> ApiResult<StatusCode> {
+    let ids: Vec<String> = req.ids.iter().map(Uuid::to_string).collect();
+    state.engine.remove_files(&ids).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct MoveLinks {
+    /// File ids; their packages must still be staged.
+    pub ids: Vec<Uuid>,
+    /// Staged package to move them into (merge) ...
+    pub package_id: Option<Uuid>,
+    /// ... or the name of a new package (split); it takes password and settings from the
+    /// package of the first link.
+    pub new_name: Option<String>,
+}
+
+/// Moves links between staged packages: split some off into a new package, or merge them
+/// into another. Packages left without links are removed.
+#[utoipa::path(post, path = "/links/move", tag = "packages", request_body = MoveLinks,
+    responses((status = 200, body = PackageView), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
+async fn move_links(
+    State(state): State<AppState>,
+    Json(req): Json<MoveLinks>,
+) -> ApiResult<Json<PackageView>> {
+    let ids: Vec<String> = req.ids.iter().map(Uuid::to_string).collect();
+    let target = req.package_id.map(|u| u.to_string());
+    Ok(Json(
+        state
+            .engine
+            .move_files(&ids, target.as_deref(), req.new_name.as_deref())
+            .await?,
+    ))
 }

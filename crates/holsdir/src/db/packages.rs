@@ -8,7 +8,7 @@ use crate::new_id;
 
 const FILE_COLS: &str = "id, package_id, url, hoster, name, size, bytes_done, status, resumable, retries, \
                          retry_at, error, online, route";
-const PACKAGE_COLS: &str = "id, name, dir_name, priority, created_at, finished_at, staged, extract, organize, \
+const PACKAGE_COLS: &str = "id, name, dir_name, password, priority, created_at, finished_at, staged, extract, organize, \
                             organize_status, organize_note, download_path, folder_removed";
 const MOVE_COLS: &str = "package_id, source, target, size, unsorted, created_at";
 
@@ -293,6 +293,54 @@ pub async fn set_file_check(
 pub async fn set_route(db: &SqlitePool, id: &str, route: &str) -> sqlx::Result<()> {
     sqlx::query("UPDATE files SET route = ? WHERE id = ?")
         .bind(route)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// The package of each file id that exists: (file id, package id).
+pub async fn file_packages(db: &SqlitePool, ids: &[String]) -> sqlx::Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for id in ids {
+        if let Some(pkg) = sqlx::query_scalar("SELECT package_id FROM files WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+        {
+            out.push((id.clone(), pkg));
+        }
+    }
+    Ok(out)
+}
+
+/// Moves files to another package, keeping their order behind its existing files.
+pub async fn move_files(db: &SqlitePool, ids: &[String], to: &str) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    for id in ids {
+        sqlx::query("UPDATE files SET package_id = ? WHERE id = ?")
+            .bind(to)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
+}
+
+pub async fn delete_files(db: &SqlitePool, ids: &[String]) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    for id in ids {
+        sqlx::query("DELETE FROM files WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
+}
+
+pub async fn set_dir_name(db: &SqlitePool, id: &str, dir_name: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE packages SET dir_name = ? WHERE id = ?")
+        .bind(dir_name)
         .bind(id)
         .execute(db)
         .await?;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
-import HosterIcon from '../components/HosterIcon.vue'
+import StagedPackage from '../components/StagedPackage.vue'
 import Icon from '../components/Icon.vue'
 import { bytes } from '../format'
 import { useLive } from '../stores/live'
@@ -29,16 +29,26 @@ onMounted(async () => {
 })
 
 // A staged package's own choice, else the global setting.
-const organizes = (p: Schemas['PackageView']) => p.organize ?? globalOrganize.value
-const extracts = (p: Schemas['PackageView']) => p.extract ?? extractOn.value
-
-async function toggleExtract(p: Schemas['PackageView']) {
-  await api.PATCH('/api/v1/packages/{id}', { params: { path: { id: p.id } }, body: { extract: !extracts(p) } })
+// Packages ticked for merging; the first one (in list order) receives the links.
+const selected = ref(new Set<string>())
+function select(id: string, on: boolean) {
+  const next = new Set(selected.value)
+  if (on) next.add(id)
+  else next.delete(id)
+  selected.value = next
+}
+const mergeable = computed(() => staged.value.filter((p) => selected.value.has(p.id)))
+const mergeError = ref<string | null>(null)
+async function merge() {
+  const [target, ...rest] = mergeable.value
+  if (!target) return
+  const ids = rest.flatMap((p) => p.files.map((f) => f.id))
+  const { error: err } = await api.POST('/api/v1/links/move', { body: { ids, package_id: target.id } })
+  mergeError.value = err ? errorMessage(err) : null
+  if (!err) selected.value = new Set([target.id])
 }
 
-async function toggleOrganize(p: Schemas['PackageView']) {
-  await api.PATCH('/api/v1/packages/{id}', { params: { path: { id: p.id } }, body: { organize: !organizes(p) } })
-}
+
 const error = ref<string | null>(null)
 const busy = ref(false)
 const rejected = ref<Schemas['Rejected'][]>([])
@@ -108,15 +118,7 @@ async function confirmAll(start: boolean) {
   for (const p of staged.value) await confirm(p.id, start)
 }
 
-async function discard(id: string) {
-  await api.DELETE('/api/v1/packages/{id}', { params: { path: { id }, query: { delete_files: false } } })
-}
 
-function onlineDot(online: boolean | null | undefined) {
-  if (online === true) return 'bg-accent shadow-[0_0_0_3px] shadow-accent/15'
-  if (online === false) return 'bg-red shadow-[0_0_0_3px] shadow-red/15'
-  return 'bg-faint'
-}
 </script>
 
 <template>
@@ -171,51 +173,22 @@ function onlineDot(online: boolean | null | undefined) {
     <div class="card flex flex-col self-start">
       <div class="flex items-center gap-2 px-4 pt-4 pb-3 font-semibold">
         Staged <span class="font-normal text-muted">· {{ staged.length }} package{{ staged.length === 1 ? '' : 's' }}</span>
+        <div class="flex-1" />
+        <button v-if="mergeable.length > 1" class="btn h-[28px] px-2.5 text-xs font-medium" :title="`All links into ${mergeable[0]!.name}`" @click="merge">
+          Merge {{ mergeable.length }} packages
+        </button>
       </div>
-      <div v-for="p in staged" :key="p.id" class="border-t border-line">
-        <div class="flex items-center gap-3 px-4 py-3">
-          <div class="min-w-0 flex-1">
-            <div class="truncate text-[14px] font-semibold">{{ p.name }}</div>
-            <div class="num truncate text-xs text-muted" :title="`${downloadDir}/${p.dir_name}`">
-              {{ p.files.length }} file{{ p.files.length === 1 ? '' : 's' }} → {{ downloadDir ? `${downloadDir}/` : '' }}{{ p.dir_name }}
-            </div>
-            <div class="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-semibold">
-              <button
-                type="button"
-                class="inline-flex h-[22px] items-center gap-1 rounded-full px-2"
-                :class="organizes(p) ? 'bg-accent/12 text-accent' : 'bg-panel-2 text-muted ring-1 ring-line ring-inset'"
-                :aria-pressed="organizes(p)"
-                :title="organizes(p) ? 'Will be organized into the media library — click to turn off' : 'Stays in the download folder — click to organize'"
-                @click="toggleOrganize(p)"
-              >
-                {{ organizes(p) ? '✓' : '✕' }} Organize
-              </button>
-              <button
-                type="button"
-                class="inline-flex h-[22px] items-center gap-1 rounded-full px-2"
-                :class="extracts(p) ? 'bg-violet/12 text-violet' : 'bg-panel-2 text-muted ring-1 ring-line ring-inset'"
-                :aria-pressed="extracts(p)"
-                :title="extracts(p) ? 'Archives will be extracted — click to turn off' : 'Archives stay packed — click to extract'"
-                @click="toggleExtract(p)"
-              >
-                {{ extracts(p) ? '✓' : '✕' }} Extract
-              </button>
-            </div>
-          </div>
-          <span class="num text-muted">{{ bytes(p.files.reduce((s, f) => s + (f.size ?? 0), 0)) }}</span>
-          <button class="btn h-[30px] px-2.5" title="Add to Downloads paused" @click="confirm(p.id, false)">Add</button>
-          <button class="btn h-[30px] px-2.5" @click="confirm(p.id, true)">Start</button>
-          <button class="btn h-[30px] px-2 text-muted" :aria-label="`Discard ${p.name}`" @click="discard(p.id)"><Icon name="trash" :size="14" /></button>
-        </div>
-        <ul class="pb-2">
-          <li v-for="f in p.files" :key="f.id" class="grid grid-cols-[10px_100px_1fr_auto] items-center gap-3 px-4 py-1.5 pl-6 text-[12.5px]">
-            <span class="size-2 rounded-full" :class="onlineDot(f.online)" :title="f.online === false ? 'offline' : f.online ? 'online' : 'not checked'" />
-            <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted"><HosterIcon :url="f.url" /><span class="truncate">{{ f.hoster }}</span></span>
-            <span class="flex min-w-0 items-center gap-1.5"><span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span><a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint hover:text-accent" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a></span>
-            <span class="num text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
-          </li>
-        </ul>
-      </div>
+      <p v-if="mergeError" class="px-4 pb-2 text-xs text-red" role="alert">{{ mergeError }}</p>
+      <StagedPackage
+        v-for="p in staged"
+        :key="p.id"
+        :pkg="p"
+        :download-dir="downloadDir"
+        :organize-default="globalOrganize"
+        :extract-default="extractOn"
+        :selected="selected.has(p.id)"
+        @update:selected="(on) => select(p.id, on)"
+      />
       <div v-if="!staged.length" class="border-t border-line px-4 py-10 text-center text-muted">
         Added links are checked and grouped here for review.
       </div>

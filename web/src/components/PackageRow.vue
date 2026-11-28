@@ -8,7 +8,9 @@ import HosterIcon from './HosterIcon.vue'
 import Icon from './Icon.vue'
 
 // organizeDefault: the global organize setting, for packages without their own choice.
-const props = defineProps<{ pkg: Schemas['PackageView']; organizeDefault?: boolean }>()
+// order: shows ↑/↓ to move the package in the download queue (the Unfinished tab).
+const props = defineProps<{ pkg: Schemas['PackageView']; organizeDefault?: boolean; order?: { up: boolean; down: boolean } }>()
+const emit = defineEmits<{ move: [by: -1 | 1] }>()
 const live = useLive()
 const open = ref(false)
 const menu = ref<HTMLElement | null>(null)
@@ -152,7 +154,7 @@ async function run(key: string, danger: boolean) {
 
 <template>
   <div class="border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
-    <div class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_170px_200px_160px_90px_70px_120px]">
+    <div class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_170px_200px_160px_90px_70px_175px]">
       <button class="flex min-w-0 items-center gap-2 text-left" :aria-expanded="open" @click="open = !open">
         <svg class="size-3.5 shrink-0 text-faint transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6" /></svg>
         <span class="min-w-0">
@@ -169,7 +171,8 @@ async function run(key: string, danger: boolean) {
           :class="stepStyle[st.state].cls"
           :title="`${stepNames[st.label]}: ${st.note}`"
         >
-          <span v-if="stepStyle[st.state].icon" aria-hidden="true">{{ stepStyle[st.state].icon }}</span>{{ st.label }}
+          <Icon v-if="stepStyle[st.state].icon === 'pause'" name="pause" :size="11" />
+          <span v-else-if="stepStyle[st.state].icon" aria-hidden="true">{{ stepStyle[st.state].icon }}</span>{{ st.label }}
           <span class="sr-only">: {{ st.note }}</span>
         </span>
       </span>
@@ -181,6 +184,10 @@ async function run(key: string, danger: boolean) {
       <span class="num hidden text-right md:block">{{ speed(rate) }}</span>
       <span class="num hidden text-right text-muted md:block">{{ duration(eta) }}</span>
       <div class="col-span-2 flex justify-end gap-1.5 md:col-span-1">
+        <template v-if="order">
+          <button class="btn h-[30px] w-[26px] px-0 text-muted" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)">↑</button>
+          <button class="btn h-[30px] w-[26px] px-0 text-muted" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)">↓</button>
+        </template>
         <button v-if="canToggle" class="btn h-[30px] px-2.5" @click="toggle">{{ state.active ? 'Pause' : 'Start' }}</button>
         <button class="btn h-[30px] w-[30px] px-0 text-muted" :popovertarget="`menu-${pkg.id}`" :aria-label="`Actions for ${pkg.name}`">
           <Icon name="more" :size="16" />
