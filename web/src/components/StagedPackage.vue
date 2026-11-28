@@ -176,54 +176,84 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
       <button class="btn h-[30px] px-2 text-muted" :aria-label="`Discard ${pkg.name}`" title="Discard" @click="discard"><Icon name="trash" :size="14" /></button>
     </div>
 
-    <!-- Settings for this package, when opened. -->
-    <div v-if="open" class="num truncate px-4 pt-2 pl-[68px] text-xs text-muted" :title="`${downloadDir}/${pkg.dir_name}`">
-      → {{ downloadDir ? `${downloadDir}/` : '' }}{{ pkg.dir_name }}
-    </div>
-    <div v-if="open" class="flex flex-wrap items-center gap-2 px-4 pt-2 pl-[68px]">
-      <button type="button" :class="[chip, organizes ? 'bg-accent/12 text-accent' : chipOff]" :aria-pressed="organizes" title="Organize into the media library when finished" @click="patch({ organize: !organizes })">
-        {{ organizes ? '✓' : '✕' }} Organize
-      </button>
-      <button type="button" :class="[chip, extracts ? 'bg-violet/12 text-violet' : chipOff]" :aria-pressed="extracts" title="Extract archives" @click="patch({ extract: !extracts })">
-        {{ extracts ? '✓' : '✕' }} Extract
-      </button>
-      <input
-        v-model="password"
-        class="input num h-[26px] w-48 text-xs"
-        placeholder="archive password"
-        autocomplete="off"
-        :aria-label="`Archive password for ${pkg.name}`"
-        @keydown.enter.prevent="savePassword"
-        @blur="savePassword"
-      />
-    </div>
-
-    <!-- Package-wide link actions, shown only when they apply. -->
-    <div class="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pt-2 pl-[68px]">
+    <!-- Collapsed: package-wide fixes stay reachable without opening it. -->
+    <div v-if="!open && (hosters.length > 1 || offline.length)" class="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pt-2 pl-[68px]">
       <button v-if="hosters.length > 1" :class="linkBtn" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
       <button v-if="offline.length" :class="linkBtn" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
-      <template v-if="open && picked.size">
-        <span class="text-xs text-text">{{ picked.size }} selected:</span>
-        <button :class="linkBtn" :disabled="picked.size === pkg.files.length" @click="splitPicked">Split into new package</button>
-        <button :class="[linkBtn, 'hover:text-red']" @click="removeLinks([...picked])">Remove</button>
-      </template>
     </div>
     <p v-if="error" class="px-4 pt-2 pl-[68px] text-xs text-red" role="alert">{{ error }}</p>
-    <div v-if="!open" class="pb-3" />
+    <div class="pb-3" />
 
-    <ul v-if="open" class="pt-1 pb-2">
-      <li v-for="f in pkg.files" :key="f.id" class="group grid grid-cols-[16px_8px_110px_minmax(0,1fr)_auto_24px] items-center gap-2.5 px-4 py-1 pl-[68px] text-[12.5px] cursor-pointer hover:bg-panel-2" @click="pick(f.id, !picked.has(f.id))">
-        <input type="checkbox" class="accent-accent" :checked="picked.has(f.id)" :aria-label="`Select ${f.name}`" @click.stop @change="pick(f.id, ($event.target as HTMLInputElement).checked)" />
-        <span v-if="live.checking.has(f.id)" class="size-2 animate-pulse rounded-full bg-faint" title="checking…" />
-        <span v-else class="size-2 rounded-full" :class="onlineDot(f.online)" :title="f.online === false ? 'offline' : f.online ? 'online' : 'not checked'" />
-        <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted"><HosterIcon :url="f.url" /><span class="truncate">{{ f.hoster }}</span></span>
-        <span class="flex min-w-0 items-center gap-1.5">
-          <span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span>
-          <a :href="f.url" target="_blank" @click.stop rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint hover:text-accent" :title="f.url" :aria-label="`Open link for ${f.name}`"><Icon name="external" :size="13" /></a>
-        </span>
-        <span class="num text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
-        <button class="rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-red focus-visible:opacity-100" :aria-label="`Remove ${f.name}`" title="Remove link" @click.stop="removeLinks([f.id])">✕</button>
-      </li>
-    </ul>
+    <template v-if="open">
+      <!-- Settings, labelled like the expanded rows on Downloads. -->
+      <dl class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4 gap-y-2.5 border-t border-line bg-panel-2 px-4 py-3 pl-10 text-[12.5px]">
+        <dt class="caps">Save to</dt>
+        <dd class="num min-w-0 truncate text-muted" :title="`${downloadDir}/${pkg.dir_name}`">{{ downloadDir ? `${downloadDir}/` : '' }}{{ pkg.dir_name }}</dd>
+        <dt class="caps">When done</dt>
+        <dd class="flex flex-wrap gap-2">
+          <button type="button" :class="[chip, extracts ? 'bg-violet/12 text-violet' : chipOff]" :aria-pressed="extracts" title="Extract archives" @click="patch({ extract: !extracts })">
+            {{ extracts ? '✓' : '✕' }} Extract
+          </button>
+          <button type="button" :class="[chip, organizes ? 'bg-accent/12 text-accent' : chipOff]" :aria-pressed="organizes" title="Organize into the media library when finished" @click="patch({ organize: !organizes })">
+            {{ organizes ? '✓' : '✕' }} Organize
+          </button>
+        </dd>
+        <dt class="caps"><label :for="`pw-${pkg.id}`">Password</label></dt>
+        <dd>
+          <input
+            :id="`pw-${pkg.id}`"
+            v-model="password"
+            class="input num h-[28px] w-56 max-w-full text-xs"
+            placeholder="none"
+            autocomplete="off"
+            @keydown.enter.prevent="savePassword"
+            @blur="savePassword"
+          />
+        </dd>
+      </dl>
+
+      <!-- List header: select all, and the actions that apply right now. -->
+      <div class="flex min-h-[36px] flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-4 pl-10 text-xs">
+        <label class="inline-flex items-center gap-2.5 text-muted">
+          <input
+            type="checkbox"
+            class="accent-accent"
+            :checked="picked.size === pkg.files.length"
+            :indeterminate="picked.size > 0 && picked.size < pkg.files.length"
+            @change="picked = ($event.target as HTMLInputElement).checked ? new Set(pkg.files.map((f) => f.id)) : new Set()"
+          />
+          <span v-if="picked.size" class="text-text">{{ picked.size }} of {{ pkg.files.length }} selected</span>
+          <span v-else>{{ pkg.files.length }} link{{ pkg.files.length === 1 ? '' : 's' }}</span>
+        </label>
+        <template v-if="picked.size">
+          <button :class="linkBtn" :disabled="picked.size === pkg.files.length" @click="splitPicked">Split into new package</button>
+          <button :class="[linkBtn, 'hover:text-red']" @click="removeLinks([...picked])">Remove</button>
+        </template>
+        <div class="flex-1" />
+        <button v-if="hosters.length > 1" :class="linkBtn" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
+        <button v-if="offline.length" :class="linkBtn" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
+      </div>
+
+      <ul class="pb-1">
+        <li
+          v-for="f in pkg.files"
+          :key="f.id"
+          class="group grid cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto_20px] items-center gap-x-3 border-t border-line/60 px-4 py-1.5 pl-10 text-[12.5px] hover:bg-panel-2"
+          :class="{ 'bg-accent/5': picked.has(f.id) }"
+          @click="pick(f.id, !picked.has(f.id))"
+        >
+          <input type="checkbox" class="accent-accent" :checked="picked.has(f.id)" :aria-label="`Select ${f.name}`" @click.stop @change="pick(f.id, ($event.target as HTMLInputElement).checked)" />
+          <span class="flex min-w-0 items-center gap-2">
+            <span v-if="live.checking.has(f.id)" class="size-1.5 shrink-0 animate-pulse rounded-full bg-faint" title="checking…" />
+            <span v-else class="size-1.5 shrink-0 rounded-full" :class="onlineDot(f.online)" :title="f.online === false ? 'offline' : f.online ? 'online' : 'not checked'" />
+            <HosterIcon :url="f.url" :title="f.hoster" />
+            <span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span>
+            <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-accent focus-visible:opacity-100" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>
+          </span>
+          <span class="num text-right text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
+          <button class="rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-red focus-visible:opacity-100" :aria-label="`Remove ${f.name}`" title="Remove link" @click.stop="removeLinks([f.id])">✕</button>
+        </li>
+      </ul>
+    </template>
   </div>
 </template>
