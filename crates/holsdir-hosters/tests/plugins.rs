@@ -371,8 +371,10 @@ async fn dd_account(State(m): State<Mock>, h: HeaderMap) -> Response {
             .into_response();
     }
     if dd_session(&h) {
-        r#"<a href="/?op=logout">Logout</a><span class="ma-ultimate-pill">Ultimate</span>
-        <tr><td>Premium account expire:</td><td><b>26 April 2099</b></td></tr>"#
+        // Markup of the live page (2026-11): plan, expiry, traffic ring in MB.
+        r#"<a href="/?op=logout">Logout</a>
+        <div class="st-row-t st-plan-now"><span class="ma-ultimate-pill">Ultimate</span><small>Active until <b>26 April 2099</b></small></div>
+        <span class="st-ring" data-traffic="327775"><svg></svg></span><b>Traffic available</b><span id="trafficValue" hidden>327775</span>"#
             .into_response()
     } else {
         (StatusCode::FOUND, [(header::LOCATION, "/login")]).into_response()
@@ -467,7 +469,7 @@ async fn ddownload() {
     let info = dd.account_info(&ctx, &attest).await.unwrap();
     assert!(info.premium);
     assert_eq!(info.expires_at, Some(4080844800)); // 2099-04-26
-    assert_eq!(info.traffic_left, None);
+    assert_eq!(info.traffic_left, Some(327775 * (1 << 30) / 1000)); // 328 GB
     assert_eq!(dd.state("3"), None);
 
     // Session known to one of several backends only: found, pinned, then stable.

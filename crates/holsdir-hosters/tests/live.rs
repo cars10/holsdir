@@ -175,7 +175,8 @@ async fn live_dlc() {
     }
 }
 
-/// Account info through the app API. Needs only HOLSDIR_LIVE_DDOWNLOAD=user:password.
+/// Account info (app API, or the account page when the API wants app attestation).
+/// Needs only HOLSDIR_LIVE_DDOWNLOAD=user:password.
 #[tokio::test]
 #[ignore]
 async fn live_ddownload_account() {
@@ -188,4 +189,6 @@ async fn live_ddownload_account() {
         .await
         .expect("account info");
     eprintln!("ddownload account: {info:?}");
+    assert!(info.expires_at.is_some(), "expiry not found");
+    assert!(info.traffic_left.is_some(), "traffic not found");
 }

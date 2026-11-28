@@ -8,7 +8,8 @@
 //! Account info (expiry, traffic) comes from the JSON API the official app uses. That API
 //! needs no API key (which accounts only have as affiliates): a password login returns a
 //! device token. Since late 2026 it refuses new logins without app attestation
-//! (`attest_required`); then the website login is checked instead, which yields no traffic.
+//! (`attest_required`); then the account page is read instead: its traffic ring keeps the
+//! remaining MB in `data-traffic` (the site notes JDownloader reads it there).
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -30,8 +31,12 @@ static DIRECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)href="(https?://[a-z0-9.-]+(?::\d+)?/d/[^"]+)""#).unwrap());
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?is)class="dk-dl-name"[^>]*>\s*([^<]+?)\s*<"#).unwrap());
+static TRAFFIC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"data-traffic="(\d+)""#).unwrap());
 static EXPIRES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)Premium(?:\s+account)?\s+expire.*?(\d{1,2}\s+[A-Za-z]+\s+\d{4})").unwrap()
+    Regex::new(
+        r"(?is)(?:Premium(?:\s+account)?\s+expire|Active\s+until|Ultimate\s+until).*?(\d{1,2}\s+[A-Za-z]+\s+\d{4})",
+    )
+    .unwrap()
 });
 static SIZE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)class="dk-dl-size"[^>]*>\s*([\d.,]+\s*[KMGT]?B)\s*<"#).unwrap()
@@ -192,8 +197,8 @@ impl Ddownload {
         }))
     }
 
-    /// Account info from the website: a login proves the credentials, the account page may
-    /// show the expiry date. Traffic isn't reported there.
+    /// Account info from the website: a login proves the credentials; the account page shows
+    /// the expiry date and the traffic left (daily Ultimate traffic plus bought extra, in MB).
     async fn web_account_info(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo> {
         let cookie = self.login(ctx, creds).await?;
         let Some(page) = self.account_page(ctx, creds, &cookie).await? else {
@@ -205,7 +210,10 @@ impl Ddownload {
             // account then fails per file with "premium required". Parse the page's plan if that bites.
             premium: expires_at.is_none_or(|e| e > super::now()),
             expires_at,
-            traffic_left: None,
+            traffic_left: TRAFFIC
+                .captures(&page)
+                .and_then(|c| c[1].parse().ok())
+                .map(mb_to_bytes),
         })
     }
 
