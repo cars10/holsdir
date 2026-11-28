@@ -38,7 +38,8 @@ async fn list_accounts(State(state): State<AppState>) -> ApiResult<Json<Vec<Acco
     Ok(Json(state.engine.accounts().await?))
 }
 
-/// Adds an account and checks it right away. Secrets are stored encrypted and never returned.
+/// Adds an account. Secrets are stored encrypted and never returned. The login is checked in
+/// the background: `account_checking`, then an `account` event with the result.
 #[utoipa::path(post, path = "/accounts", tag = "accounts", request_body = AccountInput,
     responses((status = 201, body = Account), (status = 400, body = crate::api::error::ErrorBody)))]
 async fn add_account(
@@ -51,7 +52,7 @@ async fn add_account(
     ))
 }
 
-/// Changes an account; new credentials are checked right away.
+/// Changes an account; new credentials are checked in the background (see adding).
 #[utoipa::path(patch, path = "/accounts/{id}", tag = "accounts", params(("id" = Uuid, Path)), request_body = AccountPatch,
     responses((status = 200, body = Account), (status = 404, body = crate::api::error::ErrorBody)))]
 async fn update_account(
@@ -74,7 +75,8 @@ async fn remove_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Logs in again and refreshes status, expiry and traffic.
+/// Starts a check: logs in again and refreshes status, expiry and traffic. Returns the account
+/// as it was; the result arrives as an `account` event.
 #[utoipa::path(post, path = "/accounts/{id}/check", tag = "accounts", params(("id" = Uuid, Path)),
     responses((status = 200, body = Account), (status = 404, body = crate::api::error::ErrorBody)))]
 async fn check_account(

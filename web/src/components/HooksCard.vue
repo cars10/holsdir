@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useBusy } from '../busy'
 import { api, errorMessage, type Schemas } from '../api/client'
 import Icon from './Icon.vue'
 
 // A package's events in the order they happen; `alt` is the failure branch of the step above.
 // Mirrors the hooks::fire calls in the engine.
+const { busy, run } = useBusy()
 const flow = [
   { name: 'links_added', when: 'Links were added, staged or straight into the queue' },
   { name: 'package_queued', when: 'The package entered the download queue' },
@@ -72,19 +74,20 @@ onMounted(async () => {
   timeout.value = data?.hook_timeout_secs ?? 600
 })
 
-async function save() {
-  error.value = null
-  const { data, error: err } = await api.PATCH('/api/v1/settings', {
-    body: { hooks: hooks.value.filter((h) => h.command.trim()), hook_timeout_secs: timeout.value },
+const save = () =>
+  run('save', async () => {
+    error.value = null
+    const { data, error: err } = await api.PATCH('/api/v1/settings', {
+      body: { hooks: hooks.value.filter((h) => h.command.trim()), hook_timeout_secs: timeout.value },
+    })
+    if (err) {
+      error.value = errorMessage(err)
+      return
+    }
+    hooks.value = data.hooks
+    saved.value = true
+    setTimeout(() => (saved.value = false), 1500)
   })
-  if (err) {
-    error.value = errorMessage(err)
-    return
-  }
-  hooks.value = data.hooks
-  saved.value = true
-  setTimeout(() => (saved.value = false), 1500)
-}
 </script>
 
 <template>
@@ -112,7 +115,7 @@ async function save() {
         <div class="flex-1" />
         <span v-if="saved" class="text-green">Saved</span>
         <span v-if="error" class="text-red" role="alert">{{ error }}</span>
-        <button class="btn btn-primary">Save</button>
+        <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
       </div>
 
       <section class="border-t border-line px-5 py-4 text-xs">

@@ -6,6 +6,7 @@ import { queueOf, swapInQueue } from '../queue'
 import PackageRow from '../components/PackageRow.vue'
 import { packageState } from '../packageState'
 import { useLive } from '../stores/live'
+import { useBusy } from '../busy'
 
 const live = useLive()
 const organizeDefault = ref(false)
@@ -41,15 +42,13 @@ const groups = computed(() => {
 const shown = computed(() => groups.value[filter.value])
 const paused = computed(() => groups.value.all.filter((p) => !p.finished_at && p.files.some((f) => f.status === 'paused')))
 
-// Moves a package past its neighbour in the Unfinished list.
-async function move(i: number, by: -1 | 1) {
-  const list = groups.value.unfinished
-  await swapInQueue(queueOf(live.list), list[i]!.id, list[i + by]!.id)
-}
+const { busy, run } = useBusy()
+// Moves a package past its neighbour in the Unfinished list. One move at a time: a second one
+// before the first is stored would swap stale priorities.
+const move = (i: number, by: -1 | 1) =>
+  run('move', () => swapInQueue(queueOf(live.list), groups.value.unfinished[i]!.id, groups.value.unfinished[i + by]!.id))
 
-async function startAll() {
-  for (const p of paused.value) await api.POST('/api/v1/packages/{id}/resume', { params: { path: { id: p.id } } })
-}
+const startAll = () => run('start', () => Promise.all(paused.value.map((p) => api.POST('/api/v1/packages/{id}/resume', { params: { path: { id: p.id } } }))))
 const tabs = [
   { key: 'unfinished', label: 'Unfinished' },
   { key: 'active', label: 'Active' },
@@ -75,7 +74,7 @@ const tabs = [
       </button>
     </div>
     <div class="flex-1" />
-    <button v-if="paused.length" class="btn" @click="startAll">Start {{ paused.length }} paused</button>
+    <button v-if="paused.length" class="btn" :disabled="busy('start')" @click="startAll">Start {{ paused.length }} paused</button>
     <RouterLink to="/add" class="btn btn-primary hidden md:inline-flex">Add links</RouterLink>
   </div>
 
@@ -86,7 +85,7 @@ const tabs = [
       :pkg="p"
       :organize-default="organizeDefault"
       :extract-default="extractDefault"
-      :order="filter === 'unfinished' ? { up: i > 0, down: i < shown.length - 1 } : undefined"
+      :order="filter === 'unfinished' ? { up: i > 0 && !busy('move'), down: i < shown.length - 1 && !busy('move') } : undefined"
       @move="(by) => move(i, by)"
     />
     <div v-if="!shown.length" class="px-5 py-10 text-center text-muted">

@@ -33,7 +33,7 @@ use tokio::sync::{mpsc, oneshot};
 pub use accounts::{AccountInput, AccountPatch};
 pub use bucket::Bucket;
 pub use error::DlError;
-pub use intake::{Intake, IntakeResult, Rejected};
+pub use intake::{Intake, IntakeResult, IntakeView, Rejected, Started};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -121,6 +121,8 @@ pub(crate) struct Inner {
     organize: organize::OrganizeState,
     /// Files whose link check runs; they don't start until it's done.
     checking: Mutex<HashSet<String>>,
+    /// Intakes still collecting links, for the snapshot.
+    intakes: Mutex<HashMap<String, IntakeView>>,
 }
 
 impl Inner {
@@ -164,6 +166,12 @@ impl Inner {
     async fn emit_package(&self, id: &str) {
         if let Ok(Some(package)) = db::get_package(&self.db, id).await {
             self.bus.send(Event::Package { package });
+        }
+    }
+
+    async fn emit_account(&self, id: &str) {
+        if let Ok(Some(account)) = crate::db::accounts::get(&self.db, id).await {
+            self.bus.send(Event::Account { account });
         }
     }
 
@@ -298,6 +306,7 @@ impl Engine {
             tmdb_url: cfg.tmdb_url,
             organize: organize::OrganizeState::default(),
             checking: Mutex::default(),
+            intakes: Mutex::default(),
         });
         tokio::spawn(scheduler::Scheduler::new(inner.clone()).run(rx));
         tokio::spawn(accounts::check_loop(Arc::downgrade(&inner)));
@@ -399,6 +408,15 @@ impl Engine {
         Ok(Event::Snapshot {
             packages: self.packages().await?,
             paused: self.settings().paused,
+            accounts: self.accounts().await?,
+            intakes: self
+                .inner
+                .intakes
+                .lock()
+                .unwrap()
+                .values()
+                .cloned()
+                .collect(),
         })
     }
 

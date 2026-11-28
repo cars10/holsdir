@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useBusy } from '../busy'
 import { api, errorMessage, type Schemas } from '../api/client'
 
+const { busy, run } = useBusy()
 const form = ref<Schemas['Settings'] | null>(null)
 const saved = ref(false)
 const error = ref<string | null>(null)
@@ -11,22 +13,23 @@ onMounted(async () => {
   form.value = data ?? null
 })
 
-async function save() {
-  if (!form.value) return
-  error.value = null
-  const { max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm } = form.value
-  const download_dir = form.value.download_dir?.trim() || null
-  const { data, error: err } = await api.PATCH('/api/v1/settings', {
-    body: { download_dir, max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm },
+const save = () =>
+  run('save', async () => {
+    if (!form.value) return
+    error.value = null
+    const { max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm } = form.value
+    const download_dir = form.value.download_dir?.trim() || null
+    const { data, error: err } = await api.PATCH('/api/v1/settings', {
+      body: { download_dir, max_parallel_downloads, max_conns_per_file, speed_limit_kib, max_retries, auto_confirm },
+    })
+    if (err) {
+      error.value = errorMessage(err)
+      return
+    }
+    form.value = data
+    saved.value = true
+    setTimeout(() => (saved.value = false), 1500)
   })
-  if (err) {
-    error.value = errorMessage(err)
-    return
-  }
-  form.value = data
-  saved.value = true
-  setTimeout(() => (saved.value = false), 1500)
-}
 
 const fields = [
   { key: 'max_parallel_downloads', label: 'Parallel downloads', hint: '1–64' },
@@ -55,7 +58,7 @@ const fields = [
       <label class="flex items-center gap-2"><input v-model="form.auto_confirm" type="checkbox" class="accent-accent" /> Start added links immediately (skip review)</label>
     </div>
     <div class="flex items-center gap-3 px-5 pb-5">
-      <button class="btn btn-primary">Save</button>
+      <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
       <span v-if="saved" class="text-green">Saved</span>
       <span v-if="error" class="text-red" role="alert">{{ error }}</span>
     </div>

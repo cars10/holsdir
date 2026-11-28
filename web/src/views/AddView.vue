@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { api, errorMessage, type Schemas } from '../api/client'
+import { api, errorMessage } from '../api/client'
 import StagedPackage from '../components/StagedPackage.vue'
 import Icon from '../components/Icon.vue'
 import { bytes } from '../format'
 import { useLive } from '../stores/live'
 import { dragging, incoming } from '../intake'
+import { useBusy } from '../busy'
 
 const live = useLive()
 const text = ref('')
@@ -39,41 +40,39 @@ function select(id: string, on: boolean) {
 }
 const mergeable = computed(() => staged.value.filter((p) => selected.value.has(p.id)))
 const mergeError = ref<string | null>(null)
-async function merge() {
-  const [target, ...rest] = mergeable.value
-  if (!target) return
-  const ids = rest.flatMap((p) => p.files.map((f) => f.id))
-  const { error: err } = await api.POST('/api/v1/links/move', { body: { ids, package_id: target.id } })
-  mergeError.value = err ? errorMessage(err) : null
-  if (!err) selected.value = new Set([target.id])
-}
+const { busy, run } = useBusy()
+const merge = () =>
+  run('staged', async () => {
+    const [target, ...rest] = mergeable.value
+    if (!target) return
+    const ids = rest.flatMap((p) => p.files.map((f) => f.id))
+    const { error: err } = await api.POST('/api/v1/links/move', { body: { ids, package_id: target.id } })
+    mergeError.value = err ? errorMessage(err) : null
+    if (!err) selected.value = new Set([target.id])
+  })
 
 
 const error = ref<string | null>(null)
-const busy = ref(false)
-const rejected = ref<Schemas['Rejected'][]>([])
 
 // Mirrors the server's extraction so the count updates while typing.
 const urls = computed(() => [...new Set(text.value.match(/https?:\/\/[^\s"'<>[\]]+/g) ?? [])])
 const staged = computed(() => live.list.filter((p) => p.staged))
 const stagedSize = computed(() => staged.value.flatMap((p) => p.files).reduce((s, f) => s + (f.size ?? 0), 0))
 
-function done(res: Schemas['IntakeResult']) {
-  rejected.value = res.rejected
-  text.value = ''
-  name.value = ''
-  password.value = ''
-}
+// Adding replies at once (background): checking the links with their hosters runs on the
+// server and shows up as an intake in the Staged list, then as packages. So the form clears
+// right away and more links can go in while the first ones are checked.
+const intakes = computed(() => [...live.intakes.values()])
 
 async function submit() {
-  busy.value = true
   error.value = null
-  const { data, error: err } = await api.POST('/api/v1/packages', {
-    body: { text: text.value, name: name.value || null, password: password.value || null, autostart: autostart.value, extract: extractOverride(), organize: organizeOverride() },
-  })
-  busy.value = false
-  if (err) error.value = errorMessage(err)
-  else done(data)
+  const body = { text: text.value, name: name.value || null, password: password.value || null, autostart: autostart.value, extract: extractOverride(), organize: organizeOverride(), background: true }
+  const { error: err } = await run('add', () => api.POST('/api/v1/packages', { body })) ?? {}
+  if (err) return (error.value = errorMessage(err))
+  // Cleared only once it was taken, so a refused paste (e.g. no links) is still there to fix.
+  if (text.value === body.text) text.value = ''
+  name.value = ''
+  password.value = ''
 }
 
 async function importDlc(file: File) {
@@ -81,14 +80,11 @@ async function importDlc(file: File) {
     error.value = `${file.name} is not a .dlc container`
     return
   }
-  busy.value = true
   error.value = null
-  const { data, error: err } = await api.POST('/api/v1/containers/dlc', {
-    body: { content: await file.text(), autostart: autostart.value, extract: extractOverride(), organize: organizeOverride() },
-  })
-  busy.value = false
+  const content = await file.text()
+  const { error: err } =
+    (await run('add', () => api.POST('/api/v1/containers/dlc', { body: { content, autostart: autostart.value, extract: extractOverride(), organize: organizeOverride(), background: true } }))) ?? {}
   if (err) error.value = errorMessage(err)
-  else done(data)
 }
 
 // Pasted or dropped anywhere in the app (see intake.ts).
@@ -109,14 +105,10 @@ function onPick(e: Event) {
   ;(e.target as HTMLInputElement).value = ''
 }
 
-// start=false puts it into Downloads paused, to be started from there.
-async function confirm(id: string, start: boolean) {
-  await api.POST('/api/v1/packages/{id}/confirm', { params: { path: { id }, query: { start } } })
-}
-
-async function confirmAll(start: boolean) {
-  for (const p of staged.value) await confirm(p.id, start)
-}
+// start=false puts it into Downloads paused, to be started from there. All at once: each
+// package is independent.
+const confirmAll = (start: boolean) =>
+  run('staged', () => Promise.all(staged.value.map((p) => api.POST('/api/v1/packages/{id}/confirm', { params: { path: { id: p.id }, query: { start } } }))))
 
 
 </script>
@@ -158,15 +150,19 @@ async function confirmAll(start: boolean) {
           <label class="flex items-center gap-2 text-muted"><input v-model="organize" type="checkbox" class="accent-accent" /> Organize when finished</label>
         </div>
         <p v-if="error" class="text-red" role="alert">{{ error }}</p>
-        <div v-if="rejected.length" class="rounded-md border border-red/30 bg-red/5 p-3 text-xs">
-          <div class="mb-1 font-semibold text-red">{{ rejected.length }} link{{ rejected.length === 1 ? '' : 's' }} not added</div>
-          <div v-for="r in rejected" :key="r.url" class="num truncate text-muted" :title="r.url">{{ r.reason }} · {{ r.url }}</div>
+        <!-- How finished intakes went, also ones started elsewhere (Click'n'Load, the API). -->
+        <div v-for="n in live.intakeNotices" :key="n.id" class="rounded-md border border-red/30 bg-red/5 p-3 text-xs" role="alert">
+          <div class="mb-1 flex items-center gap-2 font-semibold text-red">
+            <span class="flex-1">{{ n.error ?? `${n.rejected.length} link${n.rejected.length === 1 ? '' : 's'} not added` }}</span>
+            <button type="button" class="rounded p-0.5 text-faint hover:text-text" aria-label="Dismiss" @click="live.intakeNotices.splice(live.intakeNotices.indexOf(n), 1)"><Icon name="x" :size="13" /></button>
+          </div>
+          <div v-for="r in n.rejected" :key="r.url" class="num truncate text-muted" :title="r.url">{{ r.reason }} · {{ r.url }}</div>
         </div>
       </div>
       <div class="flex items-center gap-3 rounded-b-md border-t border-line bg-panel-2 px-5 py-3">
         <span class="text-muted">{{ urls.length }} link{{ urls.length === 1 ? '' : 's' }}</span>
         <div class="flex-1" />
-        <button class="btn btn-primary" :disabled="busy || !urls.length">{{ busy ? 'Adding…' : 'Add links' }}</button>
+        <button class="btn btn-primary" :disabled="busy('add') || !urls.length">{{ busy('add') ? 'Adding…' : 'Add links' }}</button>
       </div>
     </form>
 
@@ -174,7 +170,7 @@ async function confirmAll(start: boolean) {
       <div class="card-head">
         Staged <span class="font-normal text-muted">· {{ staged.length }} package{{ staged.length === 1 ? '' : 's' }}</span>
         <div class="flex-1" />
-        <button v-if="mergeable.length > 1" class="btn h-[28px] px-2.5 text-xs font-medium" :title="`All links into ${mergeable[0]!.name}`" @click="merge">
+        <button v-if="mergeable.length > 1" class="btn h-[28px] px-2.5 text-xs font-medium" :disabled="busy('staged')" :title="`All links into ${mergeable[0]!.name}`" @click="merge">
           Merge {{ mergeable.length }} packages
         </button>
       </div>
@@ -190,14 +186,26 @@ async function confirmAll(start: boolean) {
         :selectable="staged.length > 1"
         @update:selected="(on) => select(p.id, on)"
       />
-      <div v-if="!staged.length" class="border-t border-line px-5 py-10 text-center text-muted">
+      <!-- Links still with their hosters: listed, checked or decrypted before they're grouped.
+           Below the staged packages, where its packages will appear, and as tall as a package
+           row, so the list doesn't jump when it turns into packages. -->
+      <div v-for="i in intakes" :key="i.id" class="flex items-start gap-3 border-t border-line px-5 py-3 text-muted" aria-live="polite">
+        <span class="mt-0.5 grid size-5 shrink-0 place-items-center"><Icon name="refresh" :size="14" class="motion-safe:animate-spin" /></span>
+        <div class="min-w-0 flex-1">
+          <div class="flex h-6 items-center truncate text-[14px] font-semibold" :class="i.name ? 'text-text' : ''">{{ i.name ?? (i.links ? 'New links' : 'Container') }}</div>
+          <div class="mt-1 truncate text-xs">{{ i.links ? `checking ${i.links} link${i.links === 1 ? '' : 's'} with the hosters…` : 'decrypting…' }}</div>
+        </div>
+        <span class="h-[30px]" aria-hidden="true" />
+      </div>
+      <div v-if="!staged.length && !intakes.length" class="border-t border-line px-5 py-10 text-center text-muted">
         Added links are checked and grouped here for review.
       </div>
-      <div v-if="staged.length" class="flex items-center gap-3 rounded-b-md border-t border-line bg-panel-2 px-5 py-3">
+      <!-- Already there while the first links are checked, so it doesn't pop in under them. -->
+      <div v-if="staged.length || intakes.length" class="flex items-center gap-3 rounded-b-md border-t border-line bg-panel-2 px-5 py-3">
         <span class="num text-muted">{{ bytes(stagedSize) }} total</span>
         <div class="flex-1" />
-        <button class="btn" title="Add to Downloads paused" @click="confirmAll(false)">Add all</button>
-        <button class="btn btn-primary" @click="confirmAll(true)">Start all</button>
+        <button class="btn" title="Add to Downloads paused" :disabled="busy('staged') || !staged.length" @click="confirmAll(false)">Add all</button>
+        <button class="btn btn-primary" :disabled="busy('staged') || !staged.length" @click="confirmAll(true)">Start all</button>
       </div>
     </div>
   </section>

@@ -13,7 +13,10 @@ export interface paths {
         };
         get: operations["list_accounts"];
         put?: never;
-        /** Adds an account and checks it right away. Secrets are stored encrypted and never returned. */
+        /**
+         * Adds an account. Secrets are stored encrypted and never returned. The login is checked in
+         *     the background: `account_checking`, then an `account` event with the result.
+         */
         post: operations["add_account"];
         delete?: never;
         options?: never;
@@ -34,7 +37,7 @@ export interface paths {
         delete: operations["remove_account"];
         options?: never;
         head?: never;
-        /** Changes an account; new credentials are checked right away. */
+        /** Changes an account; new credentials are checked in the background (see adding). */
         patch: operations["update_account"];
         trace?: never;
     };
@@ -47,7 +50,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Logs in again and refreshes status, expiry and traffic. */
+        /**
+         * Starts a check: logs in again and refreshes status, expiry and traffic. Returns the account
+         *     as it was; the result arrives as an `account` event.
+         */
         post: operations["check_account"];
         delete?: never;
         options?: never;
@@ -221,7 +227,11 @@ export interface paths {
         /** All packages with their files. */
         get: operations["list_packages"];
         put?: never;
-        /** Adds links: checks them and groups them into packages (staged unless `autostart`). */
+        /**
+         * Adds links: checks them and groups them into packages (staged unless `autostart`).
+         *     Folder links and links without a file name are checked with the hoster first, which can
+         *     take a while; `background` replies before that.
+         */
         post: operations["add_package"];
         delete?: never;
         options?: never;
@@ -562,6 +572,8 @@ export interface components {
         AccountStatus: "unchecked" | "ok" | "invalid" | "expired" | "unavailable";
         AddDlc: {
             autostart?: boolean | null;
+            /** @description Reply 202 right away; see `AddLinks.background`. */
+            background?: boolean;
             /** @description The container file's content. */
             content: string;
             /** @description Extract archives. Default: the `extract` setting. */
@@ -572,6 +584,11 @@ export interface components {
         AddLinks: {
             /** @description Start right away instead of staging. Default: the `auto_confirm` setting. */
             autostart?: boolean | null;
+            /**
+             * @description Reply 202 right away instead of after the links were checked; the outcome arrives on
+             *     the WebSocket as `intake` and `intake_done` events.
+             */
+            background?: boolean;
             /** @description Extract archives. Default: the `extract` setting. */
             extract?: boolean | null;
             /** @description Put all links into one package with this name. Default: grouped by file names. */
@@ -655,6 +672,9 @@ export interface components {
             error: string;
         };
         Event: {
+            accounts: components["schemas"]["Account"][];
+            /** @description Intakes still collecting links. */
+            intakes: components["schemas"]["IntakeView"][];
             packages: components["schemas"]["PackageView"][];
             paused: boolean;
             /** @enum {string} */
@@ -676,6 +696,33 @@ export interface components {
             ids: string[];
             /** @enum {string} */
             type: "links_checking";
+        } | {
+            intake: components["schemas"]["IntakeView"];
+            /** @enum {string} */
+            type: "intake";
+        } | {
+            /** @description Why nothing was added, e.g. the container could not be decrypted. */
+            error?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** @description Links that were not added, with the reason. */
+            rejected: components["schemas"]["Rejected"][];
+            /** @enum {string} */
+            type: "intake_done";
+        } | {
+            account: components["schemas"]["Account"];
+            /** @enum {string} */
+            type: "account";
+        } | {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            type: "account_removed";
+        } | {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            type: "account_checking";
         } | (components["schemas"]["Progress"] & {
             /** @enum {string} */
             type: "progress";
@@ -766,6 +813,25 @@ export interface components {
             packages: components["schemas"]["PackageView"][];
             /** @description Links that were not added, with the reason. */
             rejected: components["schemas"]["Rejected"][];
+        };
+        IntakeStarted: {
+            /**
+             * Format: uuid
+             * @description Matches the `intake` / `intake_done` events.
+             */
+            id: string;
+        };
+        /**
+         * @description Links still being collected (folders listed, names checked) before they become packages.
+         *     This waits on hosters or the DLC service, so clients get it as a live event.
+         */
+        IntakeView: {
+            /** Format: uuid */
+            id: string;
+            /** @description Links given; 0 for a container that is still being decrypted. */
+            links: number;
+            /** @description The package name, if one was given. */
+            name?: string | null;
         };
         LogEntry: {
             level: components["schemas"]["LogLevel"];
@@ -1367,6 +1433,14 @@ export interface operations {
                     "application/json": components["schemas"]["IntakeResult"];
                 };
             };
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeStarted"];
+                };
+            };
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1536,6 +1610,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IntakeResult"];
+                };
+            };
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeStarted"];
                 };
             };
             400: {

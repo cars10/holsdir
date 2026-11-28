@@ -1,9 +1,11 @@
-use crate::engine::{Intake, IntakeResult};
+use crate::engine::{Intake, IntakeResult, Started};
 use crate::model::PackageView;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
+use serde::Serialize;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -50,15 +52,37 @@ pub struct AddLinks {
     pub extract: Option<bool>,
     /// Organize when finished. Default: the `organize` setting.
     pub organize: Option<bool>,
+    /// Reply 202 right away instead of after the links were checked; the outcome arrives on
+    /// the WebSocket as `intake` and `intake_done` events.
+    #[serde(default)]
+    pub background: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct IntakeStarted {
+    /// Matches the `intake` / `intake_done` events.
+    #[schema(format = Uuid)]
+    pub id: String,
+}
+
+/// 202 with the intake id, or 201 with the result once it's done.
+async fn intake_reply(started: Started, background: bool) -> ApiResult<Response> {
+    if background {
+        return Ok((StatusCode::ACCEPTED, Json(IntakeStarted { id: started.id })).into_response());
+    }
+    Ok((StatusCode::CREATED, Json(started.finish().await?)).into_response())
 }
 
 /// Adds links: checks them and groups them into packages (staged unless `autostart`).
+/// Folder links and links without a file name are checked with the hoster first, which can
+/// take a while; `background` replies before that.
 #[utoipa::path(post, path = "/packages", tag = "packages", request_body = AddLinks,
-    responses((status = 201, body = IntakeResult), (status = 400, body = crate::api::error::ErrorBody)))]
+    responses((status = 201, body = IntakeResult), (status = 202, body = IntakeStarted),
+              (status = 400, body = crate::api::error::ErrorBody)))]
 async fn add_package(
     State(state): State<AppState>,
     Json(req): Json<AddLinks>,
-) -> ApiResult<(StatusCode, Json<IntakeResult>)> {
+) -> ApiResult<Response> {
     let intake = Intake {
         text: req.text,
         urls: req.urls,
@@ -68,10 +92,7 @@ async fn add_package(
         extract: req.extract,
         organize: req.organize,
     };
-    Ok((
-        StatusCode::CREATED,
-        Json(state.engine.add_links(intake).await?),
-    ))
+    intake_reply(state.engine.start_links(intake)?, req.background).await
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -83,20 +104,20 @@ pub struct AddDlc {
     pub extract: Option<bool>,
     /// Organize when finished. Default: the `organize` setting.
     pub organize: Option<bool>,
+    /// Reply 202 right away; see `AddLinks.background`.
+    #[serde(default)]
+    pub background: bool,
 }
 
 /// Imports a DLC container. Its key is exchanged with JDownloader's service; links stay local.
 #[utoipa::path(post, path = "/containers/dlc", tag = "packages", request_body = AddDlc,
-    responses((status = 201, body = IntakeResult), (status = 400, body = crate::api::error::ErrorBody)))]
-async fn add_dlc(
-    State(state): State<AppState>,
-    Json(req): Json<AddDlc>,
-) -> ApiResult<(StatusCode, Json<IntakeResult>)> {
-    let res = state
+    responses((status = 201, body = IntakeResult), (status = 202, body = IntakeStarted),
+              (status = 400, body = crate::api::error::ErrorBody)))]
+async fn add_dlc(State(state): State<AppState>, Json(req): Json<AddDlc>) -> ApiResult<Response> {
+    let started = state
         .engine
-        .add_dlc(&req.content, req.autostart, (req.extract, req.organize))
-        .await?;
-    Ok((StatusCode::CREATED, Json(res)))
+        .start_dlc(&req.content, req.autostart, (req.extract, req.organize));
+    intake_reply(started, req.background).await
 }
 
 #[derive(Deserialize, IntoParams)]

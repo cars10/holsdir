@@ -1,10 +1,11 @@
 //! Account management and periodic account checks.
 
 use std::collections::HashSet;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use crate::db::accounts::{self as acc, Account, AccountStatus, AccountUpdate, CheckResult};
+use crate::events::Event;
 use crate::model::LogLevel;
 use holsdir_hosters::{AccountInfo, HostError, ServiceKind};
 use serde::Deserialize;
@@ -73,8 +74,8 @@ impl Engine {
             input.priority,
         )
         .await?;
-        check(e, &id).await?;
-        e.wake();
+        e.emit_account(&id).await;
+        check_in_background(e, &id);
         self.account(&id).await
     }
 
@@ -106,8 +107,9 @@ impl Engine {
         if !acc::update(&e.db, id, update).await? {
             return Err(EngineError::NotFound);
         }
+        e.emit_account(id).await;
         if creds_changed {
-            check(e, id).await?;
+            check_in_background(e, id);
         }
         e.wake();
         self.account(id).await
@@ -117,19 +119,41 @@ impl Engine {
         if !acc::delete(&self.inner.db, id).await? {
             return Err(EngineError::NotFound);
         }
+        self.inner
+            .bus
+            .send(Event::AccountRemoved { id: id.to_string() });
         Ok(())
     }
 
+    /// Starts a check; the result arrives as an `account` event.
     pub async fn check_account(&self, id: &str) -> Result<Account, EngineError> {
-        self.account(id).await?;
-        check(&self.inner, id).await?;
-        self.inner.wake();
-        self.account(id).await
+        let a = self.account(id).await?;
+        check_in_background(&self.inner, id);
+        Ok(a)
     }
 }
 
-/// Logs in with the account and stores what the service reports.
+/// Logging in waits on the hoster, so it runs in its own task: clients get `AccountChecking`
+/// now and the account once the check is stored.
+fn check_in_background(e: &Arc<Inner>, id: &str) {
+    e.bus.send(Event::AccountChecking { id: id.to_string() });
+    let (e, id) = (e.clone(), id.to_string());
+    tokio::spawn(async move {
+        if let Err(err) = check(&e, &id).await {
+            tracing::warn!(account = id, "account check: {err}");
+        }
+        e.wake();
+    });
+}
+
+/// Logs in with the account, stores what the service reports and announces it.
 pub(crate) async fn check(e: &Inner, id: &str) -> sqlx::Result<()> {
+    let res = login(e, id).await;
+    e.emit_account(id).await;
+    res
+}
+
+async fn login(e: &Inner, id: &str) -> sqlx::Result<()> {
     let Some(a) = acc::get(&e.db, id).await? else {
         return Ok(());
     };
@@ -309,6 +333,7 @@ pub(crate) async fn check_loop(engine: Weak<Inner>) {
             })
             .collect::<Vec<_>>();
         for a in stale {
+            e.bus.send(Event::AccountChecking { id: a.id.clone() });
             if let Err(err) = check(&e, &a.id).await {
                 tracing::warn!(account = a.id, "account check: {err}");
             }

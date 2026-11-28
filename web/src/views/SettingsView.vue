@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { useBusy } from '../busy'
 import { api, errorMessage, type Schemas } from '../api/client'
 import Icon from '../components/Icon.vue'
 import AccountsView from './AccountsView.vue'
@@ -10,6 +11,7 @@ import LogsView from './LogsView.vue'
 import LimitsCard from '../components/LimitsCard.vue'
 import OrganizeCard from '../components/OrganizeCard.vue'
 
+const { busy, run } = useBusy()
 const tokens = ref<Schemas['ApiToken'][]>([])
 const version = ref<string | null>(null)
 const name = ref('')
@@ -21,22 +23,24 @@ async function load() {
   tokens.value = data ?? []
 }
 
-async function create() {
-  error.value = null
-  const { data, error: err } = await api.POST('/api/v1/tokens', { body: { name: name.value } })
-  if (err) {
-    error.value = errorMessage(err)
-    return
-  }
-  created.value = data.token
-  name.value = ''
-  await load()
-}
+const create = () =>
+  run('create', async () => {
+    error.value = null
+    const { data, error: err } = await api.POST('/api/v1/tokens', { body: { name: name.value } })
+    if (err) {
+      error.value = errorMessage(err)
+      return
+    }
+    created.value = data.token
+    name.value = ''
+    await load()
+  })
 
-async function revoke(id: string) {
-  await api.DELETE('/api/v1/tokens/{id}', { params: { path: { id } } })
-  await load()
-}
+const revoke = (id: string) =>
+  run(`revoke-${id}`, async () => {
+    await api.DELETE('/api/v1/tokens/{id}', { params: { path: { id } } })
+    await load()
+  })
 
 function date(ts: number | null | undefined) {
   return ts ? new Date(ts * 1000).toLocaleString() : 'never'
@@ -92,7 +96,7 @@ onMounted(async () => {
         </p>
         <form class="flex gap-2 p-5" @submit.prevent="create">
           <input v-model="name" class="input" placeholder="Token name, e.g. sonarr" maxlength="64" required />
-          <button class="btn btn-primary shrink-0">Create token</button>
+          <button class="btn btn-primary shrink-0" :disabled="busy('create')">Create token</button>
         </form>
         <p v-if="error" class="px-5 pb-3 text-red" role="alert">{{ error }}</p>
         <div v-if="created" class="mx-4 mb-4 rounded-lg border border-accent/40 bg-accent/10 p-3">
@@ -108,7 +112,7 @@ onMounted(async () => {
                 {{ date(t.last_used_at) }}
               </div>
             </div>
-            <button class="btn text-red" :aria-label="`Revoke ${t.name}`" @click="revoke(t.id)">
+            <button class="btn text-red" :disabled="busy(`revoke-${t.id}`)" :aria-label="`Revoke ${t.name}`" @click="revoke(t.id)">
               <Icon name="trash" />
             </button>
           </li>

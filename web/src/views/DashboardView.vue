@@ -9,26 +9,22 @@ import { ago, bytes, duration } from '../format'
 import { barClass, packageState } from '../packageState'
 import { queueOf, swapInQueue } from '../queue'
 import { useLive } from '../stores/live'
+import { useBusy } from '../busy'
 
 type Package = Schemas['PackageView']
 
 const live = useLive()
 const info = ref<Schemas['SystemInfo'] | null>(null)
-const accounts = ref<Schemas['Account'][]>([])
 const now = ref(Date.now() / 1000)
 
 async function loadInfo() {
   info.value = (await api.GET('/api/v1/system')).data ?? null
 }
-async function loadAccounts() {
-  accounts.value = (await api.GET('/api/v1/accounts')).data ?? []
-}
 
 let ticks: ReturnType<typeof setInterval>[] = []
 onMounted(() => {
   loadInfo()
-  loadAccounts()
-  ticks = [setInterval(() => (now.value = Date.now() / 1000), 1000), setInterval(loadInfo, 30_000), setInterval(loadAccounts, 60_000)]
+  ticks = [setInterval(() => (now.value = Date.now() / 1000), 1000), setInterval(loadInfo, 30_000)]
 })
 onUnmounted(() => ticks.forEach(clearInterval))
 
@@ -43,10 +39,9 @@ onMounted(async () => {
   extractDefault.value = s?.extract ?? false
 })
 
-async function move(index: number, by: -1 | 1) {
-  const q = queue.value
-  await swapInQueue(q, q[index]!.id, q[index + by]!.id)
-}
+const { busy, run } = useBusy()
+// One key for all rows: a second move before the first is stored would swap stale priorities.
+const move = (index: number, by: -1 | 1) => run('move', () => swapInQueue(queue.value, queue.value[index]!.id, queue.value[index + by]!.id))
 
 // --- Needs attention
 interface Issue {
@@ -97,23 +92,23 @@ const issues = computed<Issue[]>(() => {
 const passwords = ref<Record<string, string>>({})
 const issueError = ref<Record<string, string>>({})
 
-async function retryExtract(i: Issue) {
-  const { error } = await api.POST('/api/v1/packages/{id}/extract', {
-    params: { path: { id: i.pkg.id } },
-    body: { password: passwords.value[i.key] || null },
+const retryExtract = (i: Issue) =>
+  run(i.key, async () => {
+    const { error } = await api.POST('/api/v1/packages/{id}/extract', {
+      params: { path: { id: i.pkg.id } },
+      body: { password: passwords.value[i.key] || null },
+    })
+    issueError.value[i.key] = error ? errorMessage(error) : ''
+    if (!error) passwords.value[i.key] = ''
   })
-  issueError.value[i.key] = error ? errorMessage(error) : ''
-  if (!error) passwords.value[i.key] = ''
-}
 
-async function organizeAgain(i: Issue) {
-  const { error } = await api.POST('/api/v1/packages/{id}/organize', { params: { path: { id: i.pkg.id } } })
-  issueError.value[i.key] = error ? errorMessage(error) : ''
-}
+const organizeAgain = (i: Issue) =>
+  run(i.key, async () => {
+    const { error } = await api.POST('/api/v1/packages/{id}/organize', { params: { path: { id: i.pkg.id } } })
+    issueError.value[i.key] = error ? errorMessage(error) : ''
+  })
 
-async function retryFiles(i: Issue) {
-  await api.POST('/api/v1/packages/{id}/resume', { params: { path: { id: i.pkg.id } } })
-}
+const retryFiles = (i: Issue) => run(i.key, () => api.POST('/api/v1/packages/{id}/resume', { params: { path: { id: i.pkg.id } } }))
 
 // --- Recently finished
 const finished = computed(() =>
@@ -168,7 +163,7 @@ function diskTone(d: Schemas['Disk']) {
             :pkg="p"
             :organize-default="organizeDefault"
             :extract-default="extractDefault"
-            :order="{ up: i > 0, down: i < queue.length - 1 }"
+            :order="{ up: i > 0 && !busy('move'), down: i < queue.length - 1 && !busy('move') }"
             @move="(by) => move(i, by)"
           />
         </div>
@@ -211,13 +206,13 @@ function diskTone(d: Schemas['Disk']) {
               <Icon v-else name="archive" :size="14" class="shrink-0 text-violet" />
               <span class="num min-w-0 flex-1 truncate text-[12.5px]" :title="i.title">{{ i.title }}</span>
               <a v-if="i.url" :href="i.url" target="_blank" rel="noopener noreferrer" class="shrink-0 text-faint hover:text-accent" :aria-label="`Open link for ${i.title}`"><Icon name="external" :size="13" /></a>
-              <button v-if="i.kind === 'failed' || i.kind === 'extract'" class="btn h-[24px] px-2 text-xs" @click="i.kind === 'failed' ? retryFiles(i) : retryExtract(i)">Retry</button>
-              <button v-if="i.kind === 'organize' && i.tone === 'red'" class="btn h-[24px] px-2 text-xs" @click="organizeAgain(i)">Retry</button>
+              <button v-if="i.kind === 'failed' || i.kind === 'extract'" class="btn h-[24px] px-2 text-xs" :disabled="busy(i.key)" @click="i.kind === 'failed' ? retryFiles(i) : retryExtract(i)">Retry</button>
+              <button v-if="i.kind === 'organize' && i.tone === 'red'" class="btn h-[24px] px-2 text-xs" :disabled="busy(i.key)" @click="organizeAgain(i)">Retry</button>
             </div>
             <div class="truncate pl-[22px] text-xs" :class="i.tone === 'red' ? 'text-red' : 'text-amber'" :title="i.note">{{ i.note }} <span class="text-faint">· {{ i.pkg.name }}</span></div>
             <form v-if="i.kind === 'password'" class="mt-2 flex gap-2 pl-[22px]" @submit.prevent="retryExtract(i)">
               <input v-model="passwords[i.key]" class="input num h-[28px] flex-1" placeholder="archive password" autocomplete="off" :aria-label="`Password for ${i.title}`" />
-              <button class="btn h-[28px] px-2.5 text-xs">Extract</button>
+              <button class="btn h-[28px] px-2.5 text-xs" :disabled="busy(i.key)">Extract</button>
             </form>
             <p v-if="issueError[i.key]" class="pl-[22px] text-xs text-red" role="alert">{{ issueError[i.key] }}</p>
           </li>
@@ -232,7 +227,7 @@ function diskTone(d: Schemas['Disk']) {
           <RouterLink to="/settings/accounts" class="text-xs text-muted hover:text-text">Accounts →</RouterLink>
         </header>
         <ul class="border-t border-line py-1.5">
-          <li v-for="a in accounts" :key="a.id" class="flex items-center gap-2.5 px-5 py-1.5" :title="accountNote(a)">
+          <li v-for="a in live.accountList" :key="a.id" class="flex items-center gap-2.5 px-5 py-1.5" :title="accountNote(a)">
             <span class="size-2 shrink-0 rounded-xs" :class="a.enabled ? accountDot[a.status] : 'bg-faint'" />
             <span class="min-w-0 flex-1 truncate">
               <span class="font-medium">{{ a.service }}</span>
@@ -242,7 +237,7 @@ function diskTone(d: Schemas['Disk']) {
               {{ a.traffic_left != null ? bytes(a.traffic_left) : 'unlimited' }}
             </span>
           </li>
-          <li v-if="!accounts.length" class="px-5 py-1.5 text-xs text-muted">
+          <li v-if="!live.accountList.length" class="px-5 py-1.5 text-xs text-muted">
             No accounts. <RouterLink to="/settings/accounts" class="text-accent">Add one</RouterLink> for premium speed.
           </li>
         </ul>

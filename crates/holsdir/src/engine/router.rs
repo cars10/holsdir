@@ -72,6 +72,7 @@ async fn credentials(e: &Inner, a: &Account) -> Option<Credentials> {
         }),
         Err(err) => {
             let _ = acc::set_invalid(&e.db, &a.id, &err.to_string()).await;
+            e.emit_account(&a.id).await;
             None
         }
     }
@@ -212,6 +213,7 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
         match (&err, account) {
             (HostError::AuthFailed(msg), Some(a)) => {
                 acc::set_invalid(&e.db, &a.id, msg).await?;
+                e.emit_account(&a.id).await;
                 account_trouble = true;
             }
             (HostError::QuotaExceeded, Some(a)) => {
@@ -222,10 +224,12 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
                     "traffic or download quota used up",
                 )
                 .await?;
+                e.emit_account(&a.id).await;
                 account_trouble = true;
             }
             (HostError::AccountUnavailable { secs, reason }, Some(a)) => {
                 acc::set_unavailable(&e.db, &a.id, now() + *secs as i64, reason).await?;
+                e.emit_account(&a.id).await;
                 account_trouble = true;
             }
             (HostError::PremiumRequired, Some(_)) => account_trouble = true,

@@ -11,7 +11,7 @@ use holsdir::Settings;
 use holsdir::db::accounts::AccountStatus;
 use holsdir::db::vault::Vault;
 use holsdir::engine::{AccountInput, AccountPatch, Engine, EngineConfig, Intake};
-use holsdir::events::Bus;
+use holsdir::events::{Bus, Event};
 use holsdir::model::{FileStatus, PackageView};
 use holsdir_hosters::{
     AccountInfo, Credentials, Ctx, Debrid, DirectLink, FileInfo, HostError, HostResult, Hoster,
@@ -239,8 +239,21 @@ async fn rejected_account_falls_back_to_debrid() {
 #[tokio::test]
 async fn invalid_account_is_flagged_on_add() {
     let (env, _) = Env::new("invalid", Err(HostError::CaptchaRequired), "").await;
+    let mut events = env.engine.bus().subscribe();
     let id = env.account("fake", "wrong").await;
-    let a = env.engine.account(&id).await.unwrap();
+    // Adding replies before the login; the check is announced, then its result.
+    let mut checking = false;
+    let a = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(10), events.recv())
+            .await
+            .expect("no account event")
+            .unwrap();
+        match ev {
+            Event::AccountChecking { id: c } if c == id => checking = true,
+            Event::Account { account } if account.id == id && checking => break account,
+            _ => {}
+        }
+    };
     assert_eq!(a.status, AccountStatus::Invalid);
     assert_eq!(a.status_message.as_deref(), Some("wrong password"));
 }

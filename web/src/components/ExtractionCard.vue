@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useBusy } from '../busy'
 import { api, errorMessage, type Schemas } from '../api/client'
 
+const { busy, run } = useBusy()
 const form = ref<Schemas['Settings'] | null>(null)
 const passwords = ref('')
 const saved = ref(false)
@@ -15,24 +17,25 @@ onMounted(async () => {
   extractor.value = sys.data?.extractor ?? null
 })
 
-async function save() {
-  if (!form.value) return
-  error.value = null
-  const { extract, extract_cleanup, extract_max_depth, max_parallel_extractions } = form.value
-  const extract_dir = form.value.extract_dir?.trim() || null
-  const [s, p] = await Promise.all([
-    api.PATCH('/api/v1/settings', { body: { extract, extract_dir, extract_cleanup, extract_max_depth, max_parallel_extractions } }),
-    api.PUT('/api/v1/passwords', { body: passwords.value.split('\n') }),
-  ])
-  if (s.error || p.error) {
-    error.value = errorMessage(s.error ?? p.error)
-    return
-  }
-  form.value = s.data
-  passwords.value = p.data.join('\n')
-  saved.value = true
-  setTimeout(() => (saved.value = false), 1500)
-}
+const save = () =>
+  run('save', async () => {
+    if (!form.value) return
+    error.value = null
+    const { extract, extract_cleanup, extract_max_depth, max_parallel_extractions } = form.value
+    const extract_dir = form.value.extract_dir?.trim() || null
+    const [s, p] = await Promise.all([
+      api.PATCH('/api/v1/settings', { body: { extract, extract_dir, extract_cleanup, extract_max_depth, max_parallel_extractions } }),
+      api.PUT('/api/v1/passwords', { body: passwords.value.split('\n') }),
+    ])
+    if (s.error || p.error) {
+      error.value = errorMessage(s.error ?? p.error)
+      return
+    }
+    form.value = s.data
+    passwords.value = p.data.join('\n')
+    saved.value = true
+    setTimeout(() => (saved.value = false), 1500)
+  })
 </script>
 
 <template>
@@ -73,7 +76,7 @@ async function save() {
       <div class="flex-1" />
       <span v-if="saved" class="text-green">Saved</span>
       <span v-if="error" class="text-red" role="alert">{{ error }}</span>
-      <button class="btn btn-primary">Save</button>
+      <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
     </div>
   </form>
 </template>

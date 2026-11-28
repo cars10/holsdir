@@ -4,6 +4,7 @@ import { api, errorMessage, type Schemas } from '../api/client'
 import { ago, bytes, duration, speed } from '../format'
 import { barClass, packageState, packageSteps, stepNames, stepStyle, type Tone } from '../packageState'
 import { useLive } from '../stores/live'
+import { useBusy } from '../busy'
 import HosterIcon from './HosterIcon.vue'
 import Icon from './Icon.vue'
 
@@ -12,6 +13,8 @@ import Icon from './Icon.vue'
 const props = defineProps<{ pkg: Schemas['PackageView']; organizeDefault?: boolean; extractDefault?: boolean; order?: { up: boolean; down: boolean } }>()
 const emit = defineEmits<{ move: [by: -1 | 1] }>()
 const live = useLive()
+// Every button here waits for its request: no second click while the first is on its way.
+const { busy, run: act } = useBusy()
 const open = ref(false)
 const menu = ref<HTMLElement | null>(null)
 const menuPos = ref({ top: 0, right: 0 })
@@ -41,15 +44,16 @@ const blocked = computed(() => props.pkg.archives.filter((a) => a.status === 'fa
 const password = ref('')
 const retryError = ref<string | null>(null)
 
-async function retry() {
-  retryError.value = null
-  const { error } = await api.POST('/api/v1/packages/{id}/extract', {
-    params: { path: { id: props.pkg.id } },
-    body: { password: password.value || null },
+const retry = () =>
+  act('retry', async () => {
+    retryError.value = null
+    const { error } = await api.POST('/api/v1/packages/{id}/extract', {
+      params: { path: { id: props.pkg.id } },
+      body: { password: password.value || null },
+    })
+    if (error) retryError.value = errorMessage(error)
+    else password.value = ''
   })
-  if (error) retryError.value = errorMessage(error)
-  else password.value = ''
-}
 
 const archiveTone: Record<Schemas['ArchiveStatus'], Tone> = {
   pending: 'gray',
@@ -103,10 +107,8 @@ function fileNote(f: Schemas['FileView']) {
   return f.status
 }
 
-async function toggle() {
-  const path = state.value.active ? '/api/v1/packages/{id}/pause' : '/api/v1/packages/{id}/resume'
-  await api.POST(path, { params: { path: { id: props.pkg.id } } })
-}
+const toggle = () =>
+  act('toggle', () => api.POST(state.value.active ? '/api/v1/packages/{id}/pause' : '/api/v1/packages/{id}/resume', { params: { path: { id: props.pkg.id } } }))
 
 // The popover sits in the top layer (the table card clips overflow), so place it under its button.
 // beforetoggle, not toggle: toggle fires after the first paint, which flashed the menu at the corner.
@@ -126,8 +128,8 @@ const toggles = computed<Record<string, { on: boolean; flip: () => Promise<unkno
   if (props.pkg.finished_at) return {}
   const id = { path: { id: props.pkg.id } }
   return {
-    EX: props.pkg.archives.length ? undefined : { on: extracts.value, flip: () => api.PATCH('/api/v1/packages/{id}', { params: id, body: { extract: !extracts.value } }) },
-    ORG: props.pkg.organize_status ? undefined : { on: organizes.value, flip: () => api.PATCH('/api/v1/packages/{id}', { params: id, body: { organize: !organizes.value } }) },
+    EX: props.pkg.archives.length ? undefined : { on: extracts.value, flip: () => act('EX', () => api.PATCH('/api/v1/packages/{id}', { params: id, body: { extract: !extracts.value } })) },
+    ORG: props.pkg.organize_status ? undefined : { on: organizes.value, flip: () => act('ORG', () => api.PATCH('/api/v1/packages/{id}', { params: id, body: { organize: !organizes.value } })) },
   }
 })
 
@@ -160,20 +162,23 @@ function removeClick() {
   setTimeout(() => (removeArmed.value = false), 3000)
 }
 
-async function run(key: string, danger: boolean) {
+// One key for all of them: they all change the whole package, so only one runs at a time.
+function run(key: string, danger: boolean) {
   if (danger && confirming.value !== key) return (confirming.value = key)
   menu.value?.hidePopover()
-  actionError.value = null
-  const id = { path: { id: props.pkg.id } }
-  const { error } =
-    key === 'organize'
-      ? await api.POST('/api/v1/packages/{id}/organize', { params: id })
-      : key === 'extract-now'
-      ? await api.POST('/api/v1/packages/{id}/extract', { params: id, body: { password: null } })
-      : key === 'redownload' || key === 'reset'
-      ? await api.POST('/api/v1/packages/{id}/redownload', { params: { ...id, query: { start: key === 'redownload' } } })
-      : await api.DELETE('/api/v1/packages/{id}', { params: { ...id, query: { delete_files: key === 'delete' } } })
-  if (error) actionError.value = errorMessage(error)
+  return act('action', async () => {
+    actionError.value = null
+    const id = { path: { id: props.pkg.id } }
+    const { error } =
+      key === 'organize'
+        ? await api.POST('/api/v1/packages/{id}/organize', { params: id })
+        : key === 'extract-now'
+        ? await api.POST('/api/v1/packages/{id}/extract', { params: id, body: { password: null } })
+        : key === 'redownload' || key === 'reset'
+        ? await api.POST('/api/v1/packages/{id}/redownload', { params: { ...id, query: { start: key === 'redownload' } } })
+        : await api.DELETE('/api/v1/packages/{id}', { params: { ...id, query: { delete_files: key === 'delete' } } })
+    if (error) actionError.value = errorMessage(error)
+  })
 }
 </script>
 
@@ -211,9 +216,10 @@ async function run(key: string, danger: boolean) {
           <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)"><Icon name="up" :size="14" /></button>
           <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)"><Icon name="down" :size="14" /></button>
         </template>
-        <button v-if="canToggle" class="btn h-[30px] px-2.5" @click="toggle"><Icon :name="state.active ? 'pause' : 'play'" :size="13" />{{ state.active ? 'Pause' : 'Start' }}</button>
+        <button v-if="canToggle" class="btn h-[30px] px-2.5" :disabled="busy('toggle') || busy('action')" @click="toggle"><Icon :name="state.active ? 'pause' : 'play'" :size="13" />{{ state.active ? 'Pause' : 'Start' }}</button>
         <button
           class="btn h-[30px] px-0"
+          :disabled="busy('action')"
           :class="removeArmed ? 'w-auto px-2 text-xs text-red' : 'w-[30px] text-muted'"
           :aria-label="removeArmed ? `Confirm removing ${pkg.name}` : `Remove ${pkg.name}`"
           :title="pkg.finished_at ? 'Remove from list (keeps files)' : 'Remove (deletes partial files)'"
@@ -221,7 +227,7 @@ async function run(key: string, danger: boolean) {
         >
           <template v-if="removeArmed">Remove?</template><Icon v-else name="trash" :size="14" />
         </button>
-        <button v-if="actions.some((a) => a.show)" class="btn h-[30px] w-[30px] px-0 text-muted" :popovertarget="`menu-${pkg.id}`" :aria-label="`Actions for ${pkg.name}`">
+        <button v-if="actions.some((a) => a.show)" class="btn h-[30px] w-[30px] px-0 text-muted" :disabled="busy('action')" :popovertarget="`menu-${pkg.id}`" :aria-label="`Actions for ${pkg.name}`">
           <Icon name="more" :size="16" />
         </button>
         <div
@@ -256,6 +262,7 @@ async function run(key: string, danger: boolean) {
           class="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[11px] font-semibold"
           :class="toggles[st.label]!.on ? (st.label === 'EX' ? 'bg-violet/12 text-violet' : 'bg-accent/12 text-accent') : 'bg-panel text-muted ring-1 ring-line-2 ring-inset'"
           :aria-pressed="toggles[st.label]!.on"
+          :disabled="busy(st.label)"
           :title="`Click to turn ${stepNames[st.label]?.toLowerCase()} ${toggles[st.label]!.on ? 'off' : 'on'} for this package`"
           @click="toggles[st.label]!.flip()"
         >
@@ -307,7 +314,7 @@ async function run(key: string, danger: boolean) {
       <span class="text-xs text-red">{{ blocked[0]?.error }}</span>
       <div class="flex-1" />
       <input v-model="password" class="input num h-[30px] w-48" placeholder="archive password" autocomplete="off" />
-      <button class="btn h-[30px] px-2.5">Retry extraction</button>
+      <button class="btn h-[30px] px-2.5" :disabled="busy('retry')">{{ busy('retry') ? 'Retrying…' : 'Retry extraction' }}</button>
       <span v-if="retryError" class="w-full text-xs text-red">{{ retryError }}</span>
     </form>
     <ul v-if="open" class="bg-panel-2">

@@ -54,10 +54,34 @@ pub struct IntakeResult {
     pub rejected: Vec<Rejected>,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Rejected {
     pub url: String,
     pub reason: String,
+}
+
+/// Links still being collected (folders listed, names checked) before they become packages.
+/// This waits on hosters or the DLC service, so clients get it as a live event.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct IntakeView {
+    #[schema(format = Uuid)]
+    pub id: String,
+    /// Links given; 0 for a container that is still being decrypted.
+    pub links: usize,
+    /// The package name, if one was given.
+    pub name: Option<String>,
+}
+
+/// An intake running in the background; `finish` waits for its result.
+pub struct Started {
+    pub id: String,
+    handle: tokio::task::JoinHandle<Result<IntakeResult, EngineError>>,
+}
+
+impl Started {
+    pub async fn finish(self) -> Result<IntakeResult, EngineError> {
+        self.handle.await.unwrap_or(Err(EngineError::Stopped))
+    }
 }
 
 struct Entry {
@@ -83,6 +107,11 @@ pub fn extract_urls(text: &str) -> Vec<String> {
 
 impl Engine {
     pub async fn add_links(&self, intake: Intake) -> Result<IntakeResult, EngineError> {
+        self.start_links(intake)?.finish().await
+    }
+
+    /// Validates the links, then collects them in the background (see `IntakeView`).
+    pub fn start_links(&self, intake: Intake) -> Result<Started, EngineError> {
         let mut urls = intake
             .urls
             .iter()
@@ -95,19 +124,27 @@ impl Engine {
         if urls.is_empty() {
             return Err(EngineError::Invalid("no links found".into()));
         }
-        let (entries, rejected) = self
-            .collect(urls, intake.password.as_deref(), intake.name.as_deref())
-            .await;
-        let groups = group(entries, intake.name.as_deref());
-        let packages = self
-            .create(
-                groups,
-                intake.password.as_deref(),
-                intake.autostart,
-                (intake.extract, intake.organize),
-            )
-            .await?;
-        Ok(IntakeResult { packages, rejected })
+        let view = IntakeView {
+            id: crate::new_id(),
+            links: urls.len(),
+            name: intake.name.clone().filter(|n| !n.trim().is_empty()),
+        };
+        let this = self.clone();
+        Ok(self.track(view, async move {
+            let (entries, rejected) = this
+                .collect(urls, intake.password.as_deref(), intake.name.as_deref())
+                .await;
+            let groups = group(entries, intake.name.as_deref());
+            let packages = this
+                .create(
+                    groups,
+                    intake.password.as_deref(),
+                    intake.autostart,
+                    (intake.extract, intake.organize),
+                )
+                .await?;
+            Ok(IntakeResult { packages, rejected })
+        }))
     }
 
     /// Imports a DLC container: one package per container package.
@@ -117,24 +154,74 @@ impl Engine {
         autostart: Option<bool>,
         overrides: (Option<bool>, Option<bool>),
     ) -> Result<IntakeResult, EngineError> {
-        let e = &self.inner;
-        let dlc = holsdir_hosters::dlc::decrypt(&e.ctx, &e.dlc_service, content)
-            .await
-            .map_err(|err| EngineError::Invalid(err.to_string()))?;
-        let mut result = IntakeResult {
-            packages: Vec::new(),
-            rejected: Vec::new(),
+        self.start_dlc(content, autostart, overrides).finish().await
+    }
+
+    /// Decrypts and collects the container in the background (see `IntakeView`).
+    pub fn start_dlc(
+        &self,
+        content: &str,
+        autostart: Option<bool>,
+        overrides: (Option<bool>, Option<bool>),
+    ) -> Started {
+        let view = IntakeView {
+            id: crate::new_id(),
+            links: 0,
+            name: None,
         };
-        for p in dlc {
-            let urls = p.files.into_iter().map(|f| f.url).collect();
-            let (entries, rejected) = self.collect(urls, None, p.name.as_deref()).await;
-            result.rejected.extend(rejected);
-            let groups = group(entries, p.name.as_deref());
-            result
-                .packages
-                .extend(self.create(groups, None, autostart, overrides).await?);
-        }
-        Ok(result)
+        let this = self.clone();
+        let content = content.to_string();
+        self.track(view, async move {
+            let e = &this.inner;
+            let dlc = holsdir_hosters::dlc::decrypt(&e.ctx, &e.dlc_service, &content)
+                .await
+                .map_err(|err| EngineError::Invalid(err.to_string()))?;
+            let mut result = IntakeResult {
+                packages: Vec::new(),
+                rejected: Vec::new(),
+            };
+            for p in dlc {
+                let urls = p.files.into_iter().map(|f| f.url).collect();
+                let (entries, rejected) = this.collect(urls, None, p.name.as_deref()).await;
+                result.rejected.extend(rejected);
+                let groups = group(entries, p.name.as_deref());
+                result
+                    .packages
+                    .extend(this.create(groups, None, autostart, overrides).await?);
+            }
+            Ok(result)
+        })
+    }
+
+    /// Announces the intake, runs it in its own task (so it finishes even when the client that
+    /// started it goes away) and announces the outcome. Its packages arrive before `IntakeDone`.
+    fn track(
+        &self,
+        view: IntakeView,
+        work: impl Future<Output = Result<IntakeResult, EngineError>> + Send + 'static,
+    ) -> Started {
+        let e = self.inner.clone();
+        let id = view.id.clone();
+        e.intakes.lock().unwrap().insert(id.clone(), view.clone());
+        e.bus.send(Event::Intake { intake: view });
+        let handle = tokio::spawn({
+            let id = id.clone();
+            async move {
+                let res = work.await;
+                e.intakes.lock().unwrap().remove(&id);
+                let (rejected, error) = match &res {
+                    Ok(r) => (r.rejected.clone(), None),
+                    Err(err) => (Vec::new(), Some(err.to_string())),
+                };
+                e.bus.send(Event::IntakeDone {
+                    id,
+                    rejected,
+                    error,
+                });
+                res
+            }
+        });
+        Started { id, handle }
     }
 
     /// Expands folders and matches plugins. Links are checked here only when grouping needs

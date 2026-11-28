@@ -501,3 +501,55 @@ async fn deleting_never_escapes_the_package_folder() {
     assert!(incomplete.join("other/x.part").is_file());
     assert!(kept.is_file());
 }
+
+/// A background intake is announced, its packages arrive, then it ends with the rejected links;
+/// it is in the snapshot only while it runs.
+#[tokio::test]
+async fn intake_runs_in_background_with_events() {
+    let env = Env::new("intake-events").await;
+    let engine = env.engine().await;
+    let mut rx = engine.bus().subscribe();
+    let started = engine
+        .start_links(Intake {
+            text: Some("http://127.0.0.1:1/file/10/a.bin".into()),
+            autostart: Some(false),
+            ..Default::default()
+        })
+        .unwrap();
+    let id = started.id.clone();
+    let (mut announced, mut packages) = (false, 0);
+    let rejected = loop {
+        let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("intake did not finish")
+            .unwrap();
+        match ev {
+            Event::Intake { intake } if intake.id == id => {
+                assert_eq!(intake.links, 1);
+                announced = true;
+            }
+            Event::Package { .. } => packages += 1,
+            Event::IntakeDone {
+                id: done,
+                rejected,
+                error,
+            } if done == id => {
+                assert!(error.is_none(), "{error:?}");
+                break rejected;
+            }
+            _ => {}
+        }
+    };
+    assert!(announced);
+    assert!(packages >= 1, "the package arrives before intake_done");
+    assert!(rejected.is_empty());
+    assert_eq!(started.finish().await.unwrap().packages.len(), 1);
+    let Event::Snapshot { intakes, .. } = engine.snapshot().await.unwrap() else {
+        panic!("not a snapshot")
+    };
+    assert!(intakes.is_empty());
+    assert!(
+        engine.start_links(Intake::default()).is_err(),
+        "no links: refused up front"
+    );
+}

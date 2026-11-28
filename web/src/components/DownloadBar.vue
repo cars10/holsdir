@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useBusy } from '../busy'
 // Always-visible download status, one slim row: speed, overall progress, counts, pause.
 // The package list already names what is downloading, so the bar only sums it up.
 import { computed, onMounted, onUnmounted, ref } from 'vue'
@@ -74,9 +75,8 @@ const stats = computed(() => [
 // Bytes moving (or about to): the full strip. Otherwise just the status line.
 const busy = computed(() => files.value.length > 0)
 
-async function togglePause() {
-  await api.PATCH('/api/v1/settings', { body: { paused: !live.paused } })
-}
+const pending = useBusy()
+const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings', { body: { paused: !live.paused } }))
 </script>
 
 <template>
@@ -118,6 +118,7 @@ async function togglePause() {
         class="btn ml-auto h-9 shrink-0 px-3 font-semibold"
         :class="live.paused ? 'border-amber! text-amber' : ''"
         :aria-label="live.paused ? 'Resume all downloads' : 'Pause all downloads'"
+        :disabled="pending.busy('pause')"
         @click="togglePause"
       >
         <Icon :name="live.paused ? 'play' : 'pause'" :size="14" />{{ live.paused ? 'Resume' : 'Pause' }}

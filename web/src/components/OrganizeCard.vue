@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
+import { useBusy } from '../busy'
 import { api, errorMessage, type Schemas } from '../api/client'
 
+const { busy, run } = useBusy()
 const form = ref<Schemas['Settings'] | null>(null)
 const mediainfo = ref<string | null | undefined>(undefined)
 const preview = ref<Schemas['Preview'] | null>(null)
@@ -41,29 +43,30 @@ watch(
   { immediate: true },
 )
 
-async function save() {
-  if (!form.value) return
-  error.value = null
-  const f = form.value
-  const { data, error: err } = await api.PATCH('/api/v1/settings', {
-    body: {
-      organize: f.organize,
-      media_dir: f.media_dir?.trim() || null,
-      movie_template: f.movie_template,
-      series_template: f.series_template,
-      unsorted_template: f.unsorted_template,
-      organize_language: f.organize_language || null,
-      tmdb_api_key: f.tmdb_api_key?.trim() || null,
-    },
+const save = () =>
+  run('save', async () => {
+    if (!form.value) return
+    error.value = null
+    const f = form.value
+    const { data, error: err } = await api.PATCH('/api/v1/settings', {
+      body: {
+        organize: f.organize,
+        media_dir: f.media_dir?.trim() || null,
+        movie_template: f.movie_template,
+        series_template: f.series_template,
+        unsorted_template: f.unsorted_template,
+        organize_language: f.organize_language || null,
+        tmdb_api_key: f.tmdb_api_key?.trim() || null,
+      },
+    })
+    if (err) {
+      error.value = errorMessage(err)
+      return
+    }
+    form.value = data
+    saved.value = true
+    setTimeout(() => (saved.value = false), 1500)
   })
-  if (err) {
-    error.value = errorMessage(err)
-    return
-  }
-  form.value = data
-  saved.value = true
-  setTimeout(() => (saved.value = false), 1500)
-}
 
 // Shown next to the templates; examples use the title Nosferatu: A Symphony of Horror.
 const modifiers = [
@@ -130,7 +133,7 @@ const templates = [
         <div class="flex-1" />
         <span v-if="saved" class="text-green">Saved</span>
         <span v-if="error" class="text-red" role="alert">{{ error }}</span>
-        <button class="btn btn-primary">Save</button>
+        <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
       </div>
     </form>
 

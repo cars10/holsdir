@@ -8,6 +8,14 @@ import type { Schemas } from '../api/client'
 type Package = Schemas['PackageView']
 type FileProgress = Schemas['FileProgress']
 type Event = Schemas['Event']
+type Account = Schemas['Account']
+
+/** How an intake ended, for the Add links page (kept until dismissed). */
+export interface IntakeNotice {
+  id: string
+  rejected: Schemas['Rejected'][]
+  error: string | null
+}
 
 export const useLive = defineStore('live', () => {
   // shallowRef + triggerRef: one reactive update per event instead of deep proxies over every file.
@@ -17,6 +25,12 @@ export const useLive = defineStore('live', () => {
   const archiveProgress = shallowRef(new Map<string, number>())
   // Files whose link check runs; each leaves with its next file event.
   const checking = shallowRef(new Set<string>())
+  // Accounts, and the ones whose login is being checked (each leaves with its next account event).
+  const accounts = shallowRef(new Map<string, Account>())
+  const accountChecking = shallowRef(new Set<string>())
+  // Links still being collected (folders listed, names checked, containers decrypted).
+  const intakes = shallowRef(new Map<string, Schemas['IntakeView']>())
+  const intakeNotices = ref<IntakeNotice[]>([])
   const totalSpeed = ref(0)
   const paused = ref(false)
   const connected = ref(false)
@@ -33,6 +47,31 @@ export const useLive = defineStore('live', () => {
         progress.value = new Map()
         checking.value = new Set()
         paused.value = ev.paused
+        accounts.value = new Map(ev.accounts.map((a) => [a.id, a]))
+        accountChecking.value = new Set()
+        intakes.value = new Map(ev.intakes.map((i) => [i.id, i]))
+        break
+      case 'intake':
+        intakes.value.set(ev.intake.id, ev.intake)
+        triggerRef(intakes)
+        break
+      case 'intake_done':
+        intakes.value.delete(ev.id)
+        triggerRef(intakes)
+        if (ev.error || ev.rejected.length) intakeNotices.value.push({ id: ev.id, rejected: ev.rejected, error: ev.error ?? null })
+        break
+      case 'account':
+        accounts.value.set(ev.account.id, ev.account)
+        triggerRef(accounts)
+        if (accountChecking.value.delete(ev.account.id)) triggerRef(accountChecking)
+        break
+      case 'account_removed':
+        accounts.value.delete(ev.id)
+        triggerRef(accounts)
+        break
+      case 'account_checking':
+        accountChecking.value.add(ev.id)
+        triggerRef(accountChecking)
         break
       case 'package':
         packages.value.set(ev.package.id, ev.package)
@@ -116,6 +155,8 @@ export const useLive = defineStore('live', () => {
     socket?.close()
   }
 
+  // Same order as GET /accounts: by service, then priority.
+  const accountList = computed(() => [...accounts.value.values()].sort((a, b) => a.service.localeCompare(b.service) || b.priority - a.priority))
   const list = computed(() => [...packages.value.values()].sort((a, b) => b.priority - a.priority))
 
   /** Bytes done for a file: live progress while running, else the stored value. */
@@ -123,5 +164,22 @@ export const useLive = defineStore('live', () => {
     return progress.value.get(f.id)?.bytes_done ?? f.bytes_done
   }
 
-  return { packages, progress, archiveProgress, checking, totalSpeed, paused, connected, list, connect, disconnect, fileDone }
+  return {
+    packages,
+    progress,
+    archiveProgress,
+    checking,
+    accounts,
+    accountList,
+    accountChecking,
+    intakes,
+    intakeNotices,
+    totalSpeed,
+    paused,
+    connected,
+    list,
+    connect,
+    disconnect,
+    fileDone,
+  }
 })

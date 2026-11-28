@@ -36,7 +36,7 @@
         "tags": [
           "accounts"
         ],
-        "summary": "Adds an account and checks it right away. Secrets are stored encrypted and never returned.",
+        "summary": "Adds an account. Secrets are stored encrypted and never returned. The login is checked in\nthe background: `account_checking`, then an `account` event with the result.",
         "operationId": "add_account",
         "requestBody": {
           "content": {
@@ -109,7 +109,7 @@
         "tags": [
           "accounts"
         ],
-        "summary": "Changes an account; new credentials are checked right away.",
+        "summary": "Changes an account; new credentials are checked in the background (see adding).",
         "operationId": "update_account",
         "parameters": [
           {
@@ -161,7 +161,7 @@
         "tags": [
           "accounts"
         ],
-        "summary": "Logs in again and refreshes status, expiry and traffic.",
+        "summary": "Starts a check: logs in again and refreshes status, expiry and traffic. Returns the account\nas it was; the result arrives as an `account` event.",
         "operationId": "check_account",
         "parameters": [
           {
@@ -335,6 +335,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IntakeResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeStarted"
                 }
               }
             }
@@ -544,7 +554,7 @@
         "tags": [
           "packages"
         ],
-        "summary": "Adds links: checks them and groups them into packages (staged unless `autostart`).",
+        "summary": "Adds links: checks them and groups them into packages (staged unless `autostart`).\nFolder links and links without a file name are checked with the hoster first, which can\ntake a while; `background` replies before that.",
         "operationId": "add_package",
         "requestBody": {
           "content": {
@@ -563,6 +573,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IntakeResult"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeStarted"
                 }
               }
             }
@@ -1553,6 +1573,10 @@
               "null"
             ]
           },
+          "background": {
+            "type": "boolean",
+            "description": "Reply 202 right away; see `AddLinks.background`."
+          },
           "content": {
             "type": "string",
             "description": "The container file's content."
@@ -1582,6 +1606,10 @@
               "null"
             ],
             "description": "Start right away instead of staging. Default: the `auto_confirm` setting."
+          },
+          "background": {
+            "type": "boolean",
+            "description": "Reply 202 right away instead of after the links were checked; the outcome arrives on\nthe WebSocket as `intake` and `intake_done` events."
           },
           "extract": {
             "type": [
@@ -1843,9 +1871,24 @@
             "required": [
               "packages",
               "paused",
+              "accounts",
+              "intakes",
               "type"
             ],
             "properties": {
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              },
+              "intakes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/IntakeView"
+                },
+                "description": "Intakes still collecting links."
+              },
               "packages": {
                 "type": "array",
                 "items": {
@@ -1938,6 +1981,118 @@
                 "type": "string",
                 "enum": [
                   "links_checking"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Links are being collected: folders listed, names checked, or a container decrypted.",
+            "required": [
+              "intake",
+              "type"
+            ],
+            "properties": {
+              "intake": {
+                "$ref": "#/components/schemas/IntakeView"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "intake"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An intake ended. Its packages arrived before as `package` events.",
+            "required": [
+              "id",
+              "rejected",
+              "type"
+            ],
+            "properties": {
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why nothing was added, e.g. the container could not be decrypted."
+              },
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "rejected": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Rejected"
+                },
+                "description": "Links that were not added, with the reason."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "intake_done"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An account was added or changed, or a check finished.",
+            "required": [
+              "account",
+              "type"
+            ],
+            "properties": {
+              "account": {
+                "$ref": "#/components/schemas/Account"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "account"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "account_removed"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The account's login is being checked; an `account` event follows.",
+            "required": [
+              "id",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "account_checking"
                 ]
               }
             }
@@ -2223,6 +2378,45 @@
               "$ref": "#/components/schemas/Rejected"
             },
             "description": "Links that were not added, with the reason."
+          }
+        }
+      },
+      "IntakeStarted": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Matches the `intake` / `intake_done` events."
+          }
+        }
+      },
+      "IntakeView": {
+        "type": "object",
+        "description": "Links still being collected (folders listed, names checked) before they become packages.\nThis waits on hosters or the DLC service, so clients get it as a live event.",
+        "required": [
+          "id",
+          "links"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "links": {
+            "type": "integer",
+            "description": "Links given; 0 for a container that is still being decrypted.",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The package name, if one was given."
           }
         }
       },

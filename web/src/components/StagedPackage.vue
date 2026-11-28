@@ -6,6 +6,7 @@ import { bytes } from '../format'
 import HosterIcon from './HosterIcon.vue'
 import { useLive } from '../stores/live'
 import Icon from './Icon.vue'
+import { useBusy } from '../busy'
 
 type Package = Schemas['PackageView']
 
@@ -46,12 +47,16 @@ const online = computed(() => {
   return { text: n === 1 ? 'online' : `all ${n} online`, cls: 'text-green', dot: 'bg-green' }
 })
 
-async function run(p: Promise<{ error?: unknown }>) {
-  const { error: err } = await p
-  error.value = err ? errorMessage(err) : null
-}
+// One key for everything that moves or removes links or the package: they change the same
+// rows, so one at a time. Settings each have their own key.
+const { busy, run: act } = useBusy()
+const run = (key: string, req: () => Promise<{ error?: unknown }>) =>
+  act(key, async () => {
+    const { error: err } = await req()
+    error.value = err ? errorMessage(err) : null
+  })
 
-const patch = (body: Schemas['UpdatePackage']) => run(api.PATCH('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id } }, body }))
+const patch = (body: Schemas['UpdatePackage']) => run(Object.keys(body)[0]!, () => api.PATCH('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id } }, body }))
 
 // --- Rename: click the name or the pencil, Enter saves, Escape cancels.
 const editing = ref(false)
@@ -94,24 +99,33 @@ function pick(id: string, on: boolean) {
 
 // Re-checks the links (e.g. after a hoster outage); results arrive per link through the live updates.
 const checking = computed(() => props.pkg.files.some((f) => live.checking.has(f.id)))
-const recheck = () => run(api.POST('/api/v1/packages/{id}/check', { params: { path: { id: props.pkg.id } } }))
+const recheck = () => run('check', () => api.POST('/api/v1/packages/{id}/check', { params: { path: { id: props.pkg.id } } }))
 
-const removeLinks = (ids: string[]) => run(api.POST('/api/v1/links/remove', { body: { ids } }))
-const splitOff = (ids: string[], name: string) => run(api.POST('/api/v1/links/move', { body: { ids, new_name: name } }))
+const removeLinks = (ids: string[]) => run('links', () => api.POST('/api/v1/links/remove', { body: { ids } }))
+const splitOff = (ids: string[], name: string) => api.POST('/api/v1/links/move', { body: { ids, new_name: name } })
 
-async function splitPicked() {
-  await splitOff([...picked.value], `${props.pkg.name} (2)`)
-  picked.value = new Set()
-}
+const splitPicked = () =>
+  run('links', async () => {
+    const res = await splitOff([...picked.value], `${props.pkg.name} (2)`)
+    picked.value = new Set()
+    return res
+  })
 
-// The biggest hoster group stays; every other hoster gets its own package.
-async function splitByHoster() {
-  const groups = hosters.value.map((h) => props.pkg.files.filter((f) => f.hoster === h)).sort((a, b) => b.length - a.length)
-  for (const g of groups.slice(1)) await splitOff(g.map((f) => f.id), `${props.pkg.name} (${g[0]!.hoster})`)
-}
+// The biggest hoster group stays; every other hoster gets its own package. One after another:
+// each split changes the source package the next one reads from.
+const splitByHoster = () =>
+  run('links', async () => {
+    const groups = hosters.value.map((h) => props.pkg.files.filter((f) => f.hoster === h)).sort((a, b) => b.length - a.length)
+    for (const g of groups.slice(1)) {
+      const res = await splitOff(g.map((f) => f.id), `${props.pkg.name} (${g[0]!.hoster})`)
+      if (res.error) return res
+    }
+    return {}
+  })
 
-const confirm = (start: boolean) => run(api.POST('/api/v1/packages/{id}/confirm', { params: { path: { id: props.pkg.id }, query: { start } } }))
-const discard = () => run(api.DELETE('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id }, query: { delete_files: false } } }))
+const confirm = (start: boolean) => run('links', () => api.POST('/api/v1/packages/{id}/confirm', { params: { path: { id: props.pkg.id }, query: { start } } }))
+const discard = () => run('links', () => api.DELETE('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id }, query: { delete_files: false } } }))
+const moving = computed(() => busy('links'))
 
 function onlineDot(online: boolean | null | undefined) {
   if (online === true) return 'bg-green'
@@ -121,7 +135,7 @@ function onlineDot(online: boolean | null | undefined) {
 
 const chip = 'inline-flex h-[24px] items-center gap-1 rounded-xs px-2.5 text-[11.5px] font-semibold'
 const chipOff = 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset'
-const linkBtn = 'text-xs font-medium text-muted hover:text-text'
+const linkBtn = 'text-xs font-medium text-muted hover:text-text disabled:opacity-50'
 </script>
 
 <template>
@@ -154,32 +168,34 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
             <Icon name="edit" :size="15" />
           </button>
         </div>
-        <!-- Visible while collapsed: are the links alive, and where from. -->
-        <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          <span class="inline-flex items-center gap-1.5 font-medium" :class="online.cls"><span class="size-2 rounded-xs" :class="online.dot" />{{ online.text }}</span>
+        <!-- Visible while collapsed: size, where from, are the links alive. One line that never
+             wraps, fixed size width, and the parts that change while links are checked last, so
+             nothing shifts while results come in. -->
+        <div class="mt-1 flex min-w-0 items-center gap-x-3 overflow-hidden text-xs whitespace-nowrap">
+          <span class="num w-[10ch] shrink-0 text-muted">{{ bytes(size) }}</span>
+          <span v-for="h in hosterSummary" :key="h.name" class="inline-flex shrink-0 items-center gap-1.5 text-muted">
+            <HosterIcon :url="h.url" />{{ h.name }}<span v-if="hosterSummary.length > 1" class="num text-faint">×{{ h.count }}</span>
+          </span>
+          <span class="inline-flex min-w-0 items-center gap-1.5 truncate font-medium" :class="online.cls"><span class="size-2 shrink-0 rounded-xs" :class="online.dot" />{{ online.text }}</span>
           <button
             v-if="offline.length || pkg.files.some((f) => f.online == null)"
-            class="font-medium text-muted underline decoration-dotted underline-offset-2 hover:text-text disabled:opacity-60"
-            :disabled="checking"
+            class="shrink-0 font-medium text-muted underline decoration-dotted underline-offset-2 hover:text-text disabled:opacity-60"
+            :disabled="checking || busy('check')"
             @click.stop="recheck"
           >
             {{ checking ? 'Checking…' : 'Check again' }}
           </button>
-          <span class="num text-muted">{{ bytes(size) }}</span>
-          <span v-for="h in hosterSummary" :key="h.name" class="inline-flex items-center gap-1.5 text-muted">
-            <HosterIcon :url="h.url" />{{ h.name }}<span v-if="hosterSummary.length > 1" class="num text-faint">×{{ h.count }}</span>
-          </span>
         </div>
       </div>
-      <button class="btn h-[30px] px-2.5" title="Add to Downloads paused" @click="confirm(false)">Add</button>
-      <button class="btn h-[30px] px-2.5" @click="confirm(true)">Start</button>
-      <button class="btn h-[30px] px-2 text-muted" :aria-label="`Discard ${pkg.name}`" title="Discard" @click="discard"><Icon name="trash" :size="14" /></button>
+      <button class="btn h-[30px] px-2.5" title="Add to Downloads paused" :disabled="moving" @click="confirm(false)">Add</button>
+      <button class="btn h-[30px] px-2.5" :disabled="moving" @click="confirm(true)">Start</button>
+      <button class="btn h-[30px] px-2 text-muted" :disabled="moving" :aria-label="`Discard ${pkg.name}`" title="Discard" @click="discard"><Icon name="trash" :size="14" /></button>
     </div>
 
     <!-- Collapsed: package-wide fixes stay reachable without opening it. -->
     <div v-if="!open && (hosters.length > 1 || offline.length)" class="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 pt-2 pl-[68px]">
-      <button v-if="hosters.length > 1" :class="linkBtn" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
-      <button v-if="offline.length" :class="linkBtn" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
+      <button v-if="hosters.length > 1" :class="linkBtn" :disabled="moving" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
+      <button v-if="offline.length" :class="linkBtn" :disabled="moving" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
     </div>
     <p v-if="error" class="px-5 pt-2 pl-[68px] text-xs text-red" role="alert">{{ error }}</p>
     <div class="pb-3" />
@@ -191,10 +207,10 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
         <dd class="num min-w-0 truncate text-muted" :title="`${downloadDir}/${pkg.dir_name}`">{{ downloadDir ? `${downloadDir}/` : '' }}{{ pkg.dir_name }}</dd>
         <dt class="caps">When done</dt>
         <dd class="flex flex-wrap gap-2">
-          <button type="button" :class="[chip, extracts ? 'bg-violet/12 text-violet' : chipOff]" :aria-pressed="extracts" title="Extract archives" @click="patch({ extract: !extracts })">
+          <button type="button" :class="[chip, extracts ? 'bg-violet/12 text-violet' : chipOff]" :aria-pressed="extracts" :disabled="busy('extract')" title="Extract archives" @click="patch({ extract: !extracts })">
             <Icon :name="extracts ? 'check' : 'x'" :size="12" />Extract
           </button>
-          <button type="button" :class="[chip, organizes ? 'bg-accent/12 text-accent' : chipOff]" :aria-pressed="organizes" title="Organize into the media library when finished" @click="patch({ organize: !organizes })">
+          <button type="button" :class="[chip, organizes ? 'bg-accent/12 text-accent' : chipOff]" :aria-pressed="organizes" :disabled="busy('organize')" title="Organize into the media library when finished" @click="patch({ organize: !organizes })">
             <Icon :name="organizes ? 'check' : 'x'" :size="12" />Organize
           </button>
         </dd>
@@ -226,12 +242,12 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
           <span v-else>{{ pkg.files.length }} link{{ pkg.files.length === 1 ? '' : 's' }}</span>
         </label>
         <template v-if="picked.size">
-          <button :class="linkBtn" :disabled="picked.size === pkg.files.length" @click="splitPicked">Split into new package</button>
-          <button :class="[linkBtn, 'hover:text-red']" @click="removeLinks([...picked])">Remove</button>
+          <button :class="linkBtn" :disabled="moving || picked.size === pkg.files.length" @click="splitPicked">Split into new package</button>
+          <button :class="[linkBtn, 'hover:text-red']" :disabled="moving" @click="removeLinks([...picked])">Remove</button>
         </template>
         <div class="flex-1" />
-        <button v-if="hosters.length > 1" :class="linkBtn" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
-        <button v-if="offline.length" :class="linkBtn" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
+        <button v-if="hosters.length > 1" :class="linkBtn" :disabled="moving" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
+        <button v-if="offline.length" :class="linkBtn" :disabled="moving" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
       </div>
 
       <ul class="pb-1">
@@ -250,8 +266,8 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
             <span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span>
             <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-accent focus-visible:opacity-100" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>
           </span>
-          <span class="num text-right text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
-          <button class="rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-red focus-visible:opacity-100" :aria-label="`Remove ${f.name}`" title="Remove link" @click.stop="removeLinks([f.id])"><Icon name="x" :size="13" /></button>
+          <span class="num w-[10ch] text-right text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
+          <button class="rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-red focus-visible:opacity-100" :disabled="moving" :aria-label="`Remove ${f.name}`" title="Remove link" @click.stop="removeLinks([f.id])"><Icon name="x" :size="13" /></button>
         </li>
       </ul>
     </template>

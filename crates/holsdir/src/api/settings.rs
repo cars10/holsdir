@@ -9,8 +9,8 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::error::{ApiError, ApiResult};
 use crate::api::auth::ViaToken;
+use crate::api::error::{ApiError, ApiResult};
 use crate::api::state::AppState;
 use crate::engine::EngineError;
 
