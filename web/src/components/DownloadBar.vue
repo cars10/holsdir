@@ -5,6 +5,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, type Schemas } from '../api/client'
 import { bytes, duration, speed } from '../format'
 import { packageState } from '../packageState'
+import Icon from './Icon.vue'
 import { useLive } from '../stores/live'
 
 const live = useLive()
@@ -119,7 +120,7 @@ async function togglePause() {
         :aria-label="live.paused ? 'Resume all downloads' : 'Pause all downloads'"
         @click="togglePause"
       >
-        {{ live.paused ? '▶ Resume' : '❚❚ Pause' }}
+        <Icon :name="live.paused ? 'play' : 'pause'" :size="14" />{{ live.paused ? 'Resume' : 'Pause' }}
       </button>
     </div>
   </footer>

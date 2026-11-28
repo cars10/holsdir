@@ -1,3 +1,4 @@
+import type { IconName } from './components/Icon.vue'
 import type { Schemas } from './api/client'
 
 type Package = Schemas['PackageView']
@@ -93,14 +94,14 @@ export function packageSteps(p: Package, organizeOn: boolean): Step[] {
 
 export const stepNames: Record<string, string> = { DL: 'Download', EX: 'Extract', ORG: 'Organize' }
 
-export const stepStyle: Record<StepState, { icon: string; cls: string }> = {
-  done: { icon: '✓', cls: 'bg-green/12 text-green' },
-  running: { icon: '↻', cls: 'bg-blue/12 text-blue' },
-  waiting: { icon: '…', cls: 'bg-amber/12 text-amber' },
+export const stepStyle: Record<StepState, { icon?: IconName; cls: string }> = {
+  done: { icon: 'check', cls: 'bg-green/12 text-green' },
+  running: { icon: 'refresh', cls: 'bg-blue/12 text-blue' },
+  waiting: { icon: 'clock', cls: 'bg-amber/12 text-amber' },
   paused: { icon: 'pause', cls: 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset' },
-  warn: { icon: '!', cls: 'bg-amber/12 text-amber' },
-  failed: { icon: '✕', cls: 'bg-red/12 text-red' },
-  skipped: { icon: '', cls: 'text-faint ring-1 ring-line-2 ring-inset' },
+  warn: { icon: 'alert', cls: 'bg-amber/12 text-amber' },
+  failed: { icon: 'x', cls: 'bg-red/12 text-red' },
+  skipped: { cls: 'text-faint ring-1 ring-line-2 ring-inset' },
 }
 
 export const toneClass: Record<Tone, string> = {

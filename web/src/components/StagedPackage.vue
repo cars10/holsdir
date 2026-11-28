@@ -192,10 +192,10 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
         <dt class="caps">When done</dt>
         <dd class="flex flex-wrap gap-2">
           <button type="button" :class="[chip, extracts ? 'bg-violet/12 text-violet' : chipOff]" :aria-pressed="extracts" title="Extract archives" @click="patch({ extract: !extracts })">
-            {{ extracts ? '✓' : '✕' }} Extract
+            <Icon :name="extracts ? 'check' : 'x'" :size="12" />Extract
           </button>
           <button type="button" :class="[chip, organizes ? 'bg-accent/12 text-accent' : chipOff]" :aria-pressed="organizes" title="Organize into the media library when finished" @click="patch({ organize: !organizes })">
-            {{ organizes ? '✓' : '✕' }} Organize
+            <Icon :name="organizes ? 'check' : 'x'" :size="12" />Organize
           </button>
         </dd>
         <dt class="caps"><label :for="`pw-${pkg.id}`">Password</label></dt>
@@ -251,7 +251,7 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
             <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-accent focus-visible:opacity-100" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>
           </span>
           <span class="num text-right text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
-          <button class="rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-red focus-visible:opacity-100" :aria-label="`Remove ${f.name}`" title="Remove link" @click.stop="removeLinks([f.id])">✕</button>
+          <button class="rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-red focus-visible:opacity-100" :aria-label="`Remove ${f.name}`" title="Remove link" @click.stop="removeLinks([f.id])"><Icon name="x" :size="13" /></button>
         </li>
       </ul>
     </template>

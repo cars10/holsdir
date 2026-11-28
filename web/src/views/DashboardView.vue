@@ -185,7 +185,7 @@ function diskTone(d: Schemas['Disk']) {
             <span class="min-w-0 flex-1">
               <span class="block truncate font-medium" :title="p.name">{{ p.name }}</span>
               <span class="num block truncate text-xs text-muted">
-                <span class="font-medium" :class="toneText[packageState(p).tone]">{{ packageState(p).tone === 'green' ? '✓ ' : '' }}{{ packageState(p).label }}</span>
+                <span class="inline-flex items-center gap-1 font-medium align-bottom" :class="toneText[packageState(p).tone]"><Icon v-if="packageState(p).tone === 'green'" name="check" :size="12" />{{ packageState(p).label }}</span>
                 · {{ bytes(sizeOf(p)) }}
               </span>
             </span>
@@ -198,10 +198,10 @@ function diskTone(d: Schemas['Disk']) {
 
     <div class="flex min-w-0 flex-col gap-6">
       <!-- Needs attention: a full card only when something does. -->
-      <p v-if="!issues.length" class="card px-5 py-3 text-muted"><span class="text-green">✓</span> Nothing needs attention</p>
+      <p v-if="!issues.length" class="card flex items-center gap-2 px-5 py-3 text-muted"><Icon name="check" :size="14" class="text-green" />Nothing needs attention</p>
       <section v-else class="card overflow-hidden">
         <header class="card-head">
-          <h2>Needs attention</h2>
+          <h2 class="flex items-center gap-2"><Icon name="alert" :size="15" class="text-red" />Needs attention</h2>
           <span class="num inline-flex h-[20px] items-center rounded-xs bg-red/12 px-2 text-[11px] font-semibold text-red">{{ issues.length }}</span>
         </header>
         <ul>

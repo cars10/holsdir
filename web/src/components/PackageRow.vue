@@ -192,7 +192,7 @@ async function run(key: string, danger: boolean) {
             <span class="block h-full rounded-xs transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 }]" :style="{ width: `${pct}%` }" />
           </span>
           <span class="num mt-1 block truncate text-xs text-muted">
-            <span class="font-medium" :class="toneText[state.tone]">{{ pkg.finished_at && state.tone === 'green' ? '✓ ' : '' }}{{ state.label }}</span>
+            <span class="inline-flex items-center gap-1 font-medium align-bottom" :class="toneText[state.tone]"><Icon v-if="pkg.finished_at && state.tone === 'green'" name="check" :size="12" />{{ state.label }}</span>
             · {{ meta }}
           </span>
         </span>
@@ -208,10 +208,10 @@ async function run(key: string, danger: boolean) {
       <div class="flex justify-end gap-1.5">
         <template v-if="order">
           <!-- Reordering is occasional: only on hover/focus, so the row stays calm. -->
-          <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)">↑</button>
-          <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)">↓</button>
+          <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)"><Icon name="up" :size="14" /></button>
+          <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)"><Icon name="down" :size="14" /></button>
         </template>
-        <button v-if="canToggle" class="btn h-[30px] px-2.5" @click="toggle">{{ state.active ? 'Pause' : 'Start' }}</button>
+        <button v-if="canToggle" class="btn h-[30px] px-2.5" @click="toggle"><Icon :name="state.active ? 'pause' : 'play'" :size="13" />{{ state.active ? 'Pause' : 'Start' }}</button>
         <button
           class="btn h-[30px] px-0"
           :class="removeArmed ? 'w-auto px-2 text-xs text-red' : 'w-[30px] text-muted'"
@@ -259,11 +259,10 @@ async function run(key: string, danger: boolean) {
           :title="`Click to turn ${stepNames[st.label]?.toLowerCase()} ${toggles[st.label]!.on ? 'off' : 'on'} for this package`"
           @click="toggles[st.label]!.flip()"
         >
-          {{ toggles[st.label]!.on ? '✓' : '✕' }} {{ stepNames[st.label] }}
+          <Icon :name="toggles[st.label]!.on ? 'check' : 'x'" :size="11" />{{ stepNames[st.label] }}
         </button>
         <span v-else class="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[11px] font-semibold" :class="stepStyle[st.state].cls">
-          <Icon v-if="stepStyle[st.state].icon === 'pause'" name="pause" :size="11" />
-          <span v-else-if="stepStyle[st.state].icon" aria-hidden="true">{{ stepStyle[st.state].icon }}</span>{{ stepNames[st.label] }}
+          <Icon v-if="stepStyle[st.state].icon" :name="stepStyle[st.state].icon!" :size="11" :class="{ 'motion-safe:animate-spin': st.state === 'running' }" />{{ stepNames[st.label] }}
         </span>
         {{ toggles[st.label] ? (toggles[st.label]!.on ? 'when downloaded' : 'off') : st.note }}
       </span>
