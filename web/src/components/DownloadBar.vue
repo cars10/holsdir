@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// Always-visible download status. Every section has the same three rows (label, value, detail)
-// so they line up across the bar; the one progress bar is the line along the top.
+// Always-visible download status, one slim row: speed, overall progress, counts, pause.
+// The package list already names what is downloading, so the bar only sums it up.
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, type Schemas } from '../api/client'
 import { bytes, duration, speed } from '../format'
@@ -40,21 +40,11 @@ const overall = computed(() => bytesOf(files.value))
 const pct = computed(() => (overall.value.total ? (overall.value.done / overall.value.total) * 100 : 0))
 const eta = computed(() => (live.totalSpeed ? (overall.value.total - overall.value.done) / live.totalSpeed : null))
 const count = (s: Schemas['FileStatus']) => files.value.filter((f) => f.status === s).length
-const finishedFiles = computed(() => files.value.filter((f) => f.status === 'done' || f.status === 'offline').length)
-
 const unpacking = computed(() =>
   active.value.flatMap((p) =>
     p.archives.filter((a) => a.status === 'extracting').map((a) => ({ pkg: p.name, name: a.first_part, pct: live.archiveProgress.get(a.id) ?? 0 })),
   ),
 )
-
-// Headline: the first downloading package in queue order (stable, unlike "fastest file").
-const current = computed(() => {
-  const p = active.value.find((p) => p.files.some((f) => f.status === 'downloading'))
-  if (!p) return null
-  const b = bytesOf(p.files)
-  return { name: p.name, pct: b.total ? (b.done / b.total) * 100 : 0 }
-})
 
 const status = computed(() => {
   if (!live.connected) return { label: 'Offline', text: 'text-amber', dot: 'bg-amber' }
@@ -65,16 +55,23 @@ const status = computed(() => {
   return { label: 'Idle', text: 'text-muted', dot: 'bg-faint' }
 })
 
-const headline = computed(() => current.value?.name ?? unpacking.value[0]?.pkg ?? (files.value.length ? `${files.value.length} files pending` : 'Nothing in the queue'))
-
-const detail = computed(() => {
-  const u = unpacking.value[0]
-  if (u && !current.value) return { text: `Unpacking ${u.name} · ${u.pct.toFixed(0)}%`, cls: 'text-violet' }
-  const parts = [current.value && `${current.value.pct.toFixed(0)}% of package`, `${count('downloading')} active`, `${count('queued')} queued`]
-  if (count('waiting')) parts.push(`${count('waiting')} waiting`)
-  if (u) parts.push(`unpacking ${unpacking.value.length}`)
-  return { text: parts.filter(Boolean).join(' · '), cls: 'text-muted' }
-})
+const counts = computed(() =>
+  [
+    count('downloading') && `${count('downloading')} active`,
+    count('queued') && `${count('queued')} queued`,
+    count('waiting') && `${count('waiting')} waiting`,
+    unpacking.value.length && `${unpacking.value.length} unpacking`,
+  ]
+    .filter(Boolean)
+    .join(' · '),
+)
+const stats = computed(() => [
+  { label: 'Loaded', value: `${bytes(overall.value.done)} / ${bytes(overall.value.total)}`, cls: '' },
+  { label: 'Left', value: duration(eta.value), cls: '' },
+  { label: 'Queue', value: counts.value || '–', cls: 'hidden xl:block' },
+])
+// Bytes moving (or about to): the full strip. Otherwise just the status line.
+const busy = computed(() => files.value.length > 0)
 
 async function togglePause() {
   await api.PATCH('/api/v1/settings', { body: { paused: !live.paused } })
@@ -82,45 +79,42 @@ async function togglePause() {
 </script>
 
 <template>
-  <footer class="fixed inset-x-0 bottom-[72px] z-20 border-t border-line-2 bg-panel md:bottom-0 md:left-[232px]" aria-label="Download status">
-    <div class="h-1 bg-line">
-      <div class="h-full bg-accent shadow-[0_0_10px_var(--glow)] transition-[width] duration-700" :style="{ width: `${pct}%` }" />
-    </div>
+  <footer
+    class="fixed inset-x-0 bottom-[72px] z-20 border-t bg-panel md:bottom-0 md:left-[232px]"
+    :class="live.paused ? 'border-amber/60 bg-amber/5' : 'border-line-2'"
+    aria-label="Download status"
+  >
+    <div class="flex h-14 items-center gap-5 px-4 md:px-6">
+      <span class="caps flex shrink-0 items-center gap-2" :class="status.text"><span class="size-1.5 rounded-full" :class="status.dot" />{{ status.label }}</span>
 
-    <!-- Rows: label (h-4) · value (h-9) · detail (h-4). -->
-    <div class="flex items-center gap-8 px-4 py-4 md:px-6">
-      <section class="grid min-w-0 flex-1 grid-rows-[1rem_2.25rem_1rem] gap-y-1 lg:max-w-[360px]">
-        <span class="caps flex items-center gap-2" :class="status.text"><span class="size-1.5 rounded-full" :class="status.dot" />{{ status.label }}</span>
-        <span class="self-center truncate text-[15px] font-semibold" :title="headline">{{ headline }}</span>
-        <span class="num truncate text-xs" :class="detail.cls">{{ detail.text }}</span>
-      </section>
-
-      <section class="grid shrink-0 grid-rows-[1rem_2.25rem_1rem] gap-y-1 lg:min-w-0 lg:flex-1 lg:grid-cols-[9rem_1fr] lg:gap-x-5">
-        <span class="caps lg:col-span-2">Speed</span>
-        <span class="num self-center text-2xl font-medium" :class="live.totalSpeed ? 'text-accent glow' : 'text-muted'">{{ speed(live.totalSpeed) }}</span>
-        <svg
-          class="col-start-2 row-span-2 row-start-2 hidden h-full w-full lg:block"
-          :viewBox="`0 0 ${SAMPLES - 1} 100`"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-        >
+      <template v-if="busy">
+        <span class="num shrink-0 text-lg font-medium whitespace-nowrap" :class="live.totalSpeed ? 'text-accent glow' : 'text-muted'">{{ speed(live.totalSpeed) }}</span>
+        <svg class="hidden h-8 w-28 shrink-0 lg:block" :viewBox="`0 0 ${SAMPLES - 1} 100`" preserveAspectRatio="none" role="img" :aria-label="`Speed over the last 2 minutes, peak ${speed(peak)}`">
+          <title>peak {{ speed(peak) }}</title>
           <line x1="0" y1="100" :x2="SAMPLES - 1" y2="100" class="stroke-line" vector-effect="non-scaling-stroke" />
           <template v-if="chart">
             <polygon :points="chart.area" class="fill-accent/15" />
             <polyline :points="chart.line" class="fill-none stroke-accent" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linejoin="round" />
           </template>
         </svg>
-        <span class="num col-start-1 row-start-3 text-xs text-muted">peak {{ speed(peak) }}</span>
-      </section>
+        <div class="hidden h-1.5 min-w-16 flex-1 overflow-hidden rounded-full bg-line sm:block">
+          <div class="h-full rounded-full bg-accent shadow-[0_0_10px_var(--glow)] transition-[width] duration-700" :style="{ width: `${pct}%` }" />
+        </div>
+        <span class="num shrink-0 text-lg font-medium">{{ pct.toFixed(0) }}%</span>
+        <!-- Label over value, split by rules, so the numbers don't run together. -->
+        <dl class="hidden shrink-0 divide-x divide-line md:flex">
+          <div v-for="st in stats" :key="st.label" class="px-4 last:pr-0" :class="st.cls">
+            <dt class="caps text-[10px]">{{ st.label }}</dt>
+            <dd class="num text-[13px] whitespace-nowrap">{{ st.value }}</dd>
+          </div>
+        </dl>
+      </template>
+      <span v-else class="flex-1 truncate text-xs text-muted">{{ live.connected ? 'Nothing queued' : 'Reconnecting…' }}</span>
 
-      <section class="hidden w-[240px] shrink-0 grid-rows-[1rem_2.25rem_1rem] gap-y-1 sm:grid">
-        <span class="caps">Total</span>
-        <span class="num self-center text-2xl font-medium">{{ pct.toFixed(1) }}%</span>
-        <span class="num truncate text-xs text-muted">{{ finishedFiles }}/{{ files.length }} files · {{ bytes(overall.done) }} / {{ bytes(overall.total) }} · ETA {{ duration(eta) }}</span>
-      </section>
-
+      <!-- Idle with nothing queued there is nothing to pause; paused it must stay to resume. -->
       <button
-        class="btn h-10 w-[104px] shrink-0 font-semibold"
+        v-if="busy || live.paused"
+        class="btn ml-auto h-9 shrink-0 px-3 font-semibold"
         :class="live.paused ? 'border-amber! text-amber' : ''"
         :aria-label="live.paused ? 'Resume all downloads' : 'Pause all downloads'"
         @click="togglePause"

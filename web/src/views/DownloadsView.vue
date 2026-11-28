@@ -16,9 +16,11 @@ const groups = computed(() => {
   const all = live.list.filter((p) => !p.staged).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1))
   return {
     all,
-    // Not started yet or still downloading: some file isn't done (offline links don't count).
-    // In download order, so ↑/↓ match what you see.
-    unfinished: queueOf(live.list).filter((p) => p.files.some((f) => f.status !== 'done' && f.status !== 'offline')),
+    // Still downloading (offline links don't count) or still unpacking: what the server hasn't
+    // moved out of .incomplete yet. In download order, so ↑/↓ match what you see.
+    unfinished: queueOf(live.list).filter(
+      (p) => p.files.some((f) => f.status !== 'done' && f.status !== 'offline') || p.archives.some((a) => a.status === 'pending' || a.status === 'extracting'),
+    ),
     active: all.filter((p) => packageState(p).active),
     finished: all.filter((p) => p.finished_at),
     attention: all.filter((p) => ['red'].includes(packageState(p).tone)),
@@ -62,9 +64,6 @@ const tabs = [
   </div>
 
   <div class="card overflow-hidden">
-    <div class="hidden h-[38px] grid-cols-[minmax(0,1fr)_170px_200px_160px_90px_70px_211px] items-center gap-4 border-b border-line bg-panel-2 px-4 caps md:grid">
-      <span class="pl-6">Package</span><span>Status</span><span>Progress</span><span class="text-right">Size</span><span class="text-right">Speed</span><span class="text-right">ETA</span><span />
-    </div>
     <PackageRow
       v-for="(p, i) in shown"
       :key="p.id"

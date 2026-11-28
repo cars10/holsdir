@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
-import { bytes, duration, speed } from '../format'
+import { ago, bytes, duration, speed } from '../format'
 import { barClass, packageState, packageSteps, stepNames, stepStyle, type Tone } from '../packageState'
 import { useLive } from '../stores/live'
 import HosterIcon from './HosterIcon.vue'
@@ -27,6 +27,15 @@ const rate = computed(() => props.pkg.files.reduce((s, f) => s + (live.progress.
 const pct = computed(() => (total.value ? Math.min(100, (done.value / total.value) * 100) : 0))
 const eta = computed(() => (rate.value ? (total.value - done.value) / rate.value : null))
 const sizeKnown = computed(() => props.pkg.files.every((f) => f.size != null))
+// One icon per hoster next to the name.
+const hosters = computed(() => [...new Map(props.pkg.files.map((f) => [f.hoster, f])).values()])
+// The line under the bar: progress while partly downloaded, otherwise just the size.
+const meta = computed(() => {
+  if (!sizeKnown.value) return bytes(done.value)
+  if (!props.pkg.finished_at && done.value > 0) return `${pct.value.toFixed(0)}% · ${bytes(done.value)} / ${bytes(total.value)}`
+  return bytes(total.value)
+})
+const toneText: Record<Tone, string> = { green: 'text-accent', blue: 'text-blue', amber: 'text-amber', red: 'text-red', violet: 'text-violet', gray: 'text-muted' }
 const canToggle = computed(() => !props.pkg.finished_at && props.pkg.files.some((f) => !['done', 'offline'].includes(f.status)))
 const blocked = computed(() => props.pkg.archives.filter((a) => a.status === 'failed' || a.status === 'needs_password'))
 const password = ref('')
@@ -162,40 +171,38 @@ async function run(key: string, danger: boolean) {
 </script>
 
 <template>
-  <div class="border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
-    <div class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_170px_200px_160px_90px_70px_211px]">
-      <button class="flex min-w-0 items-center gap-2 text-left" :aria-expanded="open" @click="open = !open">
-        <svg class="size-3.5 shrink-0 text-faint transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6" /></svg>
-        <span class="min-w-0">
-          <span class="block truncate font-semibold">{{ pkg.name }}</span>
-          <span class="block truncate text-xs text-muted">{{ pkg.files.length }} file{{ pkg.files.length === 1 ? '' : 's' }} · {{ pkg.dir_name }}</span>
+  <div class="group border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
+    <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 px-4 py-3 md:grid-cols-[minmax(0,1fr)_96px_auto]">
+      <button class="flex min-w-0 items-start gap-2 text-left" :aria-expanded="open" @click="open = !open">
+        <svg class="mt-1 size-3.5 shrink-0 text-faint transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6" /></svg>
+        <span class="min-w-0 flex-1">
+          <span class="flex min-w-0 items-center gap-2">
+            <span class="truncate font-semibold" :class="{ 'text-muted': pkg.finished_at && state.tone === 'green' }">{{ pkg.name }}</span>
+            <HosterIcon v-for="h in hosters" :key="h.hoster" :url="h.url" :title="h.hoster" class="shrink-0" />
+          </span>
+          <!-- Finished packages need no bar: the status says it all. -->
+          <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-full bg-line">
+            <span class="block h-full rounded-full transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 }]" :style="{ width: `${pct}%` }" />
+          </span>
+          <span class="num mt-1 block truncate text-xs text-muted">
+            <span class="font-medium" :class="toneText[state.tone]">{{ pkg.finished_at && state.tone === 'green' ? '✓ ' : '' }}{{ state.label }}</span>
+            · {{ meta }}
+          </span>
         </span>
       </button>
-      <!-- Download, extract, organize: same three chips in every row. -->
-      <span class="grid grid-cols-3 gap-1 md:order-none">
-        <span
-          v-for="st in steps"
-          :key="st.label"
-          class="inline-flex h-[22px] items-center justify-center gap-1 rounded px-1.5 text-[11px] font-semibold whitespace-nowrap"
-          :class="stepStyle[st.state].cls"
-          :title="`${stepNames[st.label]}: ${st.note}`"
-        >
-          <Icon v-if="stepStyle[st.state].icon === 'pause'" name="pause" :size="11" />
-          <span v-else-if="stepStyle[st.state].icon" aria-hidden="true">{{ stepStyle[st.state].icon }}</span>{{ st.label }}
-          <span class="sr-only">: {{ st.note }}</span>
-        </span>
+      <!-- Speed and time left while bytes are moving; when it finished, once it has. -->
+      <span class="num hidden text-right md:block">
+        <template v-if="rate > 0">
+          <span class="block">{{ speed(rate) }}</span>
+          <span class="block text-xs text-muted">{{ duration(eta) }} left</span>
+        </template>
+        <span v-else-if="pkg.finished_at" class="text-xs text-muted" :title="new Date(pkg.finished_at * 1000).toLocaleString()">{{ ago(pkg.finished_at) }}</span>
       </span>
-      <div class="col-span-2 md:col-span-1">
-        <div class="h-2 overflow-hidden rounded-sm bg-line"><div class="h-full rounded-sm transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 }]" :style="{ width: `${pct}%` }" /></div>
-        <div class="num mt-1 text-[11px] text-muted">{{ sizeKnown ? `${pct.toFixed(0)}%` : '…' }}</div>
-      </div>
-      <span class="num hidden text-right whitespace-nowrap md:block">{{ sizeKnown ? `${bytes(done)} / ${bytes(total)}` : bytes(done) }}</span>
-      <span class="num hidden text-right md:block">{{ speed(rate) }}</span>
-      <span class="num hidden text-right text-muted md:block">{{ duration(eta) }}</span>
-      <div class="col-span-2 flex justify-end gap-1.5 md:col-span-1">
+      <div class="flex justify-end gap-1.5">
         <template v-if="order">
-          <button class="btn h-[30px] w-[26px] px-0 text-muted" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)">↑</button>
-          <button class="btn h-[30px] w-[26px] px-0 text-muted" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)">↓</button>
+          <!-- Reordering is occasional: only on hover/focus, so the row stays calm. -->
+          <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)">↑</button>
+          <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)">↓</button>
         </template>
         <button v-if="canToggle" class="btn h-[30px] px-2.5" @click="toggle">{{ state.active ? 'Pause' : 'Start' }}</button>
         <button
@@ -233,6 +240,16 @@ async function run(key: string, danger: boolean) {
       </div>
     </div>
     <div v-if="actionError" class="border-t border-line bg-red/5 px-4 py-2 pl-10 text-xs text-red">{{ actionError }}</div>
+    <!-- The three steps, spelled out: the row itself only shows the current state. -->
+    <div v-if="open" class="flex flex-wrap gap-x-4 gap-y-1.5 border-t border-line bg-panel-2 px-4 py-2.5 pl-10 text-xs text-muted">
+      <span v-for="st in steps" :key="st.label" class="inline-flex items-center gap-1.5">
+        <span class="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[11px] font-semibold" :class="stepStyle[st.state].cls">
+          <Icon v-if="stepStyle[st.state].icon === 'pause'" name="pause" :size="11" />
+          <span v-else-if="stepStyle[st.state].icon" aria-hidden="true">{{ stepStyle[st.state].icon }}</span>{{ stepNames[st.label] }}
+        </span>
+        {{ st.note }}
+      </span>
+    </div>
     <!-- What happened to the package: downloaded → extracted → organized. -->
     <dl v-if="open && (pkg.download_path || extracted.length || pkg.moves.length || pkg.organize_note)" class="grid grid-cols-[88px_minmax(0,1fr)] gap-x-4 gap-y-2 border-t border-line bg-panel-2 px-4 py-3 pl-10 text-[12.5px]">
       <template v-if="pkg.download_path">

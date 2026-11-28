@@ -57,7 +57,7 @@ async function logout() {
     </aside>
 
     <!-- Bottom padding clears the fixed download bar (and the mobile nav below it). -->
-    <div class="flex min-w-0 flex-col pb-[200px] md:pb-[140px]">
+    <div class="flex min-w-0 flex-col pb-[160px] md:pb-[88px]">
       <header class="sticky top-0 z-10 flex h-[60px] items-center gap-3 border-b border-line bg-panel/85 px-4 backdrop-blur-md md:px-6">
         <Logo class="md:hidden" />
         <h1 class="pixel hidden text-base uppercase md:block"><span class="text-accent">&gt;</span> {{ String($route.name ?? '') }}<span class="animate-pulse text-accent">_</span></h1>
