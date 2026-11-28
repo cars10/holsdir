@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use crate::db::packages as db;
 use crate::events::Event;
-use crate::model::PackageView;
+use crate::model::{FileStatus, PackageView};
 
 use super::{Engine, EngineError, http};
 
@@ -106,5 +106,20 @@ impl Engine {
         let emptied: Vec<String> = sources.into_iter().filter(|s| *s != target).collect();
         self.settle(&emptied).await?;
         self.package(&target).await
+    }
+
+    /// Checks the package's links again (online, name, size) in the background; results
+    /// arrive as file events. Links found online again are queued again. Done files aren't
+    /// checked.
+    pub async fn recheck_links(&self, id: &str) -> Result<PackageView, EngineError> {
+        let p = self.package(id).await?;
+        self.check_in_background(
+            p.files
+                .iter()
+                .filter(|f| f.status != FileStatus::Done)
+                .map(|f| (f.id.clone(), f.hoster.clone(), f.url.clone()))
+                .collect(),
+        );
+        Ok(p)
     }
 }

@@ -24,6 +24,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(organize_package))
         .routes(routes!(remove_links))
         .routes(routes!(move_links))
+        .routes(routes!(recheck_links))
 }
 
 /// All packages with their files.
@@ -293,4 +294,15 @@ async fn move_links(
             .move_files(&ids, target.as_deref(), req.new_name.as_deref())
             .await?,
     ))
+}
+
+/// Checks the package's links again (online status, name, size). Links online again are
+/// queued again.
+#[utoipa::path(post, path = "/packages/{id}/check", tag = "packages", params(("id" = Uuid, Path)),
+    responses((status = 200, body = PackageView), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
+async fn recheck_links(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<PackageView>> {
+    Ok(Json(state.engine.recheck_links(&id.to_string()).await?))
 }

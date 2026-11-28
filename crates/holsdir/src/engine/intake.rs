@@ -2,27 +2,33 @@
 //!
 //! 1. extract URLs, expand folder links with crawlers
 //! 2. match each link to a hoster plugin (unknown hosts are rejected)
-//! 3. check links per hoster (name, size, online)
-//! 4. group into packages by archive set / base name, or use the given package name
+//! 3. group into packages by archive set / base name, or use the given package name
+//! 4. create the packages, then check links (name, size, online) in the background, each
+//!    result sent as soon as it's in. Only links without any name are checked first, since
+//!    grouping needs names.
 
 use std::collections::{HashMap, HashSet};
+use std::pin::pin;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use crate::db::packages as db;
 use crate::events::Event;
 use crate::model::PackageView;
-use futures_util::future::join_all;
+use futures_util::{Stream, StreamExt, stream};
+use holsdir_hosters::FileInfo;
 use regex::Regex;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::engine::{Engine, EngineError, exists, http};
+use crate::engine::{Engine, EngineError, Inner, exists, http};
 
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s"'<>\[\]]+"#).unwrap());
 
 const CRAWL_TIMEOUT: Duration = Duration::from_secs(60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(45);
+/// Link check calls running at once.
+const CHECK_PARALLEL: usize = 6;
 
 #[derive(Default)]
 pub struct Intake {
@@ -88,7 +94,9 @@ impl Engine {
         if urls.is_empty() {
             return Err(EngineError::Invalid("no links found".into()));
         }
-        let (entries, rejected) = self.collect(urls, intake.password.as_deref()).await;
+        let (entries, rejected) = self
+            .collect(urls, intake.password.as_deref(), intake.name.as_deref())
+            .await;
         let groups = group(entries, intake.name.as_deref());
         let packages = self
             .create(
@@ -118,7 +126,7 @@ impl Engine {
         };
         for p in dlc {
             let urls = p.files.into_iter().map(|f| f.url).collect();
-            let (entries, rejected) = self.collect(urls, None).await;
+            let (entries, rejected) = self.collect(urls, None, p.name.as_deref()).await;
             result.rejected.extend(rejected);
             let groups = group(entries, p.name.as_deref());
             result
@@ -128,10 +136,13 @@ impl Engine {
         Ok(result)
     }
 
+    /// Expands folders and matches plugins. Links are checked here only when grouping needs
+    /// their names (no package name given and some link has no name).
     async fn collect(
         &self,
         urls: Vec<String>,
         password: Option<&str>,
+        package_name: Option<&str>,
     ) -> (Vec<Entry>, Vec<Rejected>) {
         let e = &self.inner;
         let mut rejected = Vec::new();
@@ -190,34 +201,20 @@ impl Engine {
             }
         }
 
-        // Check links, one batch per hoster, all hosters in parallel.
-        let mut by_hoster: HashMap<String, Vec<usize>> = HashMap::new();
-        for (i, en) in entries.iter().enumerate() {
-            by_hoster.entry(en.hoster.clone()).or_default().push(i);
-        }
-        let checks = by_hoster.into_iter().map(|(id, idx)| {
-            let urls: Vec<String> = idx.iter().map(|&i| entries[i].url.clone()).collect();
-            let hoster = e.registry.hoster(&id);
-            async move {
-                let Some(h) = hoster else {
-                    return (idx, Vec::new());
-                };
-                match tokio::time::timeout(CHECK_TIMEOUT, h.check(&e.ctx, &urls)).await {
-                    Ok(results) => (idx, results),
-                    Err(_) => (idx, Vec::new()),
-                }
-            }
-        });
-        for (idx, results) in join_all(checks).await {
-            for (i, res) in idx.into_iter().zip(results) {
-                match res {
-                    Ok(info) => {
-                        let en = &mut entries[i];
-                        en.name = info.name.or(en.name.take());
-                        en.size = info.size.or(en.size);
-                        en.online = info.online;
-                    }
-                    Err(err) => tracing::debug!(url = %entries[i].url, "link check failed: {err}"),
+        if package_name.is_none_or(|n| n.trim().is_empty())
+            && entries.iter().any(|en| en.name.is_none())
+        {
+            let links = entries
+                .iter()
+                .map(|en| (en.hoster.clone(), en.url.clone()))
+                .collect();
+            let mut results = pin!(check_links(e, links));
+            while let Some((i, info)) = results.next().await {
+                if let Some(info) = info {
+                    let en = &mut entries[i];
+                    en.name = info.name.or(en.name.take());
+                    en.size = info.size.or(en.size);
+                    en.online = info.online;
                 }
             }
         }
@@ -251,6 +248,9 @@ impl Engine {
                 })
                 .collect();
             let id = db::create_package(&e.db, &name, &dir_name, password, staged, &files).await?;
+            if let Some(pw) = password.map(str::trim).filter(|p| !p.is_empty()) {
+                crate::db::archives::add_password(&e.db, pw).await?;
+            }
             if extract.is_some() {
                 db::set_package_extract(&e.db, &id, extract).await?;
             }
@@ -261,6 +261,14 @@ impl Engine {
             e.bus.send(Event::Package {
                 package: package.clone(),
             });
+            self.check_in_background(
+                package
+                    .files
+                    .iter()
+                    .filter(|f| f.online.is_none())
+                    .map(|f| (f.id.clone(), f.hoster.clone(), f.url.clone()))
+                    .collect(),
+            );
             crate::engine::hooks::fire(e, "links_added", Some(&package), &[]);
             if !staged {
                 crate::engine::hooks::fire(e, "package_queued", Some(&package), &[]);
@@ -271,6 +279,38 @@ impl Engine {
             e.wake();
         }
         Ok(out)
+    }
+
+    /// Checks `(file id, hoster, url)` links in the background: clients learn which are being
+    /// checked, then get each file as soon as its result is stored.
+    pub(crate) fn check_in_background(&self, files: Vec<(String, String, String)>) {
+        if files.is_empty() {
+            return;
+        }
+        let e = self.inner.clone();
+        let ids: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
+        e.checking.lock().unwrap().extend(ids.iter().cloned());
+        e.bus.send(Event::LinksChecking { ids });
+        tokio::spawn(async move {
+            let (ids, links): (Vec<_>, Vec<_>) =
+                files.into_iter().map(|(id, h, url)| (id, (h, url))).unzip();
+            let mut results = pin!(check_links(&e, links));
+            while let Some((i, info)) = results.next().await {
+                if let Some(info) = info {
+                    let size = info.size.map(|s| s as i64);
+                    let res =
+                        db::set_file_check(&e.db, &ids[i], info.name.as_deref(), size, info.online);
+                    if let Err(err) = res.await {
+                        tracing::warn!(file = %ids[i], "storing link check failed: {err}");
+                    }
+                }
+                e.checking.lock().unwrap().remove(&ids[i]);
+                // Also when nothing was found: clients stop showing it as being checked.
+                e.emit_file(&ids[i]).await;
+                // It may start now (or again, when found online again).
+                e.wake();
+            }
+        });
     }
 
     pub(crate) async fn unique_dir_name(&self, base: &str) -> Result<String, EngineError> {
@@ -290,6 +330,56 @@ impl Engine {
         }
         unreachable!()
     }
+}
+
+/// Checks `(hoster, url)` links: in calls of the hoster's batch size, CHECK_PARALLEL calls at
+/// once, hosters taking turns. Yields each link's index and what was found (None: the check
+/// failed or timed out) as soon as its call is done.
+fn check_links(
+    e: &Inner,
+    links: Vec<(String, String)>,
+) -> impl Stream<Item = (usize, Option<FileInfo>)> + '_ {
+    let mut by_hoster: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, (h, _)) in links.iter().enumerate() {
+        by_hoster.entry(h).or_default().push(i);
+    }
+    let mut calls = Vec::new();
+    for (id, idx) in by_hoster {
+        let hoster = e.registry.hoster(id);
+        let batch = hoster.as_ref().map_or(1, |h| h.check_batch().max(1));
+        for (turn, chunk) in idx.chunks(batch).enumerate() {
+            let urls: Vec<String> = chunk.iter().map(|&i| links[i].1.clone()).collect();
+            calls.push((turn, hoster.clone(), chunk.to_vec(), urls));
+        }
+    }
+    // Stable: within a turn, the hosters keep their order.
+    calls.sort_by_key(|c| c.0);
+    stream::iter(calls)
+        .map(move |(_, hoster, idx, urls)| async move {
+            let results = match hoster {
+                Some(h) => tokio::time::timeout(CHECK_TIMEOUT, h.check(&e.ctx, &urls))
+                    .await
+                    .unwrap_or_else(|_| {
+                        tracing::debug!(?urls, "link check timed out");
+                        Vec::new()
+                    }),
+                None => Vec::new(),
+            };
+            let mut results = results.into_iter();
+            idx.into_iter()
+                .zip(urls)
+                .map(|(i, url)| match results.next() {
+                    Some(Ok(info)) => (i, Some(info)),
+                    Some(Err(err)) => {
+                        tracing::debug!(%url, "link check failed: {err}");
+                        (i, None)
+                    }
+                    None => (i, None),
+                })
+                .collect::<Vec<_>>()
+        })
+        .buffer_unordered(CHECK_PARALLEL)
+        .flat_map(stream::iter)
 }
 
 fn file_name(en: &Entry, i: usize) -> String {

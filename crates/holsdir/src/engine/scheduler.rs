@@ -154,7 +154,9 @@ impl Scheduler {
             if free == 0 {
                 break;
             }
-            if self.running.contains_key(&file.id) {
+            if self.running.contains_key(&file.id)
+                || self.e.checking.lock().unwrap().contains(&file.id)
+            {
                 continue;
             }
             // Per-hoster cap: the user's setting and the plugin's limit, whichever is tighter.

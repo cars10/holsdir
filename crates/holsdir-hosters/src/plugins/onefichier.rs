@@ -339,6 +339,10 @@ impl Hoster for OneFichier {
         }
     }
 
+    fn check_batch(&self) -> usize {
+        50
+    }
+
     async fn check(&self, ctx: &Ctx, urls: &[String]) -> Vec<HostResult<FileInfo>> {
         let mut out = Vec::with_capacity(urls.len());
         for batch in urls.chunks(50) {

@@ -166,7 +166,7 @@ async function confirmAll(start: boolean) {
       <div class="flex items-center gap-3 rounded-b-[14px] border-t border-line bg-panel-2 px-4 py-3">
         <span class="text-muted">{{ urls.length }} link{{ urls.length === 1 ? '' : 's' }}</span>
         <div class="flex-1" />
-        <button class="btn btn-primary" :disabled="busy || !urls.length">{{ busy ? 'Checking…' : 'Add links' }}</button>
+        <button class="btn btn-primary" :disabled="busy || !urls.length">{{ busy ? 'Adding…' : 'Add links' }}</button>
       </div>
     </form>
 
@@ -187,6 +187,7 @@ async function confirmAll(start: boolean) {
         :organize-default="globalOrganize"
         :extract-default="extractOn"
         :selected="selected.has(p.id)"
+        :selectable="staged.length > 1"
         @update:selected="(on) => select(p.id, on)"
       />
       <div v-if="!staged.length" class="border-t border-line px-4 py-10 text-center text-muted">

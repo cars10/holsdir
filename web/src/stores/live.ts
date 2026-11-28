@@ -15,6 +15,8 @@ export const useLive = defineStore('live', () => {
   const progress = shallowRef(new Map<string, FileProgress>())
   // Extraction progress per archive set id, 0-100.
   const archiveProgress = shallowRef(new Map<string, number>())
+  // Files whose link check runs; each leaves with its next file event.
+  const checking = shallowRef(new Set<string>())
   const totalSpeed = ref(0)
   const paused = ref(false)
   const connected = ref(false)
@@ -29,6 +31,7 @@ export const useLive = defineStore('live', () => {
       case 'snapshot':
         packages.value = new Map(ev.packages.map((p) => [p.id, p]))
         progress.value = new Map()
+        checking.value = new Set()
         paused.value = ev.paused
         break
       case 'package':
@@ -45,11 +48,16 @@ export const useLive = defineStore('live', () => {
         const files = p.files.map((f) => (f.id === ev.file.id ? ev.file : f))
         packages.value.set(p.id, { ...p, files })
         if (ev.file.status !== 'downloading') progress.value.delete(ev.file.id)
+        if (checking.value.delete(ev.file.id)) triggerRef(checking)
         // The server goes quiet when nothing runs, so the last total would otherwise stick.
         if (!progress.value.size) totalSpeed.value = 0
         triggerRef(packages)
         break
       }
+      case 'links_checking':
+        for (const id of ev.ids) checking.value.add(id)
+        triggerRef(checking)
+        break
       case 'progress':
         progress.value = new Map(ev.files.map((f) => [f.id, f]))
         totalSpeed.value = ev.total_speed
@@ -115,5 +123,5 @@ export const useLive = defineStore('live', () => {
     return progress.value.get(f.id)?.bytes_done ?? f.bytes_done
   }
 
-  return { packages, progress, archiveProgress, totalSpeed, paused, connected, list, connect, disconnect, fileDone }
+  return { packages, progress, archiveProgress, checking, totalSpeed, paused, connected, list, connect, disconnect, fileDone }
 })

@@ -267,7 +267,9 @@ pub async fn set_package_password(
     Ok(res.rows_affected() > 0)
 }
 
-/// Stores a link check result (only fields that were found).
+/// Stores a link check (only fields that were found): offline links that wait stop waiting,
+/// ones online again queue again. Name and size stay once the download started, since the
+/// partial file on disk carries them.
 pub async fn set_file_check(
     db: &SqlitePool,
     id: &str,
@@ -276,12 +278,18 @@ pub async fn set_file_check(
     online: Option<bool>,
 ) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE files SET name = COALESCE(?, name), size = COALESCE(?, size), online = COALESCE(?, online),
-            status = CASE WHEN ? = 0 AND status = 'queued' THEN 'offline' ELSE status END
+        "UPDATE files SET
+            name = CASE WHEN bytes_done = 0 AND status IN ('queued', 'offline', 'paused') THEN COALESCE(?, name) ELSE name END,
+            size = CASE WHEN bytes_done = 0 AND status IN ('queued', 'offline', 'paused') THEN COALESCE(?, size) ELSE size END,
+            online = COALESCE(?, online),
+            status = CASE WHEN ? = 0 AND status = 'queued' THEN 'offline'
+                          WHEN ? = 1 AND status = 'offline' THEN 'queued'
+                          ELSE status END
          WHERE id = ?",
     )
     .bind(name)
     .bind(size)
+    .bind(online)
     .bind(online)
     .bind(online)
     .bind(id)
@@ -676,6 +684,30 @@ pub async fn save_progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn link_checks_move_files_between_queued_and_offline() {
+        let db = crate::db::connect_memory().await;
+        let id = create_package(&db, "a", "a", None, true, &[file("http://x/a")])
+            .await
+            .unwrap();
+        let f = package_files(&db, &id).await.unwrap()[0].id.clone();
+        set_file_check(&db, &f, None, None, Some(false))
+            .await
+            .unwrap();
+        assert_eq!(
+            package_files(&db, &id).await.unwrap()[0].status,
+            FileStatus::Offline
+        );
+        set_file_check(&db, &f, None, None, Some(true))
+            .await
+            .unwrap();
+        assert_eq!(
+            package_files(&db, &id).await.unwrap()[0].status,
+            FileStatus::Queued,
+            "online again"
+        );
+    }
 
     #[tokio::test]
     async fn empty_organize_runs_are_forgotten() {

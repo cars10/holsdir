@@ -201,6 +201,11 @@ pub trait Hoster: Send + Sync {
 
     fn limits(&self, premium: bool) -> Limits;
 
+    /// How many links one `check` call takes; the engine checks bigger lists in parallel calls.
+    fn check_batch(&self) -> usize {
+        1
+    }
+
     /// Checks links (batched where the hoster allows). Results are in input order.
     async fn check(&self, ctx: &Ctx, urls: &[String]) -> Vec<HostResult<FileInfo>>;
 

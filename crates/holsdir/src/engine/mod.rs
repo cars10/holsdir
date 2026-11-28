@@ -16,7 +16,7 @@ mod router;
 mod scheduler;
 mod transfer;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -115,6 +115,8 @@ pub(crate) struct Inner {
     tvmaze_url: String,
     tmdb_url: String,
     organize: organize::OrganizeState,
+    /// Files whose link check runs; they don't start until it's done.
+    checking: Mutex<HashSet<String>>,
 }
 
 impl Inner {
@@ -247,6 +249,7 @@ impl Engine {
             tvmaze_url: cfg.tvmaze_url,
             tmdb_url: cfg.tmdb_url,
             organize: organize::OrganizeState::default(),
+            checking: Mutex::default(),
         });
         tokio::spawn(scheduler::Scheduler::new(inner.clone()).run(rx));
         tokio::spawn(accounts::check_loop(Arc::downgrade(&inner)));
@@ -378,11 +381,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Sets the package's archive password; a new one also joins the saved password list.
     pub async fn set_password(&self, id: &str, password: Option<&str>) -> Result<(), EngineError> {
-        if !db::set_package_password(&self.inner.db, id, password.filter(|p| !p.is_empty())).await?
-        {
+        let password = password.map(str::trim).filter(|p| !p.is_empty());
+        if !db::set_package_password(&self.inner.db, id, password).await? {
             return Err(EngineError::NotFound);
         }
+        if let Some(pw) = password {
+            crate::db::archives::add_password(&self.inner.db, pw).await?;
+        }
+        self.inner.emit_package(id).await;
         Ok(())
     }
 
@@ -485,6 +493,7 @@ impl Engine {
         }
         if let Some(pw) = password.map(str::trim).filter(|p| !p.is_empty()) {
             db::set_package_password(&self.inner.db, id, Some(pw)).await?;
+            crate::db::archives::add_password(&self.inner.db, pw).await?;
         }
         let retried = crate::db::archives::retry_package(&self.inner.db, id).await?;
         let new = extract::register(&self.inner, &p, true).await;

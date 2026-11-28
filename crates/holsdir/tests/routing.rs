@@ -315,10 +315,13 @@ async fn staging_checks_and_confirms() {
     );
     let show = &packages[0];
     assert!(show.staged);
-    assert_eq!(show.files[0].online, Some(true));
-
-    let gone = &packages[1];
-    assert_eq!(gone.files[0].status, FileStatus::Offline);
+    // Packages come back at once; links are checked in the background.
+    env.wait(&show.id, |p| p.files[0].online == Some(true))
+        .await;
+    env.wait(&packages[1].id, |p| {
+        p.files[0].status == FileStatus::Offline
+    })
+    .await;
 
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
@@ -478,6 +481,20 @@ async fn edit_staged_packages() {
         (show.dir_name.as_str(), show.password.as_deref()),
         ("Renamed", Some("pw"))
     );
+    assert_eq!(
+        env.engine.passwords().await.unwrap(),
+        ["pw"],
+        "joins the saved list"
+    );
+    env.engine
+        .set_password(&show.id, Some(" pw "))
+        .await
+        .unwrap();
+    assert_eq!(
+        env.engine.passwords().await.unwrap(),
+        ["pw"],
+        "no duplicates"
+    );
 
     // Split one link into a new package: it takes over the password.
     let part3 = show.files[2].id.clone();
@@ -525,4 +542,36 @@ async fn edit_staged_packages() {
     );
     let unknown = "00000000-0000-7000-8000-000000000000".to_string();
     assert!(env.engine.remove_files(&[unknown]).await.is_err());
+}
+
+#[tokio::test]
+async fn recheck_links() {
+    let (env, _) = Env::new("recheck", Ok(()), "").await;
+    let p = env
+        .add(
+            &[
+                "https://fake.host/100/Pack.part1.rar",
+                "https://fake.host/100/Pack.part2-gone.rar",
+            ],
+            false,
+        )
+        .await;
+    let ids: Vec<String> = p
+        .iter()
+        .flat_map(|p| p.files.iter().map(|f| f.id.clone()))
+        .collect();
+    let merged = env
+        .engine
+        .move_files(&ids[1..], Some(&p[0].id), None)
+        .await
+        .unwrap();
+    env.engine.recheck_links(&merged.id).await.unwrap();
+    let want = [
+        (Some(true), FileStatus::Queued),
+        (Some(false), FileStatus::Offline),
+    ];
+    env.wait(&merged.id, |p| {
+        p.files.iter().map(|f| (f.online, f.status)).eq(want)
+    })
+    .await;
 }

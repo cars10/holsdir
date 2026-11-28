@@ -131,6 +131,15 @@ const actions = computed(() => [
   { key: 'organize-off', label: "Don't organize", note: 'For this package, whatever the setting', danger: false, show: !props.pkg.finished_at && props.pkg.organize !== false },
 ])
 
+// Trash button: one click removes a finished package (files stay); an unfinished one asks first,
+// since its partial files are deleted.
+const removeArmed = ref(false)
+function removeClick() {
+  if (props.pkg.finished_at || removeArmed.value) return run('remove', false)
+  removeArmed.value = true
+  setTimeout(() => (removeArmed.value = false), 3000)
+}
+
 async function run(key: string, danger: boolean) {
   if (danger && confirming.value !== key) return (confirming.value = key)
   menu.value?.hidePopover()
@@ -154,7 +163,7 @@ async function run(key: string, danger: boolean) {
 
 <template>
   <div class="border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
-    <div class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_170px_200px_160px_90px_70px_175px]">
+    <div class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_170px_200px_160px_90px_70px_211px]">
       <button class="flex min-w-0 items-center gap-2 text-left" :aria-expanded="open" @click="open = !open">
         <svg class="size-3.5 shrink-0 text-faint transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6" /></svg>
         <span class="min-w-0">
@@ -189,6 +198,15 @@ async function run(key: string, danger: boolean) {
           <button class="btn h-[30px] w-[26px] px-0 text-muted" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)">↓</button>
         </template>
         <button v-if="canToggle" class="btn h-[30px] px-2.5" @click="toggle">{{ state.active ? 'Pause' : 'Start' }}</button>
+        <button
+          class="btn h-[30px] px-0"
+          :class="removeArmed ? 'w-auto px-2 text-xs text-red' : 'w-[30px] text-muted'"
+          :aria-label="removeArmed ? `Confirm removing ${pkg.name}` : `Remove ${pkg.name}`"
+          :title="pkg.finished_at ? 'Remove from list (keeps files)' : 'Remove (deletes partial files)'"
+          @click="removeClick"
+        >
+          <template v-if="removeArmed">Remove?</template><Icon v-else name="trash" :size="14" />
+        </button>
         <button class="btn h-[30px] w-[30px] px-0 text-muted" :popovertarget="`menu-${pkg.id}`" :aria-label="`Actions for ${pkg.name}`">
           <Icon name="more" :size="16" />
         </button>

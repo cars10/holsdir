@@ -27,6 +27,10 @@ pub enum Event {
     File {
         file: FileView,
     },
+    /// These files' links are being checked; a `file` event follows for each when done.
+    LinksChecking {
+        ids: Vec<String>,
+    },
     /// Periodic progress of running files.
     Progress(Progress),
     QueuePaused {

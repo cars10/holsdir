@@ -247,6 +247,26 @@ export interface paths {
         patch: operations["update_package"];
         trace?: never;
     };
+    "/api/v1/packages/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Checks the package's links again (online status, name, size). Links online again are
+         *     queued again.
+         */
+        post: operations["recheck_links"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/packages/{id}/confirm": {
         parameters: {
             query?: never;
@@ -651,6 +671,10 @@ export interface components {
             file: components["schemas"]["FileView"];
             /** @enum {string} */
             type: "file";
+        } | {
+            ids: string[];
+            /** @enum {string} */
+            type: "links_checking";
         } | (components["schemas"]["Progress"] & {
             /** @enum {string} */
             type: "progress";
@@ -1601,6 +1625,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PackageView"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    recheck_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageView"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             404: {

@@ -713,6 +713,58 @@
         }
       }
     },
+    "/api/v1/packages/{id}/check": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Checks the package's links again (online status, name, size). Links online again are\nqueued again.",
+        "operationId": "recheck_links",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/packages/{id}/confirm": {
       "post": {
         "tags": [
@@ -1843,6 +1895,28 @@
                 "type": "string",
                 "enum": [
                   "file"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "These files' links are being checked; a `file` event follows for each when done.",
+            "required": [
+              "ids",
+              "type"
+            ],
+            "properties": {
+              "ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "links_checking"
                 ]
               }
             }
