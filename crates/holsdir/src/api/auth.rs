@@ -87,8 +87,8 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 
-/// Marks a request authenticated by an API token rather than a web session. Some settings
-/// (hooks: shell commands) may only be changed from a session, so a leaked token isn't a shell.
+/// Marks a request authenticated by an API token rather than a web session. Settings (hooks
+/// run shell commands) are session-only, so a leaked token isn't a shell.
 #[derive(Clone, Copy)]
 pub struct ViaToken;
 

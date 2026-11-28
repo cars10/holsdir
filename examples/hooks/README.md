@@ -2,7 +2,7 @@
 
 Hooks are shell commands configured in Settings → Hooks (or `PATCH /api/v1/settings`
 with `hooks: [{ "event": "package_finished", "command": "/scripts/ntfy.sh" }]` from a logged-in
-session; API tokens can't change hooks, so a leaked token can't run commands).
+session; settings are not available with API tokens, so a leaked token can't run commands).
 They run in the background; their output lands in the package log; their exit code never
 changes what holsdir does.
 

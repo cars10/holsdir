@@ -431,16 +431,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** Current settings. Not available with an API token. */
         get: operations["get_settings"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /**
-         * Updates any subset of settings. Changes apply immediately. `hooks` run shell commands, so
-         *     they can only be changed from a web UI session, not with an API token.
-         */
+        /** Updates any subset of settings. Changes apply immediately. Not available with an API token. */
         patch: operations["patch_settings"];
         trace?: never;
     };
@@ -1985,6 +1983,14 @@ export interface operations {
                     "application/json": components["schemas"]["Settings"];
                 };
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     patch_settings: {
@@ -2009,6 +2015,14 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

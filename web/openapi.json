@@ -1185,6 +1185,7 @@
         "tags": [
           "settings"
         ],
+        "summary": "Current settings. Not available with an API token.",
         "operationId": "get_settings",
         "responses": {
           "200": {
@@ -1196,6 +1197,16 @@
                 }
               }
             }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       },
@@ -1203,7 +1214,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Updates any subset of settings. Changes apply immediately. `hooks` run shell commands, so\nthey can only be changed from a web UI session, not with an API token.",
+        "summary": "Updates any subset of settings. Changes apply immediately. Not available with an API token.",
         "operationId": "patch_settings",
         "requestBody": {
           "content": {
@@ -1227,6 +1238,16 @@
             }
           },
           "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
             "description": "",
             "content": {
               "application/json": {

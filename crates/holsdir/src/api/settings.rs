@@ -20,9 +20,26 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(organize_preview))
 }
 
-#[utoipa::path(get, path = "/settings", tag = "settings", responses((status = 200, body = Settings)))]
-async fn get_settings(State(state): State<AppState>) -> Json<Settings> {
-    Json(state.engine.settings())
+/// Settings hold hooks (shell commands), folders and the TMDB key, so they are only for
+/// web UI sessions: a leaked API token must not be able to read or change them.
+fn session_only(via_token: Option<Extension<ViaToken>>) -> ApiResult<()> {
+    match via_token {
+        Some(_) => Err(ApiError::Forbidden(
+            "settings are only available when logged in to the web UI",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Current settings. Not available with an API token.
+#[utoipa::path(get, path = "/settings", tag = "settings",
+    responses((status = 200, body = Settings), (status = 403, body = crate::api::error::ErrorBody)))]
+async fn get_settings(
+    State(state): State<AppState>,
+    via_token: Option<Extension<ViaToken>>,
+) -> ApiResult<Json<Settings>> {
+    session_only(via_token)?;
+    Ok(Json(state.engine.settings()))
 }
 
 /// Any subset of `Settings`. Documentation only: the handler merges raw JSON so that
@@ -57,15 +74,16 @@ pub struct SettingsPatch {
     hosters: Option<BTreeMap<String, HosterLimits>>,
 }
 
-/// Updates any subset of settings. Changes apply immediately. `hooks` run shell commands, so
-/// they can only be changed from a web UI session, not with an API token.
+/// Updates any subset of settings. Changes apply immediately. Not available with an API token.
 #[utoipa::path(patch, path = "/settings", tag = "settings", request_body = SettingsPatch,
-    responses((status = 200, body = Settings), (status = 400, body = crate::api::error::ErrorBody)))]
+    responses((status = 200, body = Settings), (status = 400, body = crate::api::error::ErrorBody),
+              (status = 403, body = crate::api::error::ErrorBody)))]
 async fn patch_settings(
     State(state): State<AppState>,
     via_token: Option<Extension<ViaToken>>,
     Json(patch): Json<Value>,
 ) -> ApiResult<Json<Settings>> {
+    session_only(via_token)?;
     let Value::Object(patch) = patch else {
         return Err(ApiError::BadRequest("expected a JSON object".into()));
     };
@@ -80,12 +98,6 @@ async fn patch_settings(
             for (key, value) in patch {
                 if !map.contains_key(&key) {
                     return Err(EngineError::Invalid(format!("unknown setting: {key}")));
-                }
-                // Resending the current hooks is fine, so scripts can PATCH a full settings object.
-                if key == "hooks" && via_token.is_some() && map[&key] != value {
-                    return Err(EngineError::Invalid(
-                        "hooks can only be changed when logged in to the web UI".into(),
-                    ));
                 }
                 map.insert(key, value);
             }
