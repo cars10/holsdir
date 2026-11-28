@@ -4,6 +4,7 @@ import { api, errorMessage, type Schemas } from '../api/client'
 import { bytes, duration, speed } from '../format'
 import { barClass, packageState, toneClass, type Tone } from '../packageState'
 import { useLive } from '../stores/live'
+import HosterIcon from './HosterIcon.vue'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ pkg: Schemas['PackageView'] }>()
@@ -43,6 +44,19 @@ const archiveTone: Record<Schemas['ArchiveStatus'], Tone> = {
   done: 'green',
   failed: 'red',
   needs_password: 'red',
+}
+
+const archiveNote: Record<Schemas['ArchiveStatus'], string> = {
+  pending: 'waiting to unpack',
+  extracting: 'unpacking',
+  done: 'unpacked',
+  failed: 'unpacking failed',
+  needs_password: 'needs password',
+}
+
+// "x.part1.rar" / "x.7z.001" → "x": the set, not its first file.
+function archiveName(first: string) {
+  return first.replace(/(\.part0*1)?\.(rar|zip|7z)(\.0*1)?$/i, '').replace(/\.0*1$/, '')
 }
 
 const fileTone: Record<Schemas['FileStatus'], Tone> = {
@@ -120,7 +134,7 @@ async function run(key: string, danger: boolean) {
       <span class="num hidden text-right md:block">{{ speed(rate) }}</span>
       <span class="num hidden text-right text-muted md:block">{{ duration(eta) }}</span>
       <div class="col-span-2 flex justify-end gap-1.5 md:col-span-1">
-        <button v-if="canToggle" class="btn h-[30px] px-2.5" @click="toggle">{{ state.active ? 'Pause' : 'Resume' }}</button>
+        <button v-if="canToggle" class="btn h-[30px] px-2.5" @click="toggle">{{ state.active ? 'Pause' : 'Start' }}</button>
         <button class="btn h-[30px] w-[30px] px-0 text-muted" :popovertarget="`menu-${pkg.id}`" :aria-label="`Actions for ${pkg.name}`">
           <Icon name="more" :size="16" />
         </button>
@@ -154,28 +168,34 @@ async function run(key: string, danger: boolean) {
       <button class="btn h-[30px] px-2.5">Retry extraction</button>
       <span v-if="retryError" class="w-full text-xs text-red">{{ retryError }}</span>
     </form>
-    <ul v-if="open && pkg.archives.length" class="border-t border-line bg-panel-2">
-      <li v-for="a in pkg.archives" :key="a.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-4 py-2 pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
-        <div class="min-w-0">
-          <div class="num truncate">{{ '↳ '.repeat(a.depth) }}{{ a.first_part }}</div>
-          <div class="truncate text-xs" :class="a.error ? 'text-red' : 'text-muted'">{{ a.error ?? (a.status === 'extracting' ? 'extracting' : a.status) }}</div>
-        </div>
-        <div class="col-span-2 h-1.5 overflow-hidden rounded-full bg-line md:col-span-1">
-          <div class="h-full rounded-full" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
-        </div>
-        <span class="hidden text-right text-xs text-muted md:block">archive</span>
-      </li>
-    </ul>
     <ul v-if="open" class="bg-panel-2">
       <li v-for="f in pkg.files" :key="f.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
         <div class="min-w-0">
-          <div class="num truncate">{{ f.name }}</div>
-          <div class="truncate text-xs" :class="f.error && f.status !== 'downloading' ? 'text-red' : 'text-muted'">{{ fileNote(f) }}</div>
+          <div class="flex min-w-0 items-center gap-2">
+            <HosterIcon :url="f.url" :title="f.hoster" />
+            <span class="num truncate">{{ f.name }}</span>
+          </div>
+          <div class="truncate pl-[22px] text-xs" :class="f.error && f.status !== 'downloading' ? 'text-red' : 'text-muted'">{{ fileNote(f) }}</div>
         </div>
         <div class="col-span-2 h-1.5 overflow-hidden rounded-full bg-line md:col-span-1">
           <div class="h-full rounded-full" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
         </div>
         <span class="num hidden text-right text-muted md:block">{{ f.size != null ? bytes(f.size) : '–' }}</span>
+      </li>
+    </ul>
+    <ul v-if="open && pkg.archives.length" class="bg-panel-2">
+      <li v-for="a in pkg.archives" :key="a.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
+        <div class="min-w-0">
+          <div class="flex min-w-0 items-center gap-2" :title="a.first_part">
+            <Icon name="archive" :size="14" class="shrink-0 text-violet" />
+            <span class="num truncate">{{ '↳ '.repeat(a.depth) }}{{ archiveName(a.first_part) }}</span>
+          </div>
+          <div class="truncate pl-[22px] text-xs" :class="a.error ? 'text-red' : 'text-muted'">{{ a.error ?? archiveNote[a.status] }}</div>
+        </div>
+        <div class="col-span-2 h-1.5 overflow-hidden rounded-full bg-line md:col-span-1">
+          <div class="h-full rounded-full" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
+        </div>
+        <span class="hidden text-right text-xs text-muted md:block">archive</span>
       </li>
     </ul>
   </div>

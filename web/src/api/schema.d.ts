@@ -202,7 +202,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Moves a staged package into the download queue. */
+        /** Moves a staged package into the download list. */
         post: operations["confirm_package"];
         delete?: never;
         options?: never;
@@ -1283,7 +1283,10 @@ export interface operations {
     };
     confirm_package: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description False adds the package paused; it starts when resumed. Default: true. */
+                start?: boolean | null;
+            };
             header?: never;
             path: {
                 id: string;

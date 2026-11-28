@@ -242,8 +242,24 @@ impl Engine {
         })
     }
 
-    /// Moves a staged package into the download queue.
-    pub async fn confirm_package(&self, id: &str) -> Result<(), EngineError> {
+    /// Moves a staged package into the download list; with `start` false its files wait paused.
+    pub async fn confirm_package(&self, id: &str, start: bool) -> Result<(), EngineError> {
+        if !start {
+            if !self.package(id).await?.staged {
+                return Err(EngineError::Invalid("package is not staged".into()));
+            }
+            // Paused before unstaging, so the scheduler never sees them queued.
+            let ids = db::transition_package_files(
+                &self.inner.db,
+                id,
+                &[FileStatus::Queued],
+                FileStatus::Paused,
+            )
+            .await?;
+            for file in ids {
+                self.inner.emit_file(&file).await;
+            }
+        }
         if !db::confirm_package(&self.inner.db, id).await? {
             self.package(id).await?;
             return Err(EngineError::Invalid("package is not staged".into()));

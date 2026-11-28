@@ -21,12 +21,12 @@ const doneBytes = computed(() => files.value.filter((f) => f.status === 'done').
   <section class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
     <div class="card p-4">
       <div class="caps">Total speed</div>
-      <div class="pixel mt-2 text-[32px] leading-none">{{ speed(live.totalSpeed) }}</div>
+      <div class="num mt-2 text-[32px] leading-none font-medium">{{ speed(live.totalSpeed) }}</div>
       <div class="mt-1 text-xs text-muted">{{ live.paused ? 'Queue paused' : live.connected ? 'Live' : 'Connecting…' }}</div>
     </div>
     <div class="card p-4">
       <div class="caps">Queue</div>
-      <div class="pixel mt-2 text-[32px] leading-none">{{ count('downloading') }} <span class="font-sans text-sm font-medium text-muted">active</span></div>
+      <div class="num mt-2 text-[32px] leading-none font-medium">{{ count('downloading') }} <span class="font-sans text-sm font-medium text-muted">active</span></div>
       <div class="mt-1 text-xs text-muted">
         <span class="num">{{ count('queued') }}</span> queued · <span class="num text-amber">{{ count('waiting') }}</span> waiting ·
         <span class="num text-red">{{ count('failed') + count('offline') }}</span> failed
@@ -34,12 +34,12 @@ const doneBytes = computed(() => files.value.filter((f) => f.status === 'done').
     </div>
     <div class="card p-4">
       <div class="caps">Downloaded</div>
-      <div class="pixel mt-2 text-[32px] leading-none">{{ bytes(doneBytes) }}</div>
+      <div class="num mt-2 text-[32px] leading-none font-medium">{{ bytes(doneBytes) }}</div>
       <div class="mt-1 text-xs text-muted"><span class="num">{{ count('done') }}</span> files in the list</div>
     </div>
     <div class="card p-4">
       <div class="caps">Server</div>
-      <div class="pixel mt-2 text-[32px] leading-none">{{ info?.version ?? '–' }}</div>
+      <div class="num mt-2 text-[32px] leading-none font-medium">{{ info?.version ?? '–' }}</div>
       <div class="mt-1 text-xs text-muted">holsdir version</div>
     </div>
   </section>

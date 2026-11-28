@@ -592,7 +592,7 @@
         "tags": [
           "packages"
         ],
-        "summary": "Moves a staged package into the download queue.",
+        "summary": "Moves a staged package into the download list.",
         "operationId": "confirm_package",
         "parameters": [
           {
@@ -602,6 +602,18 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "description": "False adds the package paused; it starts when resumed. Default: true.",
+            "required": false,
+            "schema": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             }
           }
         ],

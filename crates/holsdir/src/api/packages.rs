@@ -82,14 +82,24 @@ async fn add_dlc(
     Ok((StatusCode::CREATED, Json(res)))
 }
 
-/// Moves a staged package into the download queue.
-#[utoipa::path(post, path = "/packages/{id}/confirm", tag = "packages", params(("id" = Uuid, Path)),
+#[derive(Deserialize, IntoParams)]
+pub struct ConfirmQuery {
+    /// False adds the package paused; it starts when resumed. Default: true.
+    pub start: Option<bool>,
+}
+
+/// Moves a staged package into the download list.
+#[utoipa::path(post, path = "/packages/{id}/confirm", tag = "packages", params(("id" = Uuid, Path), ConfirmQuery),
     responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
 async fn confirm_package(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    Query(q): Query<ConfirmQuery>,
 ) -> ApiResult<StatusCode> {
-    state.engine.confirm_package(&id.to_string()).await?;
+    state
+        .engine
+        .confirm_package(&id.to_string(), q.start.unwrap_or(true))
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

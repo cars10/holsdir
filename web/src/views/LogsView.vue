@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { api, type Schemas } from '../api/client'
+import Icon from '../components/Icon.vue'
 import { useLive } from '../stores/live'
 
 const live = useLive()
@@ -18,6 +19,24 @@ function time(ts: number) {
   return new Date(ts * 1000).toLocaleString()
 }
 
+function packageName(id: string | null | undefined) {
+  return id ? (live.packages.get(id)?.name ?? 'removed package') : '–'
+}
+
+// shortcut: the API caps a request at 1000 entries; add a streaming export endpoint if logs need to go further back.
+async function download() {
+  const { data } = await api.GET('/api/v1/log', { params: { query: { limit: 1000 } } })
+  const lines = (data ?? [])
+    .slice()
+    .reverse()
+    .map((e) => `${new Date(e.ts * 1000).toISOString()}\t${e.level}\t${packageName(e.package_id)}\t${e.message}`)
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/plain' }))
+  a.download = `holsdir-log-${new Date().toISOString().slice(0, 10)}.txt`
+  a.click()
+  URL.revokeObjectURL(a.href)
+}
+
 onMounted(() => {
   load()
   timer = setInterval(load, 5000)
@@ -27,11 +46,15 @@ onUnmounted(() => clearInterval(timer))
 
 <template>
   <div class="card overflow-hidden">
-    <div class="px-4 pt-4 pb-3 font-semibold">Log <span class="font-normal text-muted">· downloads, extraction and hook output</span></div>
+    <div class="flex items-center gap-3 px-4 pt-4 pb-3">
+      <span class="font-semibold">Log <span class="font-normal text-muted">· downloads, extraction and hook output</span></span>
+      <div class="flex-1" />
+      <button class="btn h-[30px] px-2.5" :disabled="!entries.length" @click="download"><Icon name="downloads" :size="14" />Download</button>
+    </div>
     <div v-for="(e, i) in entries" :key="i" class="grid grid-cols-[150px_60px_160px_1fr] gap-3 border-t border-line px-4 py-2 text-[12.5px]">
       <span class="num text-faint">{{ time(e.ts) }}</span>
       <span class="font-semibold" :class="tone[e.level] ?? 'text-muted'">{{ e.level }}</span>
-      <span class="truncate text-muted">{{ e.package_id ? (live.packages.get(e.package_id)?.name ?? 'removed package') : '–' }}</span>
+      <span class="truncate text-muted">{{ packageName(e.package_id) }}</span>
       <span class="num break-words whitespace-pre-wrap">{{ e.message }}</span>
     </div>
     <div v-if="!entries.length" class="border-t border-line px-4 py-8 text-center text-muted">Nothing logged yet.</div>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
+import HosterIcon from '../components/HosterIcon.vue'
 import Icon from '../components/Icon.vue'
 import { bytes } from '../format'
 import { useLive } from '../stores/live'
@@ -71,12 +72,13 @@ function onPick(e: Event) {
   ;(e.target as HTMLInputElement).value = ''
 }
 
-async function confirm(id: string) {
-  await api.POST('/api/v1/packages/{id}/confirm', { params: { path: { id } } })
+// start=false puts it into Downloads paused, to be started from there.
+async function confirm(id: string, start: boolean) {
+  await api.POST('/api/v1/packages/{id}/confirm', { params: { path: { id }, query: { start } } })
 }
 
-async function confirmAll() {
-  for (const p of staged.value) await confirm(p.id)
+async function confirmAll(start: boolean) {
+  for (const p of staged.value) await confirm(p.id, start)
 }
 
 async function discard(id: string) {
@@ -146,13 +148,14 @@ function onlineDot(online: boolean | null | undefined) {
             <div class="text-xs text-muted">{{ p.files.length }} file{{ p.files.length === 1 ? '' : 's' }} → {{ p.dir_name }}</div>
           </div>
           <span class="num text-muted">{{ bytes(p.files.reduce((s, f) => s + (f.size ?? 0), 0)) }}</span>
-          <button class="btn h-[30px] px-2.5" @click="confirm(p.id)">Start</button>
+          <button class="btn h-[30px] px-2.5" title="Add to Downloads paused" @click="confirm(p.id, false)">Add</button>
+          <button class="btn h-[30px] px-2.5" @click="confirm(p.id, true)">Start</button>
           <button class="btn h-[30px] px-2 text-muted" :aria-label="`Discard ${p.name}`" @click="discard(p.id)"><Icon name="trash" :size="14" /></button>
         </div>
         <ul class="pb-2">
-          <li v-for="f in p.files" :key="f.id" class="grid grid-cols-[10px_80px_1fr_auto] items-center gap-3 px-4 py-1.5 pl-6 text-[12.5px]">
+          <li v-for="f in p.files" :key="f.id" class="grid grid-cols-[10px_100px_1fr_auto] items-center gap-3 px-4 py-1.5 pl-6 text-[12.5px]">
             <span class="size-2 rounded-full" :class="onlineDot(f.online)" :title="f.online === false ? 'offline' : f.online ? 'online' : 'not checked'" />
-            <span class="truncate text-xs text-muted">{{ f.hoster }}</span>
+            <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted"><HosterIcon :url="f.url" /><span class="truncate">{{ f.hoster }}</span></span>
             <span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span>
             <span class="num text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
           </li>
@@ -164,7 +167,8 @@ function onlineDot(online: boolean | null | undefined) {
       <div v-if="staged.length" class="flex items-center gap-3 rounded-b-[14px] border-t border-line bg-panel-2 px-4 py-3">
         <span class="num text-muted">{{ bytes(stagedSize) }} total</span>
         <div class="flex-1" />
-        <button class="btn btn-primary" @click="confirmAll">Start all</button>
+        <button class="btn" title="Add to Downloads paused" @click="confirmAll(false)">Add all</button>
+        <button class="btn btn-primary" @click="confirmAll(true)">Start all</button>
       </div>
     </div>
   </section>

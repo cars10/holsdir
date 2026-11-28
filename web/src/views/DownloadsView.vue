@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { api } from '../api/client'
 import PackageRow from '../components/PackageRow.vue'
 import { packageState } from '../packageState'
 import { useLive } from '../stores/live'
@@ -17,6 +18,11 @@ const groups = computed(() => {
   }
 })
 const shown = computed(() => groups.value[filter.value])
+const paused = computed(() => groups.value.all.filter((p) => !p.finished_at && p.files.some((f) => f.status === 'paused')))
+
+async function startAll() {
+  for (const p of paused.value) await api.POST('/api/v1/packages/{id}/resume', { params: { path: { id: p.id } } })
+}
 const tabs = [
   { key: 'all', label: 'All' },
   { key: 'active', label: 'Active' },
@@ -37,6 +43,7 @@ const tabs = [
       {{ t.label }} <span class="num text-[11px] text-faint">{{ groups[t.key].length }}</span>
     </button>
     <div class="flex-1" />
+    <button v-if="paused.length" class="btn" @click="startAll">Start {{ paused.length }} paused</button>
     <RouterLink to="/add" class="btn btn-primary hidden md:inline-flex">Add links</RouterLink>
   </div>
 

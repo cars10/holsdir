@@ -327,9 +327,19 @@ async fn staging_checks_and_confirms() {
         "staged files must not start"
     );
 
-    env.engine.confirm_package(&show.id).await.unwrap();
+    env.engine.confirm_package(&show.id, true).await.unwrap();
     env.wait(&show.id, |p| p.finished_at.is_some()).await;
-    assert!(env.engine.confirm_package(&show.id).await.is_err());
+    assert!(env.engine.confirm_package(&show.id, true).await.is_err());
+
+    // Added without starting: waits paused in the list until resumed.
+    let other = &packages[2];
+    env.engine.confirm_package(&other.id, false).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let p = env.engine.package(&other.id).await.unwrap();
+    assert!(!p.staged);
+    assert_eq!(p.files[0].status, FileStatus::Paused);
+    env.engine.resume_package(&other.id).await.unwrap();
+    env.wait(&other.id, |p| p.finished_at.is_some()).await;
 }
 
 #[tokio::test]
