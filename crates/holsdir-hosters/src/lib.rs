@@ -116,9 +116,13 @@ pub struct AccountInfo {
 pub enum HostError {
     #[error("file offline")]
     Offline,
-    /// Retry soon (network trouble, 5xx, unexpected responses).
+    /// Retry soon (5xx, unexpected responses).
     #[error("{0}")]
     Temporary(String),
+    /// The request never got an answer (no connection, timeout). Retried until the network is
+    /// back.
+    #[error("network: {0}")]
+    Network(String),
     /// The hoster asks us to wait (free-mode timers, "try again in").
     #[error("wait {secs}s: {reason}")]
     Wait { secs: u64, reason: String },
@@ -151,8 +155,17 @@ pub enum HostError {
 
 impl From<reqwest::Error> for HostError {
     fn from(e: reqwest::Error) -> Self {
-        HostError::Temporary(e.to_string())
+        if is_network(&e) {
+            HostError::Network(e.to_string())
+        } else {
+            HostError::Temporary(e.to_string())
+        }
     }
+}
+
+/// Whether the request failed for lack of a working connection rather than a bad answer.
+pub fn is_network(e: &reqwest::Error) -> bool {
+    e.is_connect() || e.is_timeout() || e.is_request() || e.is_body()
 }
 
 pub type HostResult<T> = Result<T, HostError>;
@@ -178,8 +191,8 @@ pub struct ServiceInfo {
     pub supports_free: bool,
 }
 
-/// Download limits a hoster imposes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Download limits a hoster imposes. The default is no plugin limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Limits {
     /// Simultaneous downloads; 0 = no plugin limit.
     pub max_parallel: u32,

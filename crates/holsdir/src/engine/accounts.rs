@@ -1,9 +1,11 @@
 //! Account management and periodic account checks.
 
+use std::collections::HashSet;
 use std::sync::Weak;
 use std::time::Duration;
 
 use crate::db::accounts::{self as acc, Account, AccountStatus, AccountUpdate, CheckResult};
+use crate::model::LogLevel;
 use holsdir_hosters::{AccountInfo, HostError, ServiceKind};
 use serde::Deserialize;
 use utoipa::ToSchema;
@@ -12,6 +14,9 @@ use crate::engine::{Engine, EngineError, Inner};
 
 /// Accounts are re-checked when their last check is older than this.
 const RECHECK_AFTER: i64 = 6 * 3600;
+/// ...or than this while the account is unavailable or files wait for an account, so a quota
+/// reset or refilled traffic is noticed soon.
+const RECHECK_BLOCKED: i64 = 30 * 60;
 
 #[derive(Deserialize, ToSchema)]
 pub struct AccountInput {
@@ -223,7 +228,12 @@ pub(crate) async fn check(e: &Inner, id: &str) -> sqlx::Result<()> {
         },
     )
     .await?;
-    if status == AccountStatus::Ok && a.status != AccountStatus::Ok {
+    let more_traffic = match (a.traffic_left, info.traffic_left) {
+        (Some(old), Some(new)) => new > old,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if status == AccountStatus::Ok && (a.status != AccountStatus::Ok || more_traffic) {
         retry_account_failures(e, &a.service, kind == Some(ServiceKind::Debrid)).await?;
     }
     Ok(())
@@ -247,7 +257,7 @@ async fn retry_account_failures(e: &Inner, service: &str, debrid: bool) -> sqlx:
     if n > 0 {
         e.log(
             None,
-            "info",
+            LogLevel::Info,
             &format!("{service} account works again: restarted {n} file(s)"),
         )
         .await;
@@ -269,15 +279,35 @@ pub(crate) async fn check_loop(engine: Weak<Inner>) {
     loop {
         tokio::time::sleep(Duration::from_secs(10 * 60)).await;
         let Some(e) = engine.upgrade() else { return };
+        // Hosters with files waiting or failed because no account could serve them.
+        let blocked: HashSet<String> = crate::db::packages::failed_or_waiting_files(&e.db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| {
+                f.error
+                    .as_deref()
+                    .is_some_and(crate::engine::router::account_error)
+            })
+            .map(|f| f.hoster)
+            .collect();
+        let now = crate::db::now();
         let stale = acc::list(&e.db)
             .await
             .unwrap_or_default()
             .into_iter()
             .filter(|a| {
-                a.enabled
-                    && a.checked_at
-                        .is_none_or(|t| crate::db::now() - t > RECHECK_AFTER)
-            });
+                let needed = a.status == AccountStatus::Unavailable
+                    || blocked.contains(&a.service)
+                    || (!blocked.is_empty() && e.registry.debrid(&a.service).is_some());
+                let max_age = if needed {
+                    RECHECK_BLOCKED
+                } else {
+                    RECHECK_AFTER
+                };
+                a.enabled && a.checked_at.is_none_or(|t| now - t > max_age)
+            })
+            .collect::<Vec<_>>();
         for a in stale {
             if let Err(err) = check(&e, &a.id).await {
                 tracing::warn!(account = a.id, "account check: {err}");

@@ -240,6 +240,7 @@ impl Engine {
                 .into_iter()
                 .enumerate()
                 .map(|(i, en)| db::NewFile {
+                    id: crate::new_id(),
                     name: file_name(&en, i),
                     url: en.url,
                     hoster: en.hoster,
@@ -247,17 +248,39 @@ impl Engine {
                     online: en.online,
                 })
                 .collect();
-            let id = db::create_package(&e.db, &name, &dir_name, password, staged, &files).await?;
-            if let Some(pw) = password.map(str::trim).filter(|p| !p.is_empty()) {
-                crate::db::archives::add_password(&e.db, pw).await?;
+            // Marked before the insert: once stored, the scheduler may pick a file up, and one
+            // whose link check is pending must not start.
+            let unchecked: Vec<String> = files
+                .iter()
+                .filter(|f| f.online.is_none())
+                .map(|f| f.id.clone())
+                .collect();
+            e.checking.lock().unwrap().extend(unchecked.iter().cloned());
+            let stored = async {
+                let id =
+                    db::create_package(&e.db, &name, &dir_name, password, staged, &files).await?;
+                if let Some(pw) = password.map(str::trim).filter(|p| !p.is_empty()) {
+                    crate::db::archives::add_password(&e.db, pw).await?;
+                }
+                if extract.is_some() {
+                    db::set_package_extract(&e.db, &id, extract).await?;
+                }
+                if organize.is_some() {
+                    db::set_package_organize(&e.db, &id, organize).await?;
+                }
+                self.package(&id).await
             }
-            if extract.is_some() {
-                db::set_package_extract(&e.db, &id, extract).await?;
-            }
-            if organize.is_some() {
-                db::set_package_organize(&e.db, &id, organize).await?;
-            }
-            let package = self.package(&id).await?;
+            .await;
+            let package = match stored {
+                Ok(package) => package,
+                Err(err) => {
+                    let mut checking = e.checking.lock().unwrap();
+                    unchecked.iter().for_each(|id| {
+                        checking.remove(id);
+                    });
+                    return Err(err);
+                }
+            };
             e.bus.send(Event::Package {
                 package: package.clone(),
             });

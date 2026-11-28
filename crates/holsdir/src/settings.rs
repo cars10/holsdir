@@ -15,7 +15,8 @@ pub struct Settings {
     pub max_conns_per_file: u32,
     /// KiB/s across all downloads, 0 = unlimited.
     pub speed_limit_kib: u64,
-    /// Retries for temporary errors before a file fails.
+    /// Retries for server errors (5xx, odd answers) before a file fails. Network errors retry
+    /// forever, and an attempt that downloaded something restores the full budget.
     pub max_retries: u32,
     /// How often live progress is pushed to clients.
     pub progress_interval_ms: u64,

@@ -81,20 +81,15 @@ pub async fn set_status(
     id: &str,
     status: ArchiveStatus,
     error: Option<&str>,
-    password_used: Option<&str>,
 ) -> sqlx::Result<()> {
     let finished = (!status.is_active()).then(now);
-    sqlx::query(
-        "UPDATE archive_sets SET status = ?, error = ?, password_used = COALESCE(?, password_used),
-            finished_at = ? WHERE id = ?",
-    )
-    .bind(status)
-    .bind(error)
-    .bind(password_used)
-    .bind(finished)
-    .bind(id)
-    .execute(db)
-    .await?;
+    sqlx::query("UPDATE archive_sets SET status = ?, error = ?, finished_at = ? WHERE id = ?")
+        .bind(status)
+        .bind(error)
+        .bind(finished)
+        .bind(id)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -220,7 +215,7 @@ mod tests {
         assert_eq!(super::parts(&db, &id).await.unwrap(), parts);
         assert_eq!(pending(&db).await.unwrap().len(), 1);
 
-        set_status(&db, &id, ArchiveStatus::NeedsPassword, Some("wrong"), None)
+        set_status(&db, &id, ArchiveStatus::NeedsPassword, Some("wrong"))
             .await
             .unwrap();
         assert!(pending(&db).await.unwrap().is_empty());

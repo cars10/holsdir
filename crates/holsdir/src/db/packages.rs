@@ -13,6 +13,8 @@ const PACKAGE_COLS: &str = "id, name, dir_name, password, priority, created_at, 
 const MOVE_COLS: &str = "package_id, source, target, size, unsorted, created_at";
 
 pub struct NewFile {
+    /// Chosen by the caller, so it can track the file before it's stored.
+    pub id: String,
     pub url: String,
     pub hoster: String,
     pub name: String,
@@ -55,7 +57,7 @@ pub async fn create_package(
             "INSERT INTO files (id, package_id, url, hoster, name, size, online, status, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(new_id())
+        .bind(&f.id)
         .bind(&id)
         .bind(&f.url)
         .bind(&f.hoster)
@@ -494,16 +496,11 @@ pub async fn set_package_priority(db: &SqlitePool, id: &str, priority: i64) -> s
 
 /// Files that may start now, in queue order: package priority, then add order.
 pub async fn runnable_files(db: &SqlitePool) -> sqlx::Result<Vec<FileView>> {
-    sqlx::query_as(&format!(
-        "SELECT {} FROM files f JOIN packages p ON p.id = f.package_id
+    sqlx::query_as(
+        "SELECT f.* FROM files f JOIN packages p ON p.id = f.package_id
          WHERE p.staged = 0 AND (f.status = 'queued' OR (f.status = 'waiting' AND f.retry_at <= ?))
          ORDER BY p.priority DESC, p.rowid, f.rowid",
-        FILE_COLS
-            .split(", ")
-            .map(|c| format!("f.{c}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    ))
+    )
     .bind(now())
     .fetch_all(db)
     .await
@@ -545,6 +542,19 @@ pub async fn reset_running(db: &SqlitePool) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// Marks a file downloading if it's still runnable; false if it changed meanwhile (link
+/// check found it offline, paused, removed).
+pub async fn claim_file(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+    let res = sqlx::query(
+        "UPDATE files SET status = 'downloading', retry_at = NULL
+         WHERE id = ? AND status IN ('queued', 'waiting')",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 pub async fn set_status(db: &SqlitePool, id: &str, status: FileStatus) -> sqlx::Result<()> {
     sqlx::query("UPDATE files SET status = ?, retry_at = NULL WHERE id = ?")
         .bind(status)
@@ -561,18 +571,20 @@ pub async fn transition_package_files(
     from: &[FileStatus],
     to: FileStatus,
 ) -> sqlx::Result<Vec<String>> {
-    let mut ids = Vec::new();
-    for f in package_files(db, package_id).await? {
-        if from.contains(&f.status) {
-            sqlx::query("UPDATE files SET status = ?, retry_at = NULL, error = NULL, retries = 0 WHERE id = ?")
-                .bind(to)
-                .bind(&f.id)
-                .execute(db)
-                .await?;
-            ids.push(f.id);
-        }
+    if from.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(ids)
+    let placeholders = vec!["?"; from.len()].join(", ");
+    let sql = format!(
+        "UPDATE files SET status = ?, retry_at = NULL, error = NULL, retries = 0
+         WHERE package_id = ? AND status IN ({placeholders})
+         RETURNING id"
+    );
+    let query = sqlx::query_scalar(&sql).bind(to).bind(package_id);
+    from.iter()
+        .fold(query, |q, status| q.bind(*status))
+        .fetch_all(db)
+        .await
 }
 
 pub async fn set_file_meta(
@@ -739,6 +751,7 @@ mod tests {
 
     fn file(url: &str) -> NewFile {
         NewFile {
+            id: new_id(),
             url: url.into(),
             hoster: "example.com".into(),
             name: "f".into(),

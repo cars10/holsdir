@@ -58,11 +58,13 @@ impl Hoster for FakeHoster {
     async fn check(&self, _ctx: &Ctx, urls: &[String]) -> Vec<HostResult<FileInfo>> {
         urls.iter()
             .map(|u| {
-                let name = u.rsplit('/').next().unwrap().to_string();
+                let mut path = u.rsplit('/');
+                let name = path.next().unwrap().to_string();
                 Ok(FileInfo {
                     online: Some(!name.contains("gone")),
                     name: Some(name),
-                    size: None,
+                    // https://fake.host/<size>/<name>
+                    size: path.next().and_then(|s| s.parse().ok()),
                     md5: None,
                 })
             })
@@ -74,6 +76,11 @@ impl Hoster for FakeHoster {
                 premium: true,
                 expires_at: None,
                 traffic_left: None,
+            }),
+            "low" => Ok(AccountInfo {
+                premium: true,
+                expires_at: None,
+                traffic_left: Some(1),
             }),
             _ => Err(HostError::AuthFailed("wrong password".into())),
         }
@@ -270,6 +277,33 @@ async fn fixed_account_restarts_files_it_failed() {
     env.wait(&p.id, |p| p.files[0].status == FileStatus::Failed)
         .await;
 
+    let patch = AccountPatch {
+        login: None,
+        secret: Some("good".into()),
+        enabled: None,
+        priority: None,
+    };
+    env.engine.update_account(&id, patch).await.unwrap();
+    let p = env.wait(&p.id, |p| p.finished_at.is_some()).await;
+    assert_eq!(p.files[0].route.as_deref(), Some("fake"));
+}
+
+#[tokio::test]
+async fn short_traffic_waits_until_refilled() {
+    let (env, _) = Env::new("traffic", Err(HostError::CaptchaRequired), "").await;
+    let id = env.account("fake", "low").await;
+    let p = env
+        .add(&["https://fake.host/100/x.bin"], true)
+        .await
+        .remove(0);
+    let p = env
+        .wait(&p.id, |p| p.files[0].status == FileStatus::Waiting)
+        .await;
+    let error = p.files[0].error.as_deref().unwrap_or_default();
+    assert!(error.contains("account traffic"), "{error}");
+
+    // The account check reports more traffic (here: unlimited): the file starts right away
+    // instead of after its wait.
     let patch = AccountPatch {
         login: None,
         secret: Some("good".into()),

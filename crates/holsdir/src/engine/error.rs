@@ -3,9 +3,13 @@ use reqwest::StatusCode;
 /// Classified download errors; the scheduler picks the reaction from the class.
 #[derive(Debug, thiserror::Error)]
 pub enum DlError {
-    /// Network trouble, 5xx, 429, truncated body. Retried with backoff.
+    /// 5xx, 429, unexpected answers. Retried with backoff, up to `max_retries`.
     #[error("temporary: {0}")]
     Temporary(String),
+    /// No connection, timeouts, truncated bodies. Retried with backoff until the network is
+    /// back: an outage must not fail downloads for good.
+    #[error("network: {0}")]
+    Network(String),
     /// The hoster asked us to wait (free-mode timers, limits). Doesn't count as a retry.
     #[error("waiting: {reason}")]
     Wait { secs: u64, reason: String },
@@ -33,6 +37,7 @@ impl From<reqwest::Error> for DlError {
     fn from(e: reqwest::Error) -> Self {
         match e.status() {
             Some(s) => Self::from_status(s),
+            None if holsdir_hosters::is_network(&e) => Self::Network(e.to_string()),
             None => Self::Temporary(e.to_string()),
         }
     }

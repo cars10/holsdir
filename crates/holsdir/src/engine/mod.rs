@@ -24,7 +24,7 @@ use crate::Settings;
 use crate::db::packages as db;
 use crate::db::vault::Vault;
 use crate::events::{Bus, Event};
-use crate::model::{FileStatus, PackageView};
+use crate::model::{FileStatus, LogLevel, PackageView};
 use holsdir_hosters::Registry;
 use sqlx::SqlitePool;
 use tokio::sync::{mpsc, oneshot};
@@ -126,10 +126,7 @@ impl Inner {
 
     /// The configured download folder, or the default.
     fn download_dir(&self) -> PathBuf {
-        self.settings()
-            .download_dir
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.default_download_dir.clone())
+        download_dir(&self.settings(), &self.default_download_dir)
     }
 
     fn settings(&self) -> Settings {
@@ -192,7 +189,7 @@ impl Inner {
         }
     }
 
-    async fn log(&self, package_id: Option<&str>, level: &str, message: &str) {
+    async fn log(&self, package_id: Option<&str>, level: LogLevel, message: &str) {
         if let Err(err) = crate::db::log::add(&self.db, package_id, level, message).await {
             tracing::warn!("writing package log: {err}");
         }
@@ -219,11 +216,7 @@ impl Engine {
             );
         }
         let settings = crate::db::settings::load(&db).await?;
-        let download_dir = settings
-            .download_dir
-            .clone()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| cfg.download_dir.clone());
+        let download_dir = download_dir(&settings, &cfg.download_dir);
         // Not fatal: the folder can be fixed in the settings once the UI is up.
         if let Err(e) = tokio::fs::create_dir_all(download_dir.join(".incomplete")).await {
             tracing::error!("download folder {}: {e}", download_dir.display());
@@ -258,6 +251,19 @@ impl Engine {
         let engine = Self { inner };
         engine.inner.wake();
         Ok(engine)
+    }
+
+    /// Sends a command to the scheduler and waits for its reply.
+    async fn request<T>(
+        &self,
+        cmd: impl FnOnce(oneshot::Sender<T>) -> Cmd,
+    ) -> Result<T, EngineError> {
+        let (tx, rx) = oneshot::channel();
+        self.inner
+            .cmd
+            .send(cmd(tx))
+            .map_err(|_| EngineError::Stopped)?;
+        rx.await.map_err(|_| EngineError::Stopped)
     }
 
     pub fn bus(&self) -> &Bus {
@@ -302,11 +308,7 @@ impl Engine {
                     .into(),
             ));
         }
-        let dir = settings
-            .download_dir
-            .clone()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.inner.default_download_dir.clone());
+        let dir = download_dir(settings, &self.inner.default_download_dir);
         tokio::fs::create_dir_all(dir.join(".incomplete"))
             .await
             .map_err(|e| EngineError::Invalid(format!("download folder {}: {e}", dir.display())))
@@ -397,12 +399,8 @@ impl Engine {
     /// Stops the package's downloads; they keep their progress.
     pub async fn pause_package(&self, id: &str) -> Result<(), EngineError> {
         self.package(id).await?;
-        let (tx, rx) = oneshot::channel();
-        self.inner
-            .cmd
-            .send(Cmd::Pause(id.to_string(), tx))
-            .map_err(|_| EngineError::Stopped)?;
-        rx.await.map_err(|_| EngineError::Stopped)
+        self.request(|reply| Cmd::Pause(id.to_string(), reply))
+            .await
     }
 
     /// Queues paused and failed files again (failed ones start with a fresh retry budget).
@@ -429,19 +427,14 @@ impl Engine {
 
     /// Removes the package; with `delete_files` also its directory on disk.
     pub async fn remove_package(&self, id: &str, delete_files: bool) -> Result<(), EngineError> {
-        let (tx, rx) = oneshot::channel();
-        self.inner
-            .cmd
-            .send(Cmd::Remove {
+        let removed = self
+            .request(|reply| Cmd::Remove {
                 id: id.to_string(),
                 delete_files,
-                reply: tx,
+                reply,
             })
-            .map_err(|_| EngineError::Stopped)?;
-        match rx.await.map_err(|_| EngineError::Stopped)? {
-            true => Ok(()),
-            false => Err(EngineError::NotFound),
-        }
+            .await?;
+        removed.then_some(()).ok_or(EngineError::NotFound)
     }
 
     /// Deletes the package's files on disk and downloads everything again from scratch.
@@ -460,19 +453,14 @@ impl Engine {
                 "wait for the extraction to finish".into(),
             ));
         }
-        let (tx, rx) = oneshot::channel();
-        self.inner
-            .cmd
-            .send(Cmd::Redownload {
+        let reset = self
+            .request(|reply| Cmd::Redownload {
                 id: id.to_string(),
                 start,
-                reply: tx,
+                reply,
             })
-            .map_err(|_| EngineError::Stopped)?;
-        match rx.await.map_err(|_| EngineError::Stopped)? {
-            true => Ok(()),
-            false => Err(EngineError::NotFound),
-        }
+            .await?;
+        reset.then_some(()).ok_or(EngineError::NotFound)
     }
 
     /// Extracts now: retries failed or password-blocked archives (optionally with a new
@@ -514,16 +502,13 @@ impl Engine {
     }
 
     pub async fn set_passwords(&self, list: Vec<String>) -> Result<Vec<String>, EngineError> {
-        let mut clean: Vec<String> = Vec::new();
-        for p in list
-            .into_iter()
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty())
-        {
-            if !clean.contains(&p) {
-                clean.push(p);
-            }
-        }
+        let mut seen = HashSet::new();
+        let clean: Vec<String> = list
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty() && seen.insert(*p))
+            .map(String::from)
+            .collect();
         crate::db::archives::set_passwords(&self.inner.db, &clean).await?;
         self.passwords().await
     }
@@ -586,11 +571,16 @@ impl Engine {
 
     /// Stops all transfers, saving their progress, and ends the scheduler.
     pub async fn shutdown(&self) {
-        let (tx, rx) = oneshot::channel();
-        if self.inner.cmd.send(Cmd::Shutdown(tx)).is_ok() {
-            let _ = rx.await;
-        }
+        // Already stopped is fine.
+        let _ = self.request(Cmd::Shutdown).await;
     }
+}
+
+fn download_dir(settings: &Settings, default: &Path) -> PathBuf {
+    settings
+        .download_dir
+        .as_deref()
+        .map_or_else(|| default.to_path_buf(), PathBuf::from)
 }
 
 async fn exists(p: &Path) -> bool {

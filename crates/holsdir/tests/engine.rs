@@ -168,6 +168,40 @@ async fn dropped_connection_is_retried() {
 }
 
 #[tokio::test]
+async fn network_errors_never_give_up() {
+    let env = Env::new("network").await;
+    let (addr, _) = server::spawn().await;
+    // A port nobody listens on: every attempt fails to connect.
+    let dead = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let engine = env.engine().await;
+    engine
+        .update_settings(Settings {
+            max_retries: 0,
+            ..engine.settings()
+        })
+        .await
+        .unwrap();
+
+    let p = add(&engine, format!("http://{dead}/file/100/a.bin")).await;
+    let p = wait_for(&engine, &p.id, 10, |p| {
+        p.files[0].status == FileStatus::Waiting
+    })
+    .await;
+    let error = p.files[0].error.as_deref().unwrap_or_default();
+    assert!(error.contains("network"), "{error}");
+
+    // A server error still uses up the retry budget.
+    let p = add(&engine, format!("http://{addr}/file/100/b.bin?status=503")).await;
+    wait_for(&engine, &p.id, 10, |p| {
+        p.files[0].status == FileStatus::Failed
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn missing_file_goes_offline() {
     let env = Env::new("offline").await;
     let (addr, _) = server::spawn().await;

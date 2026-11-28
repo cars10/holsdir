@@ -56,13 +56,10 @@ pub(crate) fn has_account_route(e: &Inner, accounts: &[Account], hoster: &str) -
 
 /// The hoster's limits for the route the scheduler will most likely take.
 pub(crate) fn hoster_limits(e: &Inner, accounts: &[Account], hoster: &str) -> Limits {
-    match e.registry.hoster(hoster) {
-        Some(h) => h.limits(has_account_route(e, accounts, hoster)),
-        None => Limits {
-            max_parallel: 0,
-            max_conns: 0,
-        },
-    }
+    e.registry
+        .hoster(hoster)
+        .map(|h| h.limits(has_account_route(e, accounts, hoster)))
+        .unwrap_or_default()
 }
 
 async fn credentials(e: &Inner, a: &Account) -> Option<Credentials> {
@@ -123,31 +120,33 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
         .into_iter()
         .filter(|a| a.usable())
         .collect();
-    let mut routes: Vec<Route> = Vec::new();
-    for a in accounts.iter().filter(|a| a.service == hoster_id) {
-        // Skip accounts that would run out of traffic halfway.
-        if a.traffic_left
-            .zip(remaining)
-            .is_none_or(|(left, need)| left >= need)
-        {
-            routes.push(Route::Account(a.clone()));
-        }
-    }
-    for a in accounts
+    // Accounts that would run out of traffic halfway are skipped; the file then waits for
+    // their traffic to come back instead of failing.
+    let (premium, short_on_traffic): (Vec<&Account>, Vec<&Account>) = accounts
+        .iter()
+        .filter(|a| a.service == hoster_id)
+        .partition(|a| {
+            a.traffic_left
+                .zip(remaining)
+                .is_none_or(|(left, need)| left >= need)
+        });
+    let debrid = accounts
         .iter()
         .filter(|a| e.registry.debrid(&a.service).is_some())
-    {
-        let cooling = e
-            .router
-            .debrid_cooldown
-            .lock()
-            .unwrap()
-            .get(&(a.id.clone(), hoster_id.clone()))
-            .is_some_and(|&t| t > now());
-        if !cooling {
-            routes.push(Route::Account(a.clone()));
-        }
-    }
+        .filter(|a| {
+            e.router
+                .debrid_cooldown
+                .lock()
+                .unwrap()
+                .get(&(a.id.clone(), hoster_id.clone()))
+                .is_none_or(|&t| t <= now())
+        });
+    let mut routes: Vec<Route> = premium
+        .into_iter()
+        .chain(debrid)
+        .cloned()
+        .map(Route::Account)
+        .collect();
     let free_block = e
         .router
         .free_blocked
@@ -238,17 +237,20 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
                     .insert((a.id.clone(), hoster_id.clone()), now() + *secs as i64);
             }
             // A debrid that can't handle this particular file shouldn't stop other routes.
-            (HostError::Temporary(_) | HostError::PluginBroken(_), Some(_)) if is_debrid => {}
+            (
+                HostError::Temporary(_) | HostError::Network(_) | HostError::PluginBroken(_),
+                Some(_),
+            ) if is_debrid => {}
             (HostError::IpBlocked { secs }, None) => {
                 e.router
                     .free_blocked
                     .lock()
                     .unwrap()
                     .insert(hoster_id.clone(), now() + *secs as i64);
-                return Err(map_err(err));
+                return Err(err.into());
             }
             (HostError::CaptchaRequired, None) => {}
-            _ => return Err(map_err(err)),
+            _ => return Err(err.into()),
         }
         last_err = Some(err);
     }
@@ -259,6 +261,12 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
             reason: "no usable account right now (check the Accounts page)".into(),
         });
     }
+    if !short_on_traffic.is_empty() {
+        return Err(DlError::Wait {
+            secs: NO_ACCOUNT_WAIT,
+            reason: "waiting for account traffic: not enough left for this file".into(),
+        });
+    }
     if let Some(until) = free_block {
         return Err(DlError::Wait {
             secs: (until - now()).max(1) as u64,
@@ -266,7 +274,7 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
         });
     }
     Err(match last_err {
-        Some(err) => map_err(err),
+        Some(err) => err.into(),
         None if hoster.info().supports_free => DlError::Fatal("no route available".into()),
         None => DlError::Fatal(format!(
             "{} needs a premium or debrid account (free mode requires a captcha)",
@@ -278,7 +286,8 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
 /// Whether a file's error came from a missing or broken account, so a working account may fix
 /// it. Matches the messages built below and in [`resolve`]'s fallbacks.
 pub(crate) fn account_error(err: &str) -> bool {
-    const MARKERS: [&str; 6] = [
+    const MARKERS: [&str; 7] = [
+        "account traffic",
         "premium or debrid account",
         "needs a premium account",
         "no usable account",
@@ -289,33 +298,36 @@ pub(crate) fn account_error(err: &str) -> bool {
     MARKERS.iter().any(|m| err.contains(m))
 }
 
-fn map_err(err: HostError) -> DlError {
-    match err {
-        HostError::Offline => DlError::Offline(reqwest::StatusCode::NOT_FOUND),
-        HostError::Temporary(m) => DlError::Temporary(m),
-        HostError::Wait { secs, reason } => DlError::Wait { secs, reason },
-        HostError::IpBlocked { secs } => DlError::Wait {
-            secs,
-            reason: "IP limit reached".into(),
-        },
-        HostError::HosterDown { secs, reason } => DlError::Wait {
-            secs,
-            reason: format!("hoster unavailable: {reason}"),
-        },
-        HostError::QuotaExceeded
-        | HostError::AuthFailed(_)
-        | HostError::AccountUnavailable { .. } => DlError::Wait {
-            secs: NO_ACCOUNT_WAIT,
-            reason: err.to_string(),
-        },
-        HostError::PremiumRequired => DlError::Fatal("this file needs a premium account".into()),
-        HostError::CaptchaRequired => {
-            DlError::Fatal("free mode needs a captcha; add a premium or debrid account".into())
+impl From<HostError> for DlError {
+    fn from(err: HostError) -> Self {
+        match err {
+            HostError::Offline => Self::Offline(reqwest::StatusCode::NOT_FOUND),
+            HostError::Temporary(m) => Self::Temporary(m),
+            HostError::Network(m) => Self::Network(m),
+            HostError::Wait { secs, reason } => Self::Wait { secs, reason },
+            HostError::IpBlocked { secs } => Self::Wait {
+                secs,
+                reason: "IP limit reached".into(),
+            },
+            HostError::HosterDown { secs, reason } => Self::Wait {
+                secs,
+                reason: format!("hoster unavailable: {reason}"),
+            },
+            HostError::QuotaExceeded
+            | HostError::AuthFailed(_)
+            | HostError::AccountUnavailable { .. } => Self::Wait {
+                secs: NO_ACCOUNT_WAIT,
+                reason: err.to_string(),
+            },
+            HostError::PremiumRequired => Self::Fatal("this file needs a premium account".into()),
+            HostError::CaptchaRequired => {
+                Self::Fatal("free mode needs a captcha; add a premium or debrid account".into())
+            }
+            HostError::PasswordRequired => {
+                Self::Fatal("file password missing or wrong (set it on the package)".into())
+            }
+            HostError::PluginBroken(m) => Self::Fatal(format!("plugin needs an update: {m}")),
         }
-        HostError::PasswordRequired => {
-            DlError::Fatal("file password missing or wrong (set it on the package)".into())
-        }
-        HostError::PluginBroken(m) => DlError::Fatal(format!("plugin needs an update: {m}")),
     }
 }
 
@@ -336,15 +348,18 @@ mod tests {
             },
         ];
         for err in account {
-            let msg = map_err(err).to_string();
+            let msg = DlError::from(err).to_string();
             assert!(account_error(&msg), "{msg}");
         }
         for err in [HostError::Offline, HostError::Temporary("timeout".into())] {
-            let msg = map_err(err).to_string();
+            let msg = DlError::from(err).to_string();
             assert!(!account_error(&msg), "{msg}");
         }
         assert!(account_error(
             "no usable account right now (check the Accounts page)"
+        ));
+        assert!(account_error(
+            "waiting for account traffic: not enough left for this file"
         ));
         assert!(account_error(
             "DDownload needs a premium or debrid account (free mode requires a captcha)"

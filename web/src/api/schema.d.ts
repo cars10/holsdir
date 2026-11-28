@@ -767,14 +767,15 @@ export interface components {
             rejected: components["schemas"]["Rejected"][];
         };
         LogEntry: {
-            /** @description info | warn | error | hook */
-            level: string;
+            level: components["schemas"]["LogLevel"];
             message: string;
             /** Format: uuid */
             package_id?: string | null;
             /** Format: int64 */
             ts: number;
         };
+        /** @enum {string} */
+        LogLevel: "info" | "warn" | "error" | "hook";
         LoginRequest: {
             password: string;
         };
@@ -962,7 +963,8 @@ export interface components {
             max_parallel_extractions: number;
             /**
              * Format: int32
-             * @description Retries for temporary errors before a file fails.
+             * @description Retries for server errors (5xx, odd answers) before a file fails. Network errors retry
+             *     forever, and an attempt that downloaded something restores the full budget.
              * @default 5
              */
             max_retries: number;

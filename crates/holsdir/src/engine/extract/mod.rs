@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::db::{archives, packages as db};
 use crate::events::Event;
-use crate::model::{ArchiveStatus, ArchiveView, FileStatus, PackageView};
+use crate::model::{ArchiveStatus, ArchiveView, FileStatus, LogLevel, PackageView};
 use crate::settings::Cleanup;
 use sevenzip::{Entry, Error, NO_PASSWORD, SevenZip};
 use tokio::sync::Notify;
@@ -65,7 +65,7 @@ pub(crate) async fn register(e: &Inner, p: &PackageView, force: bool) -> usize {
                 .map(String::as_str)
                 .collect();
             let msg = format!("parts missing: {}", missing.join(", "));
-            let _ = archives::set_status(&e.db, &id, ArchiveStatus::Failed, Some(&msg), None).await;
+            let _ = archives::set_status(&e.db, &id, ArchiveStatus::Failed, Some(&msg)).await;
         }
         emit(e, &id).await;
         e.extract.notify.notify_one();
@@ -141,11 +141,11 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
     let Ok(Some(p)) = db::get_package(&e.db, &set.package_id).await else {
         return;
     };
-    let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Extracting, None, None).await;
+    let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Extracting, None).await;
     emit(e, &set.id).await;
     e.log(
         Some(&p.id),
-        "info",
+        LogLevel::Info,
         &format!("extracting {}", set.first_part),
     )
     .await;
@@ -189,14 +189,7 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
                 .map(|x| x.path.replace('\\', "/"))
                 .collect();
             crate::engine::organize::early(e, &p, &out, &paths).await;
-            let _ = archives::set_status(
-                &e.db,
-                &set.id,
-                ArchiveStatus::Done,
-                None,
-                password.as_deref(),
-            )
-            .await;
+            let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Done, None).await;
             let note = if nested > 0 {
                 format!(", {nested} nested archive(s) found")
             } else {
@@ -204,7 +197,7 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
             };
             e.log(
                 Some(&p.id),
-                "info",
+                LogLevel::Info,
                 &format!(
                     "extracted {} ({} entries{note})",
                     set.first_part,
@@ -221,16 +214,14 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
         }
         Outcome::NeedsPassword => {
             let msg = "no known password works; set the package password and retry";
-            let _ = archives::set_status(
-                &e.db,
-                &set.id,
-                ArchiveStatus::NeedsPassword,
-                Some(msg),
-                None,
+            let _ =
+                archives::set_status(&e.db, &set.id, ArchiveStatus::NeedsPassword, Some(msg)).await;
+            e.log(
+                Some(&p.id),
+                LogLevel::Warn,
+                &format!("{}: {msg}", set.first_part),
             )
             .await;
-            e.log(Some(&p.id), "warn", &format!("{}: {msg}", set.first_part))
-                .await;
             hooks::fire(
                 e,
                 "extraction_failed",
@@ -242,10 +233,13 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
             );
         }
         Outcome::Failed(msg) => {
-            let _ =
-                archives::set_status(&e.db, &set.id, ArchiveStatus::Failed, Some(&msg), None).await;
-            e.log(Some(&p.id), "error", &format!("{}: {msg}", set.first_part))
-                .await;
+            let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Failed, Some(&msg)).await;
+            e.log(
+                Some(&p.id),
+                LogLevel::Error,
+                &format!("{}: {msg}", set.first_part),
+            )
+            .await;
             hooks::fire(
                 e,
                 "extraction_failed",

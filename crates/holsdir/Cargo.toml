@@ -3,6 +3,7 @@ name = "holsdir"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 holsdir-hosters.workspace = true

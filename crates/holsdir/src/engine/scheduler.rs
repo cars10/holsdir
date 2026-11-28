@@ -8,14 +8,14 @@ use std::time::{Duration, Instant};
 
 use crate::db::packages as db;
 use crate::events::{Event, FileProgress, Progress};
-use crate::model::{FileStatus, FileView};
+use crate::model::{FileStatus, FileView, LogLevel};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::error::DlError;
 use crate::engine::transfer::{self, Job, Transfer};
-use crate::engine::{Cmd, Inner, hooks, http, package, router};
+use crate::engine::{Cmd, Inner, exists, hooks, http, package, router};
 
 /// Running transfers persist their chunk map this often.
 const PERSIST_EVERY: Duration = Duration::from_secs(3);
@@ -170,18 +170,22 @@ impl Scheduler {
             if max.is_some_and(|max| *count >= max) {
                 continue;
             }
-            *count += 1;
-            free -= 1;
-            self.start(file, s.max_conns_per_file).await?;
+            if self.start(file, s.max_conns_per_file).await? {
+                *count += 1;
+                free -= 1;
+            }
         }
         Ok(())
     }
 
-    async fn start(&mut self, file: FileView, max_conns: u32) -> sqlx::Result<()> {
+    /// Starts the file unless it stopped being runnable since `fill` listed it.
+    async fn start(&mut self, file: FileView, max_conns: u32) -> sqlx::Result<bool> {
         let Some(dir_name) = db::package_dir_name(&self.e.db, &file.package_id).await? else {
-            return Ok(());
+            return Ok(false);
         };
-        db::set_status(&self.e.db, &file.id, FileStatus::Downloading).await?;
+        if !db::claim_file(&self.e.db, &file.id).await? {
+            return Ok(false);
+        }
         self.e.emit_file(&file.id).await;
         self.busy = true;
         if self.started.insert(file.package_id.clone())
@@ -229,14 +233,22 @@ impl Scheduler {
                 speed: 0.0,
             },
         );
-        Ok(())
+        Ok(true)
     }
 
     async fn finished(&mut self, done: Done) {
-        let was_running = self.running.remove(&done.file_id).is_some();
+        let running = self.running.remove(&done.file_id);
+        let was_running = running.is_some();
         let db = &self.e.db;
         let Ok(Some(file)) = db::get_file(db, &done.file_id).await else {
             return;
+        };
+        // An attempt that moved bytes earns a fresh retry budget: a long download may drop
+        // many times and still get there.
+        let retries = if running.is_some_and(|r| r.transfer.session_bytes() > 0) {
+            1
+        } else {
+            file.retries + 1
         };
         // Some((name, ok)) when the file reached a final state.
         let mut settled: Option<(String, bool)> = None;
@@ -260,14 +272,7 @@ impl Scheduler {
             }
             Err(DlError::Fatal(msg)) => {
                 settled = Some((file.name.clone(), false));
-                self.e
-                    .log(
-                        Some(&file.package_id),
-                        "error",
-                        &format!("{}: {msg}", file.name),
-                    )
-                    .await;
-                db::set_failed(db, &file.id, FileStatus::Failed, &msg).await
+                self.give_up(&file, &msg).await
             }
             Err(DlError::Wait { secs, reason }) => {
                 tracing::info!(file = file.id, "waiting {secs}s: {reason}");
@@ -280,20 +285,28 @@ impl Scheduler {
                 )
                 .await
             }
+            Err(DlError::Network(msg)) => {
+                let wait = backoff_secs(retries);
+                tracing::info!(
+                    file = file.id,
+                    retries,
+                    "network trouble, retrying in {wait}s: {msg}"
+                );
+                db::set_waiting(
+                    db,
+                    &file.id,
+                    retries,
+                    crate::db::now() + wait,
+                    &format!("network: {msg}"),
+                )
+                .await
+            }
             Err(DlError::Temporary(msg)) => {
-                let retries = file.retries + 1;
                 let max = self.e.settings().max_retries as i64;
                 if retries > max {
-                    let msg = format!("gave up after {max} retries: {msg}");
                     settled = Some((file.name.clone(), false));
-                    self.e
-                        .log(
-                            Some(&file.package_id),
-                            "error",
-                            &format!("{}: {msg}", file.name),
-                        )
-                        .await;
-                    db::set_failed(db, &file.id, FileStatus::Failed, &msg).await
+                    self.give_up(&file, &format!("gave up after {max} retries: {msg}"))
+                        .await
                 } else {
                     let wait = backoff_secs(retries);
                     tracing::info!(file = file.id, retries, "retrying in {wait}s: {msg}");
@@ -308,6 +321,18 @@ impl Scheduler {
         if let Some((name, ok)) = settled {
             package::file_settled(&self.e, &file.package_id, &name, ok).await;
         }
+    }
+
+    /// Marks the file failed for good and logs why.
+    async fn give_up(&self, file: &FileView, msg: &str) -> sqlx::Result<()> {
+        self.e
+            .log(
+                Some(&file.package_id),
+                LogLevel::Error,
+                &format!("{}: {msg}", file.name),
+            )
+            .await;
+        db::set_failed(&self.e.db, &file.id, FileStatus::Failed, msg).await
     }
 
     async fn tick(&mut self) {
@@ -430,7 +455,7 @@ impl Scheduler {
             }
         }
         self.e
-            .log(Some(id), "info", "redownloading from scratch")
+            .log(Some(id), LogLevel::Info, "redownloading from scratch")
             .await;
         self.e.emit_package(id).await;
         true
@@ -450,19 +475,14 @@ impl Scheduler {
 
     /// Cancels matching transfers and waits until they've saved their progress.
     async fn stop(&mut self, matches: impl Fn(&Running) -> bool) {
-        let ids: Vec<String> = self
+        let handles: Vec<JoinHandle<()>> = self
             .running
-            .iter()
-            .filter(|(_, r)| matches(r))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut handles = Vec::new();
-        for id in ids {
-            if let Some(r) = self.running.remove(&id) {
+            .extract_if(|_, r| matches(r))
+            .map(|(_, r)| {
                 r.cancel.cancel();
-                handles.push(r.handle);
-            }
-        }
+                r.handle
+            })
+            .collect();
         for h in handles {
             if tokio::time::timeout(Duration::from_secs(10), h)
                 .await
@@ -558,7 +578,7 @@ async fn download(
 
     let mut target = dir.join(&name);
     let mut i = 1;
-    while tokio::fs::try_exists(&target).await.unwrap_or(false) {
+    while exists(&target).await {
         i += 1;
         target = dir.join(numbered(&name, i));
     }

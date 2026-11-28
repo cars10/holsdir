@@ -1,9 +1,9 @@
 //! Package-level transitions: a file settled, downloads done, package finished.
 
 use crate::db::packages as db;
-use crate::model::{ArchiveStatus, FileStatus};
+use crate::model::{ArchiveStatus, FileStatus, LogLevel};
 
-use crate::engine::{Inner, extract, hooks, organize};
+use crate::engine::{Inner, exists, extract, hooks, organize};
 
 /// Called after a file reached done/offline/failed.
 pub(crate) async fn file_settled(e: &Inner, package_id: &str, file_name: &str, ok: bool) {
@@ -11,8 +11,12 @@ pub(crate) async fn file_settled(e: &Inner, package_id: &str, file_name: &str, o
         return;
     };
     if ok {
-        e.log(Some(package_id), "info", &format!("downloaded {file_name}"))
-            .await;
+        e.log(
+            Some(package_id),
+            LogLevel::Info,
+            &format!("downloaded {file_name}"),
+        )
+        .await;
         hooks::fire(
             e,
             "file_done",
@@ -25,8 +29,12 @@ pub(crate) async fn file_settled(e: &Inner, package_id: &str, file_name: &str, o
         if p.files.iter().any(|f| f.status == FileStatus::Done) {
             hooks::fire(e, "download_done", Some(&p), &[]);
         } else {
-            e.log(Some(package_id), "error", "no file could be downloaded")
-                .await;
+            e.log(
+                Some(package_id),
+                LogLevel::Error,
+                "no file could be downloaded",
+            )
+            .await;
             hooks::fire(
                 e,
                 "package_failed",
@@ -56,10 +64,7 @@ pub(crate) async fn finish_if_complete(e: &Inner, package_id: &str) {
     let src = e.incomplete_dir().join(&p.dir_name);
     let mut dir_name = p.dir_name.clone();
     let mut i = 1;
-    while tokio::fs::try_exists(e.download_dir().join(&dir_name))
-        .await
-        .unwrap_or(false)
-    {
+    while exists(&e.download_dir().join(&dir_name)).await {
         i += 1;
         dir_name = format!("{} ({i})", p.dir_name);
     }
@@ -67,7 +72,7 @@ pub(crate) async fn finish_if_complete(e: &Inner, package_id: &str) {
         tracing::error!(package = p.id, "moving {} failed: {err}", src.display());
         e.log(
             Some(package_id),
-            "error",
+            LogLevel::Error,
             &format!("moving to {dir_name} failed: {err}"),
         )
         .await;
@@ -94,15 +99,19 @@ pub(crate) async fn finish_if_complete(e: &Inner, package_id: &str) {
         .map(|a| a.first_part.as_str())
         .collect();
     if failed.is_empty() {
-        e.log(Some(package_id), "info", &format!("finished → {dir_name}"))
-            .await;
+        e.log(
+            Some(package_id),
+            LogLevel::Info,
+            &format!("finished → {dir_name}"),
+        )
+        .await;
         hooks::fire(e, "package_finished", Some(&p), &[]);
         organize::queue(e, &p).await;
     } else {
         let reason = format!("extraction failed: {}", failed.join(", "));
         e.log(
             Some(package_id),
-            "warn",
+            LogLevel::Warn,
             &format!("moved to {dir_name}; {reason}"),
         )
         .await;

@@ -119,13 +119,7 @@ pub fn sanitize(name: &str) -> String {
 }
 
 pub fn host_of(url: &str) -> String {
-    Url::parse(url)
-        .ok()
-        .and_then(|u| {
-            u.host_str()
-                .map(|h| h.trim_start_matches("www.").to_string())
-        })
-        .unwrap_or_else(|| "unknown".into())
+    holsdir_hosters::domain_of(url).unwrap_or_else(|| "unknown".into())
 }
 
 #[cfg(test)]

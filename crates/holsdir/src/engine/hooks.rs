@@ -10,7 +10,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use crate::model::PackageView;
+use crate::model::{LogLevel, PackageView};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -76,14 +76,14 @@ pub(crate) fn fire(
             let outcome = run(&command, &env, &cwd, &stdin, timeout).await;
             let (level, msg) = match outcome {
                 Ok((0, out)) => (
-                    "hook",
+                    LogLevel::Hook,
                     format!("{event}: `{command}` ok{}", fmt_output(&out)),
                 ),
                 Ok((code, out)) => (
-                    "warn",
+                    LogLevel::Warn,
                     format!("{event}: `{command}` exited {code}{}", fmt_output(&out)),
                 ),
-                Err(err) => ("warn", format!("{event}: `{command}` {err}")),
+                Err(err) => (LogLevel::Warn, format!("{event}: `{command}` {err}")),
             };
             tracing::debug!("hook {msg}");
             let _ = crate::db::log::add(&db, package_id.as_deref(), level, &msg).await;

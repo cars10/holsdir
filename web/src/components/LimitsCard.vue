@@ -32,7 +32,7 @@ const fields = [
   { key: 'max_parallel_downloads', label: 'Parallel downloads', hint: '1–64' },
   { key: 'max_conns_per_file', label: 'Connections per file', hint: '1–32, hosters may lower it' },
   { key: 'speed_limit_kib', label: 'Speed limit (KiB/s)', hint: '0 = unlimited' },
-  { key: 'max_retries', label: 'Retries', hint: 'for temporary errors' },
+  { key: 'max_retries', label: 'Retries', hint: 'for server errors; network errors retry forever' },
 ] as const
 </script>
 

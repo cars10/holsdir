@@ -16,10 +16,10 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::db::packages as db;
-use crate::model::{OrganizeStatus, PackageView};
+use crate::model::{LogLevel, OrganizeStatus, PackageView};
 use crate::settings::{Cleanup, Settings};
 
-use crate::engine::{Inner, hooks};
+use crate::engine::{Inner, exists, hooks};
 use lookup::Lookup;
 use probe::MediaInfo;
 use release::{Kind, Release};
@@ -124,9 +124,9 @@ async fn run(e: &Inner, id: &str) {
         Err(msg) => (OrganizeStatus::Failed, msg),
     };
     let level = if status == OrganizeStatus::Failed {
-        "error"
+        LogLevel::Error
     } else {
-        "info"
+        LogLevel::Info
     };
     e.log(Some(id), level, &format!("organize: {note}")).await;
     if let Err(err) = db::set_organize_status(&e.db, id, status, Some(&note)).await {
@@ -204,8 +204,12 @@ pub(crate) async fn early(e: &Inner, p: &PackageView, out: &Path, entries: &[Str
         }
         Ok(_) => {}
         Err(msg) => {
-            e.log(Some(&p.id), "warn", &format!("organize (early): {msg}"))
-                .await
+            e.log(
+                Some(&p.id),
+                LogLevel::Warn,
+                &format!("organize (early): {msg}"),
+            )
+            .await
         }
     }
 }
@@ -223,7 +227,7 @@ async fn record(e: &Inner, id: &str, moved: &[Moved]) {
         .await;
         e.log(
             Some(id),
-            "info",
+            LogLevel::Info,
             &format!("moved {} → {}", m.from.display(), m.to.display()),
         )
         .await;
@@ -582,7 +586,7 @@ fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
 async fn move_file(src: &Path, target: &Path) -> std::io::Result<PathBuf> {
     let mut to = target.to_path_buf();
     let mut n = 1;
-    while tokio::fs::try_exists(&to).await.unwrap_or(false) {
+    while exists(&to).await {
         n += 1;
         let stem = target
             .file_stem()

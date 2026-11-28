@@ -152,12 +152,22 @@ pub struct MoveView {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+pub enum LogLevel {
+    Info,
+    Warn,
+    Error,
+    /// Output of a user hook.
+    Hook,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
 pub struct LogEntry {
     #[schema(format = Uuid)]
     pub package_id: Option<String>,
     pub ts: i64,
-    /// info | warn | error | hook
-    pub level: String,
+    pub level: LogLevel,
     pub message: String,
 }

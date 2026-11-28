@@ -245,7 +245,7 @@ async fn run_ranged(job: Arc<Job>, t: Arc<Transfer>, size: u64) -> Result<u64, D
     } else if job.cancel.is_cancelled() {
         Err(DlError::Cancelled)
     } else {
-        Err(DlError::Temporary(
+        Err(DlError::Network(
             "download ended with missing ranges".into(),
         ))
     }
@@ -261,7 +261,7 @@ async fn chunk_worker(
     loop {
         match fetch_range(job, t, file, chunk).await {
             Ok(()) => return Ok(()),
-            Err(DlError::Temporary(msg)) if attempt < CHUNK_RETRIES => {
+            Err(DlError::Temporary(msg) | DlError::Network(msg)) if attempt < CHUNK_RETRIES => {
                 attempt += 1;
                 tracing::debug!(url = %job.url, attempt, "chunk retry: {msg}");
                 tokio::select! {
@@ -334,7 +334,7 @@ async fn fetch_range(
     if pos >= chunk.end.load(Ordering::Acquire) {
         Ok(())
     } else {
-        Err(DlError::Temporary("connection closed early".into()))
+        Err(DlError::Network("connection closed early".into()))
     }
 }
 
@@ -406,7 +406,7 @@ async fn run_stream(job: Arc<Job>, t: Arc<Transfer>) -> Result<u64, DlError> {
         if let Some(size) = job.size
             && size != pos
         {
-            return Err(DlError::Temporary(format!("got {pos} of {size} bytes")));
+            return Err(DlError::Network(format!("got {pos} of {size} bytes")));
         }
         let f = file.clone();
         tokio::task::spawn_blocking(move || f.sync_data())

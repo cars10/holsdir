@@ -1,6 +1,6 @@
 //! Per-package log: engine events and hook output, shown in the UI.
 
-use crate::model::LogEntry;
+use crate::model::{LogEntry, LogLevel};
 use sqlx::SqlitePool;
 
 use crate::db::now;
@@ -11,7 +11,7 @@ const KEEP: i64 = 500;
 pub async fn add(
     db: &SqlitePool,
     package_id: Option<&str>,
-    level: &str,
+    level: LogLevel,
     message: &str,
 ) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO package_log (package_id, ts, level, message) VALUES (?, ?, ?, ?)")
