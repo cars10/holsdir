@@ -19,7 +19,7 @@ use crate::db::packages as db;
 use crate::model::{LogLevel, OrganizeStatus, PackageView};
 use crate::settings::{Cleanup, Settings};
 
-use crate::engine::{Inner, exists, hooks};
+use crate::engine::{Inner, guard, hooks};
 use lookup::Lookup;
 use probe::MediaInfo;
 use release::{Kind, Release};
@@ -135,20 +135,21 @@ async fn run(e: &Inner, id: &str) {
     e.emit_package(id).await;
 }
 
-/// The package folder, and the extraction folder if that is elsewhere; those that exist.
-fn roots(e: &Inner, p: &PackageView) -> Vec<PathBuf> {
-    let mut roots = vec![e.package_dir(p)];
+/// The package folder, and the extraction folder if that is elsewhere and ours; those that exist
+/// and pass the guard. Only these are searched, and deleted afterwards.
+async fn roots(e: &Inner, p: &PackageView) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = e.own_dir(p).into_iter().collect();
     let extracted = e.extract_dir(p);
-    if !roots.contains(&extracted) {
+    if !roots.contains(&extracted) && guard::owns(&extracted, &p.id).await {
         roots.push(extracted);
     }
-    roots.retain(|r| r.is_dir());
+    roots.retain(|r| r.is_dir() && e.may_remove(r, p));
     roots
 }
 
 async fn organize(e: &Inner, p: &PackageView) -> Result<(), String> {
     let s = e.settings();
-    let roots = roots(e, p);
+    let roots = roots(e, p).await;
     if roots.is_empty() {
         return Err("package folder not found (removed or organized already?)".into());
     }
@@ -171,7 +172,7 @@ async fn organize(e: &Inner, p: &PackageView) -> Result<(), String> {
     if anything_moved && s.extract_cleanup != Cleanup::Keep {
         let mut removed = true;
         for root in &roots {
-            if let Err(err) = tokio::fs::remove_dir_all(root).await {
+            if let Err(err) = e.remove_package_dir(root, p).await {
                 tracing::warn!("removing {}: {err}", root.display());
                 removed = false;
             }
@@ -191,7 +192,15 @@ pub(crate) async fn early(e: &Inner, p: &PackageView, out: &Path, entries: &[Str
         return;
     }
     let s = e.settings();
-    let roots = roots(e, p);
+    // Fresh: `p` was loaded before this archive was extracted.
+    let Ok(Some(p)) = db::get_package(&e.db, &p.id).await else {
+        return;
+    };
+    let p = &p;
+    let roots = roots(e, p).await;
+    if !roots.iter().any(|r| r == out) {
+        return;
+    }
     let files: Vec<PathBuf> = entries
         .iter()
         .map(|x| out.join(x))
@@ -279,6 +288,14 @@ async fn place(
             (false, Some(media)) => Path::new(media).join(base),
             (false, None) => return Err("set the media folder in Settings → Organize".into()),
         };
+        // The package folder is deleted afterwards: nothing may be organized into it.
+        if let Some(root) = roots.iter().find(|r| base.starts_with(r)) {
+            return Err(format!(
+                "target {} is inside the package folder {}",
+                base.display(),
+                root.display()
+            ));
+        }
         let ext = video
             .extension()
             .map(|x| x.to_string_lossy().to_lowercase())
@@ -584,36 +601,39 @@ fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
 
 /// Moves without overwriting: a taken name gets " (2)", " (3)", ...
 async fn move_file(src: &Path, target: &Path) -> std::io::Result<PathBuf> {
-    let mut to = target.to_path_buf();
-    let mut n = 1;
-    while exists(&to).await {
-        n += 1;
-        let stem = target
-            .file_stem()
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_default();
-        let ext = target
-            .extension()
-            .map(|s| format!(".{}", s.to_string_lossy()))
-            .unwrap_or_default();
-        to = target.with_file_name(format!("{stem} ({n}){ext}"));
-    }
-    if let Some(parent) = to.parent() {
+    if let Some(parent) = target.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    match tokio::fs::rename(src, &to).await {
-        Ok(()) => Ok(to),
-        // Another drive: copy, then delete the original.
-        Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
-            if let Err(err) = tokio::fs::copy(src, &to).await {
-                let _ = tokio::fs::remove_file(&to).await;
-                return Err(err);
+    let stem = target
+        .file_stem()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    let ext = target
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    for n in 1..1000 {
+        let to = match n {
+            1 => target.to_path_buf(),
+            n => target.with_file_name(format!("{stem} ({n}){ext}")),
+        };
+        let res = match guard::rename_new(src, &to).await {
+            // Another drive: copy, then delete the original.
+            Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
+                match guard::copy_new(src, &to).await {
+                    Ok(()) => return tokio::fs::remove_file(src).await.map(|()| to),
+                    Err(err) => Err(err),
+                }
             }
-            tokio::fs::remove_file(src).await?;
-            Ok(to)
+            r => r,
+        };
+        match res {
+            Ok(()) => return Ok(to),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
         }
-        Err(err) => Err(err),
     }
+    Err(std::io::Error::other("no free file name"))
 }
 
 #[cfg(test)]

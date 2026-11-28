@@ -409,12 +409,11 @@ impl Scheduler {
         }
         // An unfinished package's partial files are useless without it, so they always go.
         let dir = match p.finished_at {
-            Some(_) => delete_files.then(|| self.e.package_dir(&p)),
-            None => Some(self.e.incomplete_dir().join(&p.dir_name)),
+            Some(_) if !delete_files => None,
+            _ => self.e.own_dir(&p),
         };
         if let Some(dir) = dir
-            && let Err(e) = tokio::fs::remove_dir_all(&dir).await
-            && e.kind() != std::io::ErrorKind::NotFound
+            && let Err(e) = self.e.remove_package_dir(&dir, &p).await
         {
             tracing::warn!("removing {}: {e}", dir.display());
         }
@@ -431,13 +430,10 @@ impl Scheduler {
         self.stop(|r| r.package_id == id).await;
         // Both: a finished package lives in the download dir, an unfinished one in .incomplete.
         let mut dirs = vec![self.e.incomplete_dir().join(&p.dir_name)];
-        if p.finished_at.is_some() {
-            dirs.push(self.e.package_dir(&p));
-        }
+        dirs.extend(self.e.own_dir(&p));
+        dirs.dedup();
         for dir in dirs {
-            if let Err(e) = tokio::fs::remove_dir_all(&dir).await
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
+            if let Err(e) = self.e.remove_package_dir(&dir, &p).await {
                 tracing::warn!("removing {}: {e}", dir.display());
             }
         }
@@ -526,12 +522,13 @@ async fn download(
         _ = cancel.cancelled() => return Err(DlError::Cancelled),
         p = http::probe(&e.client, &link.url, &link.headers) => p?,
     };
-    let name = probe
-        .filename
-        .or(link.name)
-        .as_deref()
-        .map(http::sanitize)
-        .unwrap_or_else(|| file.name.clone());
+    let name = http::sanitize(
+        probe
+            .filename
+            .as_ref()
+            .or(link.name.as_ref())
+            .unwrap_or(&file.name),
+    );
     // The tightest of: settings, hoster plugin, this particular link.
     let max_conns = [max_conns, resolved.limits.max_conns, link.max_conns]
         .into_iter()

@@ -16,7 +16,7 @@ use crate::settings::Cleanup;
 use sevenzip::{Entry, Error, NO_PASSWORD, SevenZip};
 use tokio::sync::Notify;
 
-use crate::engine::{Inner, hooks, package};
+use crate::engine::{Inner, guard, hooks, package};
 
 #[derive(Default)]
 pub(crate) struct ExtractState {
@@ -159,7 +159,15 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
         out.clone()
     };
     let first = dir.join(&set.first_part);
-    let outcome = match tokio::fs::create_dir_all(&out).await {
+    // The package folder is ours; a separate extraction folder must be one we created.
+    let ready = if out == e.package_dir(&p) {
+        tokio::fs::create_dir_all(&out).await
+    } else if !guard::is_plain_name(&p.dir_name) {
+        Err(std::io::Error::other("package has no usable folder name"))
+    } else {
+        guard::claim_dir(&out, &p.id).await
+    };
+    let outcome = match ready {
         Ok(()) => extract(e, tool, &p, &set, &first, &out).await,
         Err(err) => Outcome::Failed(format!("extract dir {}: {err}", out.display())),
     };
@@ -359,6 +367,10 @@ async fn cleanup(e: &Inner, p: &PackageView, set: &ArchiveView, dir: &Path) {
         return;
     }
     for part in archives::parts(&e.db, &set.id).await.unwrap_or_default() {
+        if !guard::is_plain_relative(&part) || !guard::is_plain_name(&p.dir_name) {
+            tracing::error!(package = p.id, "refusing to clean up {part:?}");
+            continue;
+        }
         let path = dir.join(&part);
         let res = match mode {
             Cleanup::Delete => tokio::fs::remove_file(&path).await,
@@ -370,7 +382,7 @@ async fn cleanup(e: &Inner, p: &PackageView, set: &ArchiveView, dir: &Path) {
                     .join(&part);
                 match target.parent() {
                     Some(parent) => match tokio::fs::create_dir_all(parent).await {
-                        Ok(()) => tokio::fs::rename(&path, &target).await,
+                        Ok(()) => guard::rename_new(&path, &target).await,
                         Err(err) => Err(err),
                     },
                     None => Ok(()),

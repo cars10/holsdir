@@ -416,3 +416,88 @@ async fn download_folder_is_a_setting() {
         Some(env.downloads().join("one").to_str().unwrap())
     );
 }
+
+/// Whatever the database says about a package's folder (old bugs, hand edits), deleting or
+/// redownloading it never takes the download folder, the library or anything above them.
+#[tokio::test]
+async fn deleting_never_escapes_the_package_folder() {
+    let env = Env::new("escape").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let library = env.dir.join("library");
+    std::fs::create_dir_all(library.join("Movie")).unwrap();
+    std::fs::write(library.join("Movie/movie.mkv"), b"users").unwrap();
+    let settings = Settings {
+        media_dir: Some(library.display().to_string()),
+        ..engine.settings()
+    };
+    engine.update_settings(settings).await.unwrap();
+    let keep = add(&engine, format!("http://{addr}/file/1000/keep.bin")).await;
+    wait_for(&engine, &keep.id, 30, finished).await;
+    let kept = env.downloads().join("keep/keep.bin");
+    let incomplete = env.downloads().join(".incomplete");
+    std::fs::create_dir_all(incomplete.join("other")).unwrap();
+    std::fs::write(incomplete.join("other/x.part"), b"partial").unwrap();
+
+    let downloads = env.downloads().display().to_string();
+    let lib = library.display().to_string();
+    let cases = [
+        ("", downloads.clone()),
+        ("", format!("{downloads}/")),
+        (".", format!("{downloads}/.")),
+        ("..", format!("{downloads}/keep/..")),
+        ("downloads", downloads.clone()),
+        ("library", lib.clone()),
+        ("Movie", format!("{lib}/Movie/..")),
+        ("x", "/".into()),
+        ("x", String::new()),
+    ];
+    for (i, (dir_name, path)) in cases.iter().enumerate() {
+        for redownload in [false, true] {
+            let p = add(
+                &engine,
+                format!("http://{addr}/file/1000/c{i}{redownload}.bin"),
+            )
+            .await;
+            wait_for(&engine, &p.id, 30, finished).await;
+            sqlx::query("UPDATE packages SET dir_name = ?, download_path = ? WHERE id = ?")
+                .bind(dir_name)
+                .bind(path)
+                .bind(&p.id)
+                .execute(&env.db)
+                .await
+                .unwrap();
+            if redownload {
+                engine.redownload_package(&p.id, false).await.unwrap();
+            }
+            engine.remove_package(&p.id, true).await.unwrap();
+            let case = format!("dir_name {dir_name:?}, path {path:?}, redownload {redownload}");
+            assert!(kept.is_file(), "{case}: another package's files");
+            assert!(library.join("Movie/movie.mkv").is_file(), "{case}: library");
+            assert!(
+                incomplete.join("other/x.part").is_file(),
+                "{case}: .incomplete"
+            );
+        }
+    }
+
+    // Unfinished: lives in `.incomplete/<dir_name>`, so an empty name would be all of it.
+    let p = engine
+        .add_links(Intake {
+            urls: vec![format!("http://{addr}/file/1000/never.bin")],
+            autostart: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .packages
+        .remove(0);
+    sqlx::query("UPDATE packages SET dir_name = '' WHERE id = ?")
+        .bind(&p.id)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    engine.remove_package(&p.id, true).await.unwrap();
+    assert!(incomplete.join("other/x.part").is_file());
+    assert!(kept.is_file());
+}

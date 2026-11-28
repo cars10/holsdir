@@ -242,13 +242,20 @@ async fn episode_movie_and_unsorted() {
     assert_eq!(mkv.size, Some(2000));
     assert!(!mkv.unsorted);
 
+    // The user already has this movie: theirs stays as it is, ours goes next to it.
+    let users = env
+        .media()
+        .join("Movies/Nosferatu (1922)/Nosferatu (1922).mkv");
+    std::fs::create_dir_all(users.parent().unwrap()).unwrap();
+    std::fs::write(&users, b"the user's own copy").unwrap();
     let movie = "Nosferatu.1922.German.1080p.BluRay.x264-GRP";
     let p = env.add(movie, &[&format!("{movie}.mkv")], None).await;
     let p = env.wait(&p.id, organized).await;
     assert_eq!(p.organize_status, Some(OrganizeStatus::Done));
+    assert_eq!(std::fs::read(&users).unwrap(), b"the user's own copy");
     assert!(
         env.media()
-            .join("Movies/Nosferatu (1922)/Nosferatu (1922).mkv")
+            .join("Movies/Nosferatu (1922)/Nosferatu (1922) (2).mkv")
             .is_file()
     );
 

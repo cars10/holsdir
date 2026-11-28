@@ -8,6 +8,7 @@
 //!    grouping needs names.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -21,7 +22,7 @@ use regex::Regex;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::engine::{Engine, EngineError, Inner, exists, http};
+use crate::engine::{Engine, EngineError, Inner, exists, guard, http};
 
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s"'<>\[\]]+"#).unwrap());
 
@@ -321,8 +322,10 @@ impl Engine {
             while let Some((i, info)) = results.next().await {
                 if let Some(info) = info {
                     let size = info.size.map(|s| s as i64);
+                    // Hoster-supplied: it becomes a path, so it must stay a plain file name.
+                    let name = info.name.as_deref().map(http::sanitize);
                     let res =
-                        db::set_file_check(&e.db, &ids[i], info.name.as_deref(), size, info.online);
+                        db::set_file_check(&e.db, &ids[i], name.as_deref(), size, info.online);
                     if let Err(err) = res.await {
                         tracing::warn!(file = %ids[i], "storing link check failed: {err}");
                     }
@@ -338,6 +341,12 @@ impl Engine {
 
     pub(crate) async fn unique_dir_name(&self, base: &str) -> Result<String, EngineError> {
         let e = &self.inner;
+        if !guard::is_plain_name(base) {
+            return Err(EngineError::Invalid(format!(
+                "unusable folder name {base:?}"
+            )));
+        }
+        let extract_dir = e.settings().extract_dir.map(PathBuf::from);
         for i in 1.. {
             let candidate = if i == 1 {
                 base.to_string()
@@ -347,6 +356,10 @@ impl Engine {
             if !db::dir_name_taken(&e.db, &candidate).await?
                 && !exists(&e.download_dir().join(&candidate)).await
                 && !exists(&e.incomplete_dir().join(&candidate)).await
+                && match &extract_dir {
+                    Some(d) => !exists(&d.join(&candidate)).await,
+                    None => true,
+                }
             {
                 return Ok(candidate);
             }

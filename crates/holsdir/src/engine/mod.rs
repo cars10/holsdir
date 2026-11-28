@@ -7,6 +7,7 @@ mod bucket;
 mod edit;
 mod error;
 pub mod extract;
+mod guard;
 mod hooks;
 pub mod http;
 mod intake;
@@ -105,6 +106,9 @@ pub(crate) struct Inner {
     dlc_service: String,
     default_download_dir: PathBuf,
     settings: RwLock<Settings>,
+    /// Serializes settings writes: read, merge, validate and save happen as one step, so two
+    /// concurrent patches can't overwrite each other's fields.
+    settings_write: tokio::sync::Mutex<()>,
     cmd: mpsc::UnboundedSender<Cmd>,
     global_bucket: Arc<Bucket>,
     hoster_buckets: Mutex<HashMap<String, Arc<Bucket>>>,
@@ -189,6 +193,56 @@ impl Inner {
         }
     }
 
+    /// The package folder holsdir made and may delete; unlike `package_dir`, never a guess.
+    fn own_dir(&self, p: &PackageView) -> Option<PathBuf> {
+        match p.finished_at {
+            Some(_) if p.folder_removed => None,
+            Some(_) => p.download_path.as_ref().map(PathBuf::from),
+            None => Some(self.incomplete_dir().join(&p.dir_name)),
+        }
+    }
+
+    /// Folders that hold the user's things, or all packages: never deleted, nor anything above.
+    fn protected_dirs(&self) -> Vec<PathBuf> {
+        let s = self.settings();
+        let mut v = vec![
+            self.download_dir(),
+            self.incomplete_dir(),
+            self.download_dir().join(".trash"),
+            self.default_download_dir.clone(),
+        ];
+        v.extend(s.extract_dir.map(PathBuf::from));
+        v.extend(s.media_dir.map(PathBuf::from));
+        v.extend(std::env::var_os("HOME").map(PathBuf::from));
+        v
+    }
+
+    /// Whether `dir` passes the guard as a folder of package `p`.
+    fn may_remove(&self, dir: &Path, p: &PackageView) -> bool {
+        guard::may_remove(dir, &p.dir_name, &self.protected_dirs())
+    }
+
+    /// `remove_dir_all`, but only for a folder of package `p`; anything else is refused and logged.
+    async fn remove_package_dir(&self, dir: &Path, p: &PackageView) -> std::io::Result<()> {
+        if !self.may_remove(dir, p) {
+            tracing::error!(package = p.id, "refusing to delete {}", dir.display());
+            self.log(
+                Some(&p.id),
+                LogLevel::Error,
+                &format!(
+                    "refused to delete {}: not this package's folder",
+                    dir.display()
+                ),
+            )
+            .await;
+            return Err(std::io::Error::other("not this package's folder"));
+        }
+        match tokio::fs::remove_dir_all(dir).await {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        }
+    }
+
     async fn log(&self, package_id: Option<&str>, level: LogLevel, message: &str) {
         if let Err(err) = crate::db::log::add(&self.db, package_id, level, message).await {
             tracing::warn!("writing package log: {err}");
@@ -233,6 +287,7 @@ impl Engine {
             default_download_dir: cfg.download_dir,
             global_bucket: Arc::new(Bucket::new(settings.speed_limit_kib * 1024)),
             settings: RwLock::new(settings),
+            settings_write: tokio::sync::Mutex::default(),
             cmd: tx,
             hoster_buckets: Mutex::default(),
             router: router::RouterState::default(),
@@ -279,6 +334,17 @@ impl Engine {
     }
 
     pub async fn update_settings(&self, settings: Settings) -> Result<Settings, EngineError> {
+        self.modify_settings(|_| Ok(settings)).await
+    }
+
+    /// Builds new settings from the current ones and saves them, holding the write lock
+    /// throughout so a concurrent change can't be lost in between.
+    pub async fn modify_settings(
+        &self,
+        change: impl FnOnce(Settings) -> Result<Settings, EngineError>,
+    ) -> Result<Settings, EngineError> {
+        let _write = self.inner.settings_write.lock().await;
+        let settings = change(self.inner.settings())?;
         settings.validate().map_err(EngineError::Invalid)?;
         if settings.download_dir != self.inner.settings().download_dir {
             self.check_download_dir(&settings).await?;

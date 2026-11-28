@@ -353,6 +353,38 @@ async fn missing_part_is_reported() {
     );
 }
 
+/// The extraction folder may be a library folder: a folder of the user's that is named like
+/// the package is neither extracted into nor organized from nor deleted.
+#[tokio::test]
+async fn never_extracts_into_a_users_folder() {
+    let Some(env) = Env::new("usersdir").await else {
+        return;
+    };
+    let out = env.dir.join("library");
+    std::fs::create_dir_all(out.join("Show")).unwrap();
+    std::fs::write(out.join("Show/episode.mkv"), b"users").unwrap();
+    let settings = Settings {
+        extract_dir: Some(out.display().to_string()),
+        ..env.engine.settings()
+    };
+    env.engine.update_settings(settings).await.unwrap();
+
+    env.write_src("movie.bin", b"movie");
+    env.sevenzip(&["a", "Show.7z", "movie.bin"]);
+    let urls = env.publish(&["Show.7z"]);
+    let p = env.add(urls, "Show").await;
+    assert_eq!(p.dir_name, "Show (2)");
+    let p = env.wait(&p.id, "extraction", settled).await;
+    assert_eq!(
+        p.archives[0].status,
+        ArchiveStatus::Done,
+        "{:?}",
+        p.archives
+    );
+    assert_eq!(files_in(&out.join("Show")), ["episode.mkv"]);
+    assert_eq!(files_in(&out.join("Show (2)")), [".holsdir", "movie.bin"]);
+}
+
 #[tokio::test]
 async fn extracts_to_separate_dir() {
     let Some(env) = Env::new("outdir").await else {
@@ -389,8 +421,8 @@ async fn extracts_to_separate_dir() {
     assert!(top.extracted_bytes.unwrap() > 0);
     assert_eq!(
         files_in(&out.join("Show")),
-        ["inner.txt", "movie.bin"],
-        "both levels land in the extract dir, nested archive cleaned up there"
+        [".holsdir", "inner.txt", "movie.bin"],
+        "both levels land in the extract dir (marked as ours), nested archive cleaned up there"
     );
     assert!(
         files_in(&env.served("Show")).is_empty(),

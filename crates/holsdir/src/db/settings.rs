@@ -1,26 +1,42 @@
-//! Runtime settings, one row per top-level field so new fields get their defaults.
+//! Runtime settings, one row per top-level field: new fields get their defaults, and a stored
+//! value that no longer fits its field falls back to the default alone, never the whole set.
 
 use crate::Settings;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sqlx::SqlitePool;
 
 pub async fn load(db: &SqlitePool) -> sqlx::Result<Settings> {
     let rows: Vec<(String, String)> = sqlx::query_as("SELECT key, value_json FROM settings")
         .fetch_all(db)
         .await?;
-    let mut merged = match serde_json::to_value(Settings::default()) {
-        Ok(Value::Object(m)) => m,
-        _ => Map::new(),
+    let mut settings = Settings::default();
+    let Ok(Value::Object(mut merged)) = serde_json::to_value(&settings) else {
+        return Ok(settings);
     };
     for (key, json) in rows {
-        // Unknown keys and unparsable values are skipped: the default stays.
-        if merged.contains_key(&key)
-            && let Ok(v) = serde_json::from_str(&json)
-        {
-            merged.insert(key, v);
+        let Some(default) = merged.get(&key).cloned() else {
+            tracing::warn!(key, "ignoring unknown stored setting");
+            continue;
+        };
+        // Each value is decoded with all accepted ones so far, so a value of the wrong type
+        // costs only its own field.
+        let decoded = serde_json::from_str(&json).ok().and_then(|v| {
+            merged.insert(key.clone(), v);
+            serde_json::from_value::<Settings>(Value::Object(merged.clone())).ok()
+        });
+        match decoded {
+            Some(s) => settings = s,
+            None => {
+                tracing::warn!(
+                    key,
+                    value = json,
+                    "stored setting does not fit, using the default"
+                );
+                merged.insert(key, default);
+            }
         }
     }
-    Ok(serde_json::from_value(Value::Object(merged)).unwrap_or_default())
+    Ok(settings)
 }
 
 pub async fn save(db: &SqlitePool, settings: &Settings) -> sqlx::Result<()> {
@@ -56,5 +72,35 @@ mod tests {
         };
         save(&db, &s).await.unwrap();
         assert_eq!(load(&db).await.unwrap(), s);
+    }
+
+    #[tokio::test]
+    async fn bad_value_resets_only_its_field() {
+        let db = crate::db::connect_memory().await;
+        let s = Settings {
+            max_parallel_downloads: 7,
+            media_dir: Some("/media".into()),
+            ..Settings::default()
+        };
+        save(&db, &s).await.unwrap();
+        for (key, value) in [
+            ("extract_cleanup", r#""shred""#),
+            ("max_retries", r#""many""#),
+            ("gone", "1"),
+            ("hooks", "{"),
+        ] {
+            sqlx::query("INSERT OR REPLACE INTO settings (key, value_json) VALUES (?, ?)")
+                .bind(key)
+                .bind(value)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let loaded = load(&db).await.unwrap();
+        assert_eq!(loaded.max_parallel_downloads, 7);
+        assert_eq!(loaded.media_dir.as_deref(), Some("/media"));
+        assert_eq!(loaded.extract_cleanup, Settings::default().extract_cleanup);
+        assert_eq!(loaded.max_retries, Settings::default().max_retries);
+        assert_eq!(loaded.hooks, Settings::default().hooks);
     }
 }

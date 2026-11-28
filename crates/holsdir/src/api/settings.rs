@@ -11,6 +11,7 @@ use utoipa_axum::routes;
 
 use crate::api::error::{ApiError, ApiResult};
 use crate::api::state::AppState;
+use crate::engine::EngineError;
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -65,19 +66,25 @@ async fn patch_settings(
     let Value::Object(patch) = patch else {
         return Err(ApiError::BadRequest("expected a JSON object".into()));
     };
-    let mut current =
-        serde_json::to_value(state.engine.settings()).map_err(|_| ApiError::Internal)?;
-    if let Value::Object(map) = &mut current {
-        for (key, value) in patch {
-            if !map.contains_key(&key) {
-                return Err(ApiError::BadRequest(format!("unknown setting: {key}")));
+    // Merged inside the engine's write lock: a concurrent patch (say, pause from the footer)
+    // is not reverted by this one's stale copy.
+    let settings = state
+        .engine
+        .modify_settings(|current| {
+            let Ok(Value::Object(mut map)) = serde_json::to_value(current) else {
+                return Err(EngineError::Invalid("settings are not an object".into()));
+            };
+            for (key, value) in patch {
+                if !map.contains_key(&key) {
+                    return Err(EngineError::Invalid(format!("unknown setting: {key}")));
+                }
+                map.insert(key, value);
             }
-            map.insert(key, value);
-        }
-    }
-    let settings: Settings =
-        serde_json::from_value(current).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(Json(state.engine.update_settings(settings).await?))
+            serde_json::from_value(Value::Object(map))
+                .map_err(|e| EngineError::Invalid(e.to_string()))
+        })
+        .await?;
+    Ok(Json(settings))
 }
 
 #[derive(serde::Deserialize, ToSchema)]
