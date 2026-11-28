@@ -45,32 +45,62 @@ export function packageState(p: Package): PackageState {
   return { label: 'Done', tone: 'green', active: false }
 }
 
-export interface Badge {
+export type StepState = 'done' | 'running' | 'waiting' | 'paused' | 'warn' | 'failed' | 'skipped'
+
+export interface Step {
+  /** Short chip label; `stepNames` has the full word for the tooltip. */
   label: string
-  tone: Tone
+  state: StepState
+  /** Shown on hover: what the state means for this package. */
+  note: string
 }
 
-/** One badge per step a finished package went through (downloaded, extracted, organized);
- *  an unfinished one shows its live state. */
-export function packageBadges(p: Package): Badge[] {
-  if (!p.finished_at) return [packageState(p)]
-  const offline = p.files.filter((f) => f.status === 'offline').length
-  const out: Badge[] = [offline ? { label: `Downloaded · ${offline} offline`, tone: 'amber' } : { label: 'Downloaded', tone: 'green' }]
+/** Download, extract, organize: always all three, so every row lines up. */
+export function packageSteps(p: Package, organizeOn: boolean): Step[] {
+  const count = (s: Schemas['FileStatus']) => p.files.filter((f) => f.status === s).length
+  const done = count('done')
+  let dl: Step
+  if (p.finished_at) dl = count('offline') ? { label: 'DL', state: 'warn', note: `${count('offline')} link(s) offline` } : { label: 'DL', state: 'done', note: 'downloaded' }
+  else if (count('downloading')) dl = { label: 'DL', state: 'running', note: `downloading ${done}/${p.files.length}` }
+  else if (count('waiting')) dl = { label: 'DL', state: 'waiting', note: 'waiting to retry' }
+  else if (count('queued')) dl = { label: 'DL', state: 'skipped', note: `queued, ${done}/${p.files.length} done` }
+  else if (count('paused')) dl = { label: 'DL', state: 'paused', note: 'paused' }
+  else if (count('failed') && !done) dl = { label: 'DL', state: 'failed', note: 'nothing could be downloaded' }
+  else dl = { label: 'DL', state: 'done', note: 'downloaded' }
+
   const a = p.archives
-  if (a.some((x) => x.status === 'needs_password')) out.push({ label: 'Needs password', tone: 'red' })
-  else if (a.some((x) => x.status === 'failed')) out.push({ label: 'Extract failed', tone: 'red' })
-  else if (a.some((x) => x.status === 'extracting' || x.status === 'pending')) out.push({ label: 'Extracting', tone: 'violet' })
-  else if (a.length) out.push({ label: 'Extracted', tone: 'violet' })
-  const organized: Partial<Record<NonNullable<Package['organize_status']>, Badge>> = {
-    pending: { label: 'Organizing', tone: 'violet' },
-    running: { label: 'Organizing', tone: 'violet' },
-    done: { label: 'Organized', tone: 'green' },
-    partial: { label: 'Partly unsorted', tone: 'amber' },
-    failed: { label: 'Organize failed', tone: 'red' },
-  }
-  const o = p.organize_status && organized[p.organize_status]
-  if (o) out.push(o)
-  return out
+  const bad = a.find((x) => x.status === 'failed' || x.status === 'needs_password')
+  let ex: Step
+  if (bad) ex = { label: 'EX', state: 'failed', note: bad.error ?? (bad.status === 'needs_password' ? 'needs a password' : 'failed') }
+  else if (a.some((x) => x.status === 'extracting')) ex = { label: 'EX', state: 'running', note: 'extracting' }
+  else if (a.some((x) => x.status === 'pending')) ex = { label: 'EX', state: 'waiting', note: 'waiting to extract' }
+  else if (a.length) ex = { label: 'EX', state: 'done', note: `${a.length} archive(s) extracted` }
+  else ex = { label: 'EX', state: 'skipped', note: p.finished_at ? 'no archives' : 'nothing extracted yet' }
+
+  const o = p.organize_status
+  const org: Step =
+    o === 'done'
+      ? { label: 'ORG', state: 'done', note: p.organize_note ?? 'organized' }
+      : o === 'partial'
+        ? { label: 'ORG', state: 'warn', note: p.organize_note ?? 'some files not recognised' }
+        : o === 'failed'
+          ? { label: 'ORG', state: 'failed', note: p.organize_note ?? 'failed' }
+          : o
+            ? { label: 'ORG', state: 'running', note: 'organizing' }
+            : { label: 'ORG', state: 'skipped', note: organizeOn ? 'after the download' : 'off for this package' }
+  return [dl, ex, org]
+}
+
+export const stepNames: Record<string, string> = { DL: 'Download', EX: 'Extract', ORG: 'Organize' }
+
+export const stepStyle: Record<StepState, { icon: string; cls: string }> = {
+  done: { icon: '✓', cls: 'bg-accent/12 text-accent' },
+  running: { icon: '↻', cls: 'bg-blue/12 text-blue' },
+  waiting: { icon: '…', cls: 'bg-amber/12 text-amber' },
+  paused: { icon: '‖', cls: 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset' },
+  warn: { icon: '!', cls: 'bg-amber/12 text-amber' },
+  failed: { icon: '✕', cls: 'bg-red/12 text-red' },
+  skipped: { icon: '', cls: 'text-faint ring-1 ring-line-2 ring-inset' },
 }
 
 export const toneClass: Record<Tone, string> = {

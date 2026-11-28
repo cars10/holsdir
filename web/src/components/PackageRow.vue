@@ -2,12 +2,13 @@
 import { computed, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import { bytes, duration, speed } from '../format'
-import { barClass, packageBadges, packageState, toneClass, type Tone } from '../packageState'
+import { barClass, packageState, packageSteps, stepNames, stepStyle, type Tone } from '../packageState'
 import { useLive } from '../stores/live'
 import HosterIcon from './HosterIcon.vue'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ pkg: Schemas['PackageView'] }>()
+// organizeDefault: the global organize setting, for packages without their own choice.
+const props = defineProps<{ pkg: Schemas['PackageView']; organizeDefault?: boolean }>()
 const live = useLive()
 const open = ref(false)
 const menu = ref<HTMLElement | null>(null)
@@ -17,7 +18,7 @@ const confirming = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 
 const state = computed(() => packageState(props.pkg))
-const badges = computed(() => packageBadges(props.pkg))
+const steps = computed(() => packageSteps(props.pkg, props.pkg.organize ?? props.organizeDefault ?? false))
 const total = computed(() => props.pkg.files.reduce((s, f) => s + (f.size ?? 0), 0))
 const done = computed(() => props.pkg.files.reduce((s, f) => s + live.fileDone(f), 0))
 const rate = computed(() => props.pkg.files.reduce((s, f) => s + (live.progress.get(f.id)?.speed ?? 0), 0))
@@ -151,7 +152,7 @@ async function run(key: string, danger: boolean) {
 
 <template>
   <div class="border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
-    <div class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_240px_160px_150px_90px_70px_120px]">
+    <div class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_170px_200px_160px_90px_70px_120px]">
       <button class="flex min-w-0 items-center gap-2 text-left" :aria-expanded="open" @click="open = !open">
         <svg class="size-3.5 shrink-0 text-faint transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6" /></svg>
         <span class="min-w-0">
@@ -159,9 +160,17 @@ async function run(key: string, danger: boolean) {
           <span class="block truncate text-xs text-muted">{{ pkg.files.length }} file{{ pkg.files.length === 1 ? '' : 's' }} · {{ pkg.dir_name }}</span>
         </span>
       </button>
-      <span class="flex flex-wrap gap-1 md:order-none">
-        <span v-for="b in badges" :key="b.label" class="inline-flex h-[22px] w-fit items-center gap-1.5 rounded px-2 text-[11.5px] font-semibold whitespace-nowrap" :class="toneClass[b.tone]">
-          <span class="size-1.5 bg-current" />{{ b.label }}
+      <!-- Download, extract, organize: same three chips in every row. -->
+      <span class="grid grid-cols-3 gap-1 md:order-none">
+        <span
+          v-for="st in steps"
+          :key="st.label"
+          class="inline-flex h-[22px] items-center justify-center gap-1 rounded px-1.5 text-[11px] font-semibold whitespace-nowrap"
+          :class="stepStyle[st.state].cls"
+          :title="`${stepNames[st.label]}: ${st.note}`"
+        >
+          <span v-if="stepStyle[st.state].icon" aria-hidden="true">{{ stepStyle[st.state].icon }}</span>{{ st.label }}
+          <span class="sr-only">: {{ st.note }}</span>
         </span>
       </span>
       <div class="col-span-2 md:col-span-1">

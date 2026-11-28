@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api/client'
 import PackageRow from '../components/PackageRow.vue'
 import { packageState } from '../packageState'
 import { useLive } from '../stores/live'
 
 const live = useLive()
+const organizeDefault = ref(false)
+onMounted(async () => (organizeDefault.value = (await api.GET('/api/v1/settings')).data?.organize ?? false))
 const filter = ref<'all' | 'active' | 'finished' | 'attention'>('all')
 
 const groups = computed(() => {
@@ -48,10 +50,10 @@ const tabs = [
   </div>
 
   <div class="card overflow-hidden">
-    <div class="hidden h-[38px] grid-cols-[minmax(0,1fr)_240px_160px_150px_90px_70px_120px] items-center gap-4 border-b border-line bg-panel-2 px-4 caps md:grid">
+    <div class="hidden h-[38px] grid-cols-[minmax(0,1fr)_170px_200px_160px_90px_70px_120px] items-center gap-4 border-b border-line bg-panel-2 px-4 caps md:grid">
       <span class="pl-6">Package</span><span>Status</span><span>Progress</span><span class="text-right">Size</span><span class="text-right">Speed</span><span class="text-right">ETA</span><span />
     </div>
-    <PackageRow v-for="p in shown" :key="p.id" :pkg="p" />
+    <PackageRow v-for="p in shown" :key="p.id" :pkg="p" :organize-default="organizeDefault" />
     <div v-if="!shown.length" class="px-4 py-10 text-center text-muted">
       <template v-if="!live.connected">Connecting…</template>
       <template v-else-if="filter === 'all'">No downloads yet. <RouterLink to="/add" class="text-accent">Add links</RouterLink> to get started.</template>
