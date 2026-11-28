@@ -40,7 +40,7 @@ const overall = computed(() => bytesOf(files.value))
 const pct = computed(() => (overall.value.total ? (overall.value.done / overall.value.total) * 100 : 0))
 const eta = computed(() => (live.totalSpeed ? (overall.value.total - overall.value.done) / live.totalSpeed : null))
 const count = (s: Schemas['FileStatus']) => files.value.filter((f) => f.status === s).length
-const unpacking = computed(() =>
+const extracting = computed(() =>
   active.value.flatMap((p) =>
     p.archives.filter((a) => a.status === 'extracting').map((a) => ({ pkg: p.name, name: a.first_part, pct: live.archiveProgress.get(a.id) ?? 0 })),
   ),
@@ -49,9 +49,9 @@ const unpacking = computed(() =>
 const status = computed(() => {
   if (!live.connected) return { label: 'Offline', text: 'text-amber', dot: 'bg-amber' }
   if (live.paused) return { label: 'Paused', text: 'text-amber', dot: 'bg-amber' }
-  if (count('downloading')) return { label: 'Downloading', text: 'text-accent', dot: 'bg-accent animate-pulse' }
-  if (unpacking.value.length) return { label: 'Unpacking', text: 'text-violet', dot: 'bg-violet animate-pulse' }
-  if (files.value.length) return { label: 'Waiting', text: 'text-blue', dot: 'bg-blue' }
+  if (count('downloading')) return { label: 'Downloading', text: 'text-text', dot: 'bg-accent animate-pulse' }
+  if (extracting.value.length) return { label: 'Extracting', text: 'text-violet', dot: 'bg-violet animate-pulse' }
+  if (files.value.length) return { label: 'Waiting', text: 'text-muted', dot: 'bg-accent' }
   return { label: 'Idle', text: 'text-muted', dot: 'bg-faint' }
 })
 
@@ -60,7 +60,7 @@ const counts = computed(() =>
     count('downloading') && `${count('downloading')} active`,
     count('queued') && `${count('queued')} queued`,
     count('waiting') && `${count('waiting')} waiting`,
-    unpacking.value.length && `${unpacking.value.length} unpacking`,
+    extracting.value.length && `${extracting.value.length} extracting`,
   ]
     .filter(Boolean)
     .join(' · '),
@@ -80,25 +80,25 @@ async function togglePause() {
 
 <template>
   <footer
-    class="fixed inset-x-0 bottom-[72px] z-20 border-t bg-panel md:bottom-0 md:left-[232px]"
+    class="fixed inset-x-0 bottom-[72px] z-20 border-t bg-panel lg:bottom-0"
     :class="live.paused ? 'border-amber/60 bg-amber/5' : 'border-line-2'"
     aria-label="Download status"
   >
-    <div class="flex h-14 items-center gap-5 px-4 md:px-6">
-      <span class="caps flex shrink-0 items-center gap-2" :class="status.text"><span class="size-1.5 rounded-full" :class="status.dot" />{{ status.label }}</span>
+    <div class="mx-auto flex h-14 max-w-[1400px] items-center gap-5 px-4 md:px-10">
+      <span class="caps flex shrink-0 items-center gap-2" :class="status.text"><span class="size-1.5 rounded-xs" :class="status.dot" />{{ status.label }}</span>
 
       <template v-if="busy">
-        <span class="num shrink-0 text-lg font-medium whitespace-nowrap" :class="live.totalSpeed ? 'text-accent glow' : 'text-muted'">{{ speed(live.totalSpeed) }}</span>
+        <span class="num shrink-0 text-lg font-medium whitespace-nowrap" :class="live.totalSpeed ? 'text-text' : 'text-muted'">{{ speed(live.totalSpeed) }}</span>
         <svg class="hidden h-8 w-28 shrink-0 lg:block" :viewBox="`0 0 ${SAMPLES - 1} 100`" preserveAspectRatio="none" role="img" :aria-label="`Speed over the last 2 minutes, peak ${speed(peak)}`">
           <title>peak {{ speed(peak) }}</title>
           <line x1="0" y1="100" :x2="SAMPLES - 1" y2="100" class="stroke-line" vector-effect="non-scaling-stroke" />
           <template v-if="chart">
-            <polygon :points="chart.area" class="fill-accent/15" />
+            <polygon :points="chart.area" class="fill-accent/8" />
             <polyline :points="chart.line" class="fill-none stroke-accent" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linejoin="round" />
           </template>
         </svg>
-        <div class="hidden h-1.5 min-w-16 flex-1 overflow-hidden rounded-full bg-line sm:block">
-          <div class="h-full rounded-full bg-accent shadow-[0_0_10px_var(--glow)] transition-[width] duration-700" :style="{ width: `${pct}%` }" />
+        <div class="hidden h-1.5 min-w-16 flex-1 overflow-hidden rounded-xs bg-line sm:block">
+          <div class="h-full rounded-xs bg-accent transition-[width] duration-700" :style="{ width: `${pct}%` }" />
         </div>
         <span class="num shrink-0 text-lg font-medium">{{ pct.toFixed(0) }}%</span>
         <!-- Label over value, split by rules, so the numbers don't run together. -->

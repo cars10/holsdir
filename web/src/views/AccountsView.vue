@@ -89,7 +89,7 @@ async function remove(id: string) {
 }
 
 const statusTone: Record<Schemas['AccountStatus'], string> = {
-  ok: 'text-accent bg-accent/12',
+  ok: 'text-green bg-green/12',
   unchecked: 'text-muted bg-panel-2 ring-1 ring-line ring-inset',
   invalid: 'text-red bg-red/12',
   expired: 'text-red bg-red/12',
@@ -111,10 +111,10 @@ onMounted(load)
 </script>
 
 <template>
-  <form class="card max-w-3xl" @submit.prevent="add">
-    <div class="px-4 pt-4 font-semibold">Add account</div>
-    <p class="px-4 pt-1 text-muted">Premium accounts are tried first, then debrid services, then free mode where it works without a captcha.</p>
-    <div class="grid gap-4 p-4 sm:grid-cols-3">
+  <form class="card" @submit.prevent="add">
+    <div class="px-5 pt-5 font-semibold">Add account</div>
+    <p class="px-5 pt-1 text-muted">Premium accounts are tried first, then debrid services, then free mode where it works without a captcha.</p>
+    <div class="grid gap-6 p-5 sm:grid-cols-3">
       <div>
         <label class="label" for="svc">Service</label>
         <select id="svc" v-model="service" class="input">
@@ -130,22 +130,22 @@ onMounted(load)
         <input id="secret" v-model="secret" type="password" class="input num" autocomplete="new-password" />
       </div>
     </div>
-    <p v-if="selected?.secret_help" class="-mt-2 px-4 pb-3 text-xs text-faint">{{ selected.secret_help }}</p>
-    <div class="flex items-center gap-3 px-4 pb-4">
+    <p v-if="selected?.secret_help" class="-mt-2 px-5 pb-3 text-xs text-faint">{{ selected.secret_help }}</p>
+    <div class="flex items-center gap-3 px-5 pb-5">
       <button class="btn btn-primary" :disabled="busy || !secret">{{ busy ? 'Checking…' : 'Add account' }}</button>
       <span v-if="error" class="text-red" role="alert">{{ error }}</span>
     </div>
   </form>
 
-  <div class="card max-w-3xl">
-    <div class="px-4 pt-4 pb-3 font-semibold">Accounts</div>
+  <div class="card">
+    <div class="card-head">Accounts</div>
     <template v-for="a in accounts" :key="a.id">
-    <div class="flex items-center gap-3 border-t border-line px-4 py-3" :class="a.enabled ? '' : 'opacity-70'">
+    <div class="flex items-center gap-3 border-t border-line px-5 py-3" :class="a.enabled ? '' : 'opacity-70'">
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2">
           <span class="font-semibold">{{ nameOf(a.service) }}</span>
           <span class="truncate text-muted">{{ a.login }}</span>
-          <span class="inline-flex h-[20px] items-center rounded-full px-2 text-[11px] font-semibold" :class="statusTone[a.status]">{{ a.status }}</span>
+          <span class="inline-flex h-[20px] items-center rounded-xs px-2 text-[11px] font-semibold" :class="statusTone[a.status]">{{ a.status }}</span>
         </div>
         <div class="truncate text-xs text-muted">{{ detail(a) }}</div>
       </div>
@@ -154,7 +154,7 @@ onMounted(load)
       <button class="btn h-[30px] px-2.5" @click="toggle(a)">{{ a.enabled ? 'Disable' : 'Enable' }}</button>
       <button class="btn h-[30px] px-2 text-muted" :aria-label="`Remove ${a.login}`" @click="remove(a.id)"><Icon name="trash" :size="14" /></button>
     </div>
-    <form v-if="editing === a.id" class="border-t border-line bg-panel-2 px-4 py-3" @submit.prevent="save(a)">
+    <form v-if="editing === a.id" class="border-t border-line bg-panel-2 px-5 py-3" @submit.prevent="save(a)">
       <div class="grid gap-3 sm:grid-cols-2">
         <div v-if="services.find((s) => s.id === a.service)?.login_label">
           <label class="label" :for="`login-${a.id}`">{{ services.find((s) => s.id === a.service)?.login_label }}</label>
@@ -172,6 +172,6 @@ onMounted(load)
       </div>
     </form>
     </template>
-    <div v-if="!accounts.length" class="border-t border-line px-4 py-8 text-center text-muted">No accounts yet.</div>
+    <div v-if="!accounts.length" class="border-t border-line px-5 py-8 text-center text-muted">No accounts yet.</div>
   </div>
 </template>

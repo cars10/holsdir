@@ -37,16 +37,16 @@ async function save() {
 
 <template>
   <form v-if="form" class="card" @submit.prevent="save">
-    <div class="px-4 pt-4 font-semibold">Extraction</div>
-    <p class="px-4 pt-1 text-muted">
+    <div class="px-5 pt-5 font-semibold">Extraction</div>
+    <p class="px-5 pt-1 text-muted">
       Archives are extracted as soon as all their parts are downloaded, including archives inside archives.
       <span v-if="extractor === null" class="text-red">7-Zip was not found on the server — extraction is off.</span>
     </p>
-    <div class="px-4 pt-4">
+    <div class="px-5 pt-5">
       <label class="label" for="extract-dir">Extract to <span class="font-normal text-faint">· empty = next to the downloads</span></label>
       <input id="extract-dir" v-model="form.extract_dir" class="input num" placeholder="next to the downloads" autocomplete="off" spellcheck="false" />
     </div>
-    <div class="grid gap-4 p-4 sm:grid-cols-3">
+    <div class="grid gap-6 p-5 sm:grid-cols-3">
       <div>
         <label class="label" for="cleanup">After extraction</label>
         <select id="cleanup" v-model="form.extract_cleanup" class="input">
@@ -64,14 +64,14 @@ async function save() {
         <input id="par" v-model.number="form.max_parallel_extractions" type="number" min="1" max="8" class="input num" />
       </div>
     </div>
-    <div class="px-4">
+    <div class="px-5">
       <label class="label" for="pws">Archive passwords <span class="font-normal text-faint">· one per line</span></label>
-      <textarea id="pws" v-model="passwords" class="num min-h-28 w-full resize-y rounded-[10px] border border-line bg-panel-2 p-3 text-[12px] outline-none focus:border-accent" />
+      <textarea id="pws" v-model="passwords" class="num min-h-28 w-full resize-y rounded-md border border-line bg-panel-2 p-3 text-[12px] outline-none focus:border-accent" />
     </div>
-    <div class="flex items-center gap-3 p-4">
+    <div class="flex items-center gap-3 p-5">
       <label class="flex items-center gap-2 text-muted"><input v-model="form.extract" type="checkbox" class="accent-accent" /> Extract automatically</label>
       <div class="flex-1" />
-      <span v-if="saved" class="text-accent">Saved</span>
+      <span v-if="saved" class="text-green">Saved</span>
       <span v-if="error" class="text-red" role="alert">{{ error }}</span>
       <button class="btn btn-primary">Save</button>
     </div>

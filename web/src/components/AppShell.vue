@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import Logo from './Logo.vue'
 import DownloadBar from './DownloadBar.vue'
@@ -13,10 +13,12 @@ const nav = [
   { label: 'Dashboard', icon: 'dashboard', to: '/' },
   { label: 'Downloads', icon: 'downloads', to: '/downloads' },
   { label: 'Add links', icon: 'add', to: '/add' },
-  { label: 'Accounts', icon: 'accounts', to: '/accounts' },
-  { label: 'Logs', icon: 'logs', to: '/logs' },
   { label: 'Settings', icon: 'settings', to: '/settings' },
 ] as const
+
+// '/' only on the dashboard itself; the others also cover their sub-pages (/settings/accounts).
+const route = useRoute()
+const isActive = (to: string) => (to === '/' ? route.path === '/' : route.path.startsWith(to))
 
 const auth = useAuth()
 const live = useLive()
@@ -35,46 +37,48 @@ async function logout() {
 </script>
 
 <template>
-  <div class="grid min-h-dvh md:grid-cols-[232px_1fr]">
-    <aside class="sticky top-0 hidden h-dvh flex-col gap-1 border-r border-line bg-panel px-3 pt-[18px] pb-6 md:flex">
-      <Logo class="px-2 pt-1 pb-[18px]" />
-      <nav class="flex flex-col gap-1">
-        <RouterLink
-          v-for="item in nav"
-          :key="item.label"
-          :to="item.to"
-          class="flex items-center gap-2.5 rounded-md border-l-2 border-transparent px-2.5 py-2 font-medium text-muted transition-colors hover:bg-panel-2 hover:text-text"
-          exact-active-class="border-accent! bg-accent/10 text-accent!"
-        >
-          <Icon :name="item.icon" />{{ item.label }}
-        </RouterLink>
-      </nav>
-      <div v-if="auth.status?.auth_enabled" class="mt-auto">
-        <button class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium text-muted hover:text-text" @click="logout">
-          <Icon name="logout" />Log out
-        </button>
-      </div>
-    </aside>
-
-    <!-- Bottom padding clears the fixed download bar (and the mobile nav below it). -->
-    <div class="flex min-w-0 flex-col pb-[160px] md:pb-[88px]">
-      <header class="sticky top-0 z-10 flex h-[60px] items-center gap-3 border-b border-line bg-panel/85 px-4 backdrop-blur-md md:px-6">
-        <Logo class="md:hidden" />
-        <h1 class="pixel hidden text-base uppercase md:block"><span class="text-accent">&gt;</span> {{ String($route.name ?? '') }}<span class="animate-pulse text-accent">_</span></h1>
+  <div class="min-h-dvh pb-[160px] lg:pb-[88px]">
+    <header class="sticky top-0 z-30 border-b border-line bg-bg/85 backdrop-blur-md">
+      <div class="mx-auto flex h-14 max-w-[1400px] items-center gap-10 px-4 md:px-10">
+        <Logo />
+        <nav class="hidden h-full items-stretch lg:flex" aria-label="Main">
+          <RouterLink
+            v-for="item in nav"
+            :key="item.label"
+            :to="item.to"
+            class="focus-inset relative flex items-center px-3.5 font-medium text-muted transition-colors duration-100 after:absolute after:inset-x-3.5 after:bottom-[-1px] after:h-0.5 after:bg-transparent hover:text-text"
+            :class="{ 'text-text! after:bg-accent!': isActive(item.to) }"
+          >
+            {{ item.label }}
+          </RouterLink>
+        </nav>
         <div class="flex-1" />
-        <span v-if="!live.connected" class="caps text-amber!">offline</span>
-        <button
-          class="btn size-[34px] px-0"
-          :aria-label="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
-          @click="toggleTheme"
-        >
-          <Icon :name="theme === 'dark' ? 'moon' : 'sun'" :size="15" />
-        </button>
-      </header>
-      <main class="flex flex-col gap-4 p-4 md:p-6">
-        <RouterView />
-      </main>
-    </div>
+        <span class="caps flex items-center gap-2" :class="live.connected ? 'text-muted' : 'text-amber!'" :title="live.connected ? 'Connected to the server' : 'Connection lost, reconnecting'">
+          <span class="size-1.5 rounded-xs" :class="live.connected ? 'bg-green' : 'animate-pulse bg-amber'" />{{ live.connected ? 'live' : 'offline' }}
+        </span>
+        <div class="flex items-center gap-1">
+          <button
+            class="grid size-9 place-items-center rounded-md text-muted hover:bg-panel-2 hover:text-text"
+            :aria-label="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
+            :title="theme === 'dark' ? 'Light theme' : 'Dark theme'"
+            @click="toggleTheme"
+          >
+            <Icon :name="theme === 'dark' ? 'moon' : 'sun'" />
+          </button>
+          <button v-if="auth.status?.auth_enabled" class="grid size-9 place-items-center rounded-md text-muted hover:bg-panel-2 hover:text-text" aria-label="Log out" title="Log out" @click="logout">
+            <Icon name="logout" />
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="mx-auto flex max-w-[1400px] flex-col gap-8 px-4 pt-12 pb-10 md:px-10">
+      <div v-if="$route.meta.title">
+        <h1 class="text-[28px] leading-tight font-semibold tracking-tight">{{ $route.meta.title }}</h1>
+        <p class="mt-2 text-[15px] text-muted">{{ $route.meta.hint }}</p>
+      </div>
+      <RouterView />
+    </main>
 
     <DownloadBar />
 
@@ -85,13 +89,13 @@ async function logout() {
       </div>
     </div>
 
-    <nav class="fixed inset-x-0 bottom-0 z-20 grid h-[72px] grid-cols-5 border-t border-line bg-panel pb-3 md:hidden">
+    <nav class="fixed inset-x-0 bottom-0 z-20 grid h-[72px] grid-cols-4 border-t border-line bg-panel pb-3 lg:hidden">
       <RouterLink
-        v-for="item in nav.filter((n) => ['Dashboard', 'Downloads', 'Add links', 'Accounts', 'Settings'].includes(n.label))"
+        v-for="item in nav"
         :key="item.label"
         :to="item.to"
         class="flex flex-col items-center justify-center gap-1 text-[10.5px] font-medium text-faint"
-        exact-active-class="!text-accent"
+        :class="{ '!text-accent': isActive(item.to) }"
       >
         <Icon :name="item.icon" :size="22" />{{ item.label }}
       </RouterLink>

@@ -84,15 +84,15 @@ const templates = [
 </script>
 
 <template>
-  <div v-if="form" class="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
+  <div v-if="form" class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
     <form class="card min-w-0" @submit.prevent="save">
-      <div class="px-4 pt-4 font-semibold">Organize</div>
-      <p class="px-4 pt-1 text-muted">
+      <div class="px-5 pt-5 font-semibold">Organize</div>
+      <p class="px-5 pt-1 text-muted">
         Renames finished videos into your media library and deletes the package folder.
         <span v-if="mediainfo === null" class="text-amber">MediaInfo was not found: quality tags come from release names only.</span>
       </p>
 
-      <div class="grid gap-4 p-4 sm:grid-cols-[1fr_200px]">
+      <div class="grid gap-6 p-5 sm:grid-cols-[1fr_200px]">
         <div>
           <label class="label" for="media-dir">Media folder</label>
           <input id="media-dir" v-model="form.media_dir" class="input num" placeholder="/media" autocomplete="off" spellcheck="false" />
@@ -106,7 +106,7 @@ const templates = [
         </div>
       </div>
 
-      <div class="flex flex-col gap-3 px-4">
+      <div class="flex flex-col gap-3 px-5">
         <div v-for="t in templates" :key="t.key">
           <label class="label" :for="t.key">{{ t.label }}</label>
           <input :id="t.key" v-model="form[t.key]" class="input num" autocomplete="off" spellcheck="false" />
@@ -116,7 +116,7 @@ const templates = [
         </div>
       </div>
 
-      <div class="px-4 pt-4">
+      <div class="px-5 pt-5">
         <label class="label" for="tmdb">TMDB API key <span class="font-normal text-faint">· optional: movie names, and names in your language</span></label>
         <input id="tmdb" v-model="form.tmdb_api_key" type="password" class="input num" autocomplete="off" placeholder="v3 key or v4 read token" />
         <p class="mt-1 text-xs text-faint">
@@ -125,27 +125,27 @@ const templates = [
         </p>
       </div>
 
-      <div class="flex items-center gap-3 p-4">
+      <div class="flex items-center gap-3 p-5">
         <label class="flex items-center gap-2 text-muted"><input v-model="form.organize" type="checkbox" class="accent-accent" /> Organize finished packages</label>
         <div class="flex-1" />
-        <span v-if="saved" class="text-accent">Saved</span>
+        <span v-if="saved" class="text-green">Saved</span>
         <span v-if="error" class="text-red" role="alert">{{ error }}</span>
         <button class="btn btn-primary">Save</button>
       </div>
     </form>
 
     <!-- Reference: next to the templates on wide screens, below them otherwise. -->
-    <aside class="card text-xs xl:sticky xl:top-[76px] xl:max-h-[calc(100dvh-240px)] xl:overflow-y-auto">
+    <aside class="card text-xs xl:sticky xl:top-[104px] xl:max-h-[calc(100dvh-240px)] xl:overflow-y-auto">
       <div>
-        <div class="caps px-4 pt-4 pb-2">Placeholders</div>
-        <dl class="px-4">
+        <div class="caps px-5 pt-5 pb-2">Placeholders</div>
+        <dl class="px-5">
           <div v-for="p in preview?.placeholders ?? []" :key="p.name" class="border-t border-line py-1.5 first:border-t-0">
             <dt class="num text-text select-all">{{ '{' + p.name + '}' }}</dt>
             <dd class="text-muted">{{ p.description }}</dd>
           </div>
         </dl>
-        <div class="caps px-4 pt-5 pb-2">Modifiers</div>
-        <dl class="px-4 pb-4">
+        <div class="caps px-5 pt-5 pb-2">Modifiers</div>
+        <dl class="px-5 pb-5">
           <div v-for="m in modifiers" :key="m.syntax" class="border-t border-line py-1.5 first:border-t-0">
             <dt class="num text-text select-all">{{ m.syntax }}</dt>
             <dd class="text-muted">

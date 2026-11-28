@@ -38,25 +38,25 @@ const fields = [
 
 <template>
   <form v-if="form" class="card" @submit.prevent="save">
-    <div class="px-4 pt-4 font-semibold">Downloads</div>
-    <p class="px-4 pt-1 text-muted">Changes apply immediately, also to running downloads.</p>
-    <div class="px-4 pt-4">
+    <div class="px-5 pt-5 font-semibold">Downloads</div>
+    <p class="px-5 pt-1 text-muted">Changes apply immediately, also to running downloads.</p>
+    <div class="px-5 pt-5">
       <label class="label" for="download-dir">Download folder <span class="font-normal text-faint">· empty = downloads in the data folder</span></label>
       <input id="download-dir" v-model="form.download_dir" class="input num" placeholder="/data/downloads" autocomplete="off" spellcheck="false" />
     </div>
-    <div class="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-4">
+    <div class="grid gap-6 p-5 sm:grid-cols-2 xl:grid-cols-4">
       <div v-for="f in fields" :key="f.key">
         <label class="label" :for="f.key">{{ f.label }}</label>
         <input :id="f.key" v-model.number="form[f.key]" type="number" min="0" class="input num" />
         <div class="mt-1 text-xs text-faint">{{ f.hint }}</div>
       </div>
     </div>
-    <div class="flex flex-col gap-2 px-4 pb-4 text-muted">
+    <div class="flex flex-col gap-2 px-5 pb-5 text-muted">
       <label class="flex items-center gap-2"><input v-model="form.auto_confirm" type="checkbox" class="accent-accent" /> Start added links immediately (skip review)</label>
     </div>
-    <div class="flex items-center gap-3 px-4 pb-4">
+    <div class="flex items-center gap-3 px-5 pb-5">
       <button class="btn btn-primary">Save</button>
-      <span v-if="saved" class="text-accent">Saved</span>
+      <span v-if="saved" class="text-green">Saved</span>
       <span v-if="error" class="text-red" role="alert">{{ error }}</span>
     </div>
   </form>

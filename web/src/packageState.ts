@@ -94,7 +94,7 @@ export function packageSteps(p: Package, organizeOn: boolean): Step[] {
 export const stepNames: Record<string, string> = { DL: 'Download', EX: 'Extract', ORG: 'Organize' }
 
 export const stepStyle: Record<StepState, { icon: string; cls: string }> = {
-  done: { icon: '✓', cls: 'bg-accent/12 text-accent' },
+  done: { icon: '✓', cls: 'bg-green/12 text-green' },
   running: { icon: '↻', cls: 'bg-blue/12 text-blue' },
   waiting: { icon: '…', cls: 'bg-amber/12 text-amber' },
   paused: { icon: 'pause', cls: 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset' },
@@ -104,7 +104,7 @@ export const stepStyle: Record<StepState, { icon: string; cls: string }> = {
 }
 
 export const toneClass: Record<Tone, string> = {
-  green: 'text-accent bg-accent/12',
+  green: 'text-green bg-green/12',
   blue: 'text-blue bg-blue/12',
   amber: 'text-amber bg-amber/12',
   red: 'text-red bg-red/12',
@@ -113,7 +113,7 @@ export const toneClass: Record<Tone, string> = {
 }
 
 export const barClass: Record<Tone, string> = {
-  green: 'bg-accent',
+  green: 'bg-green',
   blue: 'bg-blue',
   amber: 'bg-amber',
   red: 'bg-red',

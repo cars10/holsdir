@@ -2,8 +2,6 @@
 @import '@fontsource-variable/inter';
 @import '@fontsource/jetbrains-mono/400.css';
 @import '@fontsource/jetbrains-mono/500.css';
-@import '@fontsource/silkscreen/400.css';
-@import '@fontsource/silkscreen/700.css';
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
@@ -12,39 +10,41 @@
 :root,
 [data-theme='light'] {
   color-scheme: light; /* native controls (checkboxes, scrollbars) follow the app theme, not the OS */
-  --bg: #e9ecf1;
+  --bg: #eceef2;
   --panel: #ffffff;
-  --panel-2: #f4f6f9;
-  --line: #d0d6df;
-  --line-2: #b3bbc8;
-  --text: #0b0f14;
-  --muted: #3e4655;
-  --faint: #5f6878;
-  --accent: #047857;
+  --panel-2: #f4f5f8;
+  --line: #d3d8e0;
+  --line-2: #b4bcc8;
+  --text: #0a0d12;
+  --muted: #3c4350;
+  --faint: #5b6372;
+  --accent: #1f5eff;
+  --accent-fill: #1f5eff;
   --accent-ink: #ffffff;
-  --blue: #1d4ed8;
+  --green: #15803d;
+  --blue: var(--accent); /* "running" uses the accent, so every active bar is the same blue */
   --amber: #8a4b00;
   --red: #b91c1c;
   --violet: #5b34d6;
-  --glow: transparent;
 }
 [data-theme='dark'] {
   color-scheme: dark;
-  --bg: #07090c;
-  --panel: #0f141b;
-  --panel-2: #151c25;
-  --line: #263040;
-  --line-2: #364356;
-  --text: #f0f4f8;
-  --muted: #bdc7d3;
-  --faint: #97a3b2;
-  --accent: #3ee6b5;
-  --accent-ink: #03140e;
-  --blue: #79b8ff;
+  --bg: #08080a;
+  --panel: #0e0e11;
+  --panel-2: #16161a;
+  --line: #222228;
+  --line-2: #34343c;
+  --text: #ededef;
+  --muted: #a1a1aa;
+  --faint: #8b8b94;
+  --accent: #3d8bff;
+  --accent-fill: #2f6fe0; /* darker than accent so white ink on it reaches 4.5:1 */
+  --accent-ink: #ffffff;
+  --green: #4ade80;
+  --blue: var(--accent);
   --amber: #f5b445;
   --red: #ff8a8a;
   --violet: #b9a2fc;
-  --glow: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 @theme inline {
@@ -57,14 +57,20 @@
   --color-muted: var(--muted);
   --color-faint: var(--faint);
   --color-accent: var(--accent);
+  --color-accent-fill: var(--accent-fill);
   --color-accent-ink: var(--accent-ink);
+  --color-green: var(--green);
   --color-blue: var(--blue);
   --color-amber: var(--amber);
   --color-red: var(--red);
   --color-violet: var(--violet);
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
-  --font-pixel: 'Silkscreen', var(--font-mono);
+  /* Sharp, flat corners everywhere: shrink Tailwind's radius scale instead of touching every component. */
+  --radius-md: 3px;
+  --radius-lg: 4px;
+  --radius-xl: 4px;
+  --radius-2xl: 6px;
 }
 
 html,
@@ -75,28 +81,23 @@ body {
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
-[data-theme='dark'] body {
-  /* Faint dot grid: a bit of terminal texture without hurting legibility. */
-  background-image: radial-gradient(color-mix(in srgb, var(--line-2) 55%, transparent) 1px, transparent 1px);
-  background-size: 22px 22px;
+::selection {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 /* Keyboard focus only (not on click), in the accent colour. Inputs have their own ring. */
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-  border-radius: 4px;
+  border-radius: 2px;
 }
 /* Inside scrolling or clipped strips an outer outline would be cut off: draw it inside. */
 .focus-inset:focus-visible {
   outline-offset: -2px;
 }
 .pixel {
-  font-family: var(--font-pixel);
-  /* Silkscreen sits on an 8px grid: use it at 16, 24 or 32px only, never for small text. */
-  letter-spacing: 0.02em;
-}
-.glow {
-  text-shadow: 0 0 12px var(--glow);
+  font-family: var(--font-mono);
+  font-weight: 500;
+  letter-spacing: 0.04em;
 }
 /* Animated stripes on active progress bars, Steam-style. */
 .stripes {
@@ -139,16 +140,20 @@ body {
 
 @layer components {
   .card {
-    @apply rounded-[10px] border border-line bg-panel shadow-sm;
+    @apply rounded-md border border-line bg-panel;
+  }
+  /* Compact title row of a card; the content below draws its own top border. */
+  .card-head {
+    @apply flex h-12 items-center gap-2 rounded-t-md bg-panel-2 px-5 font-mono text-[12px] font-medium tracking-[0.06em] text-muted uppercase;
   }
   .input {
     @apply h-9 w-full rounded-md border border-line bg-panel-2 px-3 outline-none placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-accent/20;
   }
   .btn {
-    @apply inline-flex h-[34px] items-center justify-center gap-2 rounded-md border border-line bg-panel-2 px-3 font-medium transition-colors hover:border-line-2 hover:bg-line disabled:opacity-50;
+    @apply inline-flex h-[34px] items-center justify-center gap-2 rounded-md border border-line bg-panel-2 px-3 font-medium transition-colors duration-100 hover:border-line-2 hover:bg-line disabled:opacity-50;
   }
   .btn-primary {
-    @apply border-transparent bg-accent font-semibold text-accent-ink shadow-[0_0_18px_var(--glow)] hover:border-transparent hover:bg-accent hover:brightness-110;
+    @apply border-transparent bg-accent-fill font-semibold text-accent-ink hover:border-transparent hover:bg-accent-fill hover:brightness-115;
   }
   /* Small uppercase label; the readable stand-in for the pixel font at small sizes. */
   .caps {

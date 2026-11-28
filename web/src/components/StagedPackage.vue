@@ -43,7 +43,7 @@ const online = computed(() => {
   if (pending) return { text: `checking ${n - pending} of ${n}${off ? ` · ${off} offline` : ''}`, cls: off ? 'text-red' : 'text-muted', dot: 'bg-faint animate-pulse' }
   if (off) return { text: `${off} of ${n} offline`, cls: 'text-red', dot: 'bg-red' }
   if (unchecked) return { text: `${n - unchecked} of ${n} online · ${unchecked} not checked`, cls: 'text-muted', dot: 'bg-faint' }
-  return { text: n === 1 ? 'online' : `all ${n} online`, cls: 'text-accent', dot: 'bg-accent' }
+  return { text: n === 1 ? 'online' : `all ${n} online`, cls: 'text-green', dot: 'bg-green' }
 })
 
 async function run(p: Promise<{ error?: unknown }>) {
@@ -114,19 +114,19 @@ const confirm = (start: boolean) => run(api.POST('/api/v1/packages/{id}/confirm'
 const discard = () => run(api.DELETE('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id }, query: { delete_files: false } } }))
 
 function onlineDot(online: boolean | null | undefined) {
-  if (online === true) return 'bg-accent'
+  if (online === true) return 'bg-green'
   if (online === false) return 'bg-red'
   return 'bg-faint'
 }
 
-const chip = 'inline-flex h-[24px] items-center gap-1 rounded-full px-2.5 text-[11.5px] font-semibold'
+const chip = 'inline-flex h-[24px] items-center gap-1 rounded-xs px-2.5 text-[11.5px] font-semibold'
 const chipOff = 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset'
 const linkBtn = 'text-xs font-medium text-muted hover:text-text'
 </script>
 
 <template>
   <div class="border-t border-line">
-    <div class="flex items-start gap-3 px-4 pt-3">
+    <div class="flex items-start gap-3 px-5 pt-3">
       <button class="mt-0.5 grid size-5 shrink-0 place-items-center rounded text-faint hover:text-text" :aria-expanded="open" :aria-label="open ? `Hide links of ${pkg.name}` : `Show links of ${pkg.name}`" @click="open = !open">
         <svg class="size-3.5 transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
       </button>
@@ -156,7 +156,7 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
         </div>
         <!-- Visible while collapsed: are the links alive, and where from. -->
         <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          <span class="inline-flex items-center gap-1.5 font-medium" :class="online.cls"><span class="size-2 rounded-full" :class="online.dot" />{{ online.text }}</span>
+          <span class="inline-flex items-center gap-1.5 font-medium" :class="online.cls"><span class="size-2 rounded-xs" :class="online.dot" />{{ online.text }}</span>
           <button
             v-if="offline.length || pkg.files.some((f) => f.online == null)"
             class="font-medium text-muted underline decoration-dotted underline-offset-2 hover:text-text disabled:opacity-60"
@@ -177,16 +177,16 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
     </div>
 
     <!-- Collapsed: package-wide fixes stay reachable without opening it. -->
-    <div v-if="!open && (hosters.length > 1 || offline.length)" class="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pt-2 pl-[68px]">
+    <div v-if="!open && (hosters.length > 1 || offline.length)" class="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 pt-2 pl-[68px]">
       <button v-if="hosters.length > 1" :class="linkBtn" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
       <button v-if="offline.length" :class="linkBtn" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
     </div>
-    <p v-if="error" class="px-4 pt-2 pl-[68px] text-xs text-red" role="alert">{{ error }}</p>
+    <p v-if="error" class="px-5 pt-2 pl-[68px] text-xs text-red" role="alert">{{ error }}</p>
     <div class="pb-3" />
 
     <template v-if="open">
       <!-- Settings, labelled like the expanded rows on Downloads. -->
-      <dl class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4 gap-y-2.5 border-t border-line bg-panel-2 px-4 py-3 pl-10 text-[12.5px]">
+      <dl class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4 gap-y-2.5 border-t border-line bg-panel-2 px-5 py-3 pl-10 text-[12.5px]">
         <dt class="caps">Save to</dt>
         <dd class="num min-w-0 truncate text-muted" :title="`${downloadDir}/${pkg.dir_name}`">{{ downloadDir ? `${downloadDir}/` : '' }}{{ pkg.dir_name }}</dd>
         <dt class="caps">When done</dt>
@@ -213,7 +213,7 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
       </dl>
 
       <!-- List header: select all, and the actions that apply right now. -->
-      <div class="flex min-h-[36px] flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-4 pl-10 text-xs">
+      <div class="flex min-h-[36px] flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-5 pl-10 text-xs">
         <label class="inline-flex items-center gap-2.5 text-muted">
           <input
             type="checkbox"
@@ -238,14 +238,14 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text'
         <li
           v-for="f in pkg.files"
           :key="f.id"
-          class="group grid cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto_20px] items-center gap-x-3 border-t border-line/60 px-4 py-1.5 pl-10 text-[12.5px] hover:bg-panel-2"
+          class="group grid cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto_20px] items-center gap-x-3 border-t border-line/60 px-5 py-1.5 pl-10 text-[12.5px] hover:bg-panel-2"
           :class="{ 'bg-accent/5': picked.has(f.id) }"
           @click="pick(f.id, !picked.has(f.id))"
         >
           <input type="checkbox" class="accent-accent" :checked="picked.has(f.id)" :aria-label="`Select ${f.name}`" @click.stop @change="pick(f.id, ($event.target as HTMLInputElement).checked)" />
           <span class="flex min-w-0 items-center gap-2">
-            <span v-if="live.checking.has(f.id)" class="size-1.5 shrink-0 animate-pulse rounded-full bg-faint" title="checking…" />
-            <span v-else class="size-1.5 shrink-0 rounded-full" :class="onlineDot(f.online)" :title="f.online === false ? 'offline' : f.online ? 'online' : 'not checked'" />
+            <span v-if="live.checking.has(f.id)" class="size-1.5 shrink-0 animate-pulse rounded-xs bg-faint" title="checking…" />
+            <span v-else class="size-1.5 shrink-0 rounded-xs" :class="onlineDot(f.online)" :title="f.online === false ? 'offline' : f.online ? 'online' : 'not checked'" />
             <HosterIcon :url="f.url" :title="f.hoster" />
             <span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span>
             <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 hover:text-accent focus-visible:opacity-100" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>

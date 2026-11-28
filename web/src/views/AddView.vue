@@ -122,20 +122,20 @@ async function confirmAll(start: boolean) {
 </script>
 
 <template>
-  <section class="grid gap-4 lg:grid-cols-[420px_1fr]">
+  <section class="grid gap-6 lg:grid-cols-[420px_1fr]">
     <form class="card self-start" @submit.prevent="submit">
-      <div class="px-4 pt-4 font-semibold">Paste anything <span class="font-normal text-muted">· URLs are extracted</span></div>
-      <div class="flex flex-col gap-3 p-4">
+      <div class="card-head border-b border-line">Paste anything <span class="font-normal text-muted">· URLs are extracted</span></div>
+      <div class="flex flex-col gap-3 p-5">
         <textarea
           v-model="text"
-          class="num min-h-48 w-full resize-y rounded-[10px] border border-line bg-panel-2 p-3 text-[12px] leading-relaxed outline-none focus:border-accent"
+          class="num min-h-48 w-full resize-y rounded-md border border-line bg-panel-2 p-3 text-[12px] leading-relaxed outline-none focus:border-accent"
           placeholder="https://ddownload.com/…&#10;https://1fichier.com/?…"
         />
         <label
-          class="flex cursor-pointer items-center gap-3 rounded-xl border-[1.5px] border-dashed p-4 text-muted"
+          class="flex cursor-pointer items-center gap-3 rounded-md border border-dashed p-3 text-muted"
           :class="dragging ? 'border-accent bg-accent/5' : 'border-line-2'"
         >
-          <span class="grid size-10 place-items-center rounded-[10px] bg-violet/12 text-violet"><Icon name="logs" :size="18" /></span>
+          <span class="grid size-10 place-items-center rounded-md bg-violet/12 text-violet"><Icon name="logs" :size="18" /></span>
           <span>
             <span class="block font-medium text-text">Drop a .dlc container anywhere</span>
             <span class="block text-xs">or click to choose · paste links anywhere</span>
@@ -158,12 +158,12 @@ async function confirmAll(start: boolean) {
           <label class="flex items-center gap-2 text-muted"><input v-model="organize" type="checkbox" class="accent-accent" /> Organize when finished</label>
         </div>
         <p v-if="error" class="text-red" role="alert">{{ error }}</p>
-        <div v-if="rejected.length" class="rounded-lg border border-red/30 bg-red/5 p-3 text-xs">
+        <div v-if="rejected.length" class="rounded-md border border-red/30 bg-red/5 p-3 text-xs">
           <div class="mb-1 font-semibold text-red">{{ rejected.length }} link{{ rejected.length === 1 ? '' : 's' }} not added</div>
           <div v-for="r in rejected" :key="r.url" class="num truncate text-muted" :title="r.url">{{ r.reason }} · {{ r.url }}</div>
         </div>
       </div>
-      <div class="flex items-center gap-3 rounded-b-[14px] border-t border-line bg-panel-2 px-4 py-3">
+      <div class="flex items-center gap-3 rounded-b-md border-t border-line bg-panel-2 px-5 py-3">
         <span class="text-muted">{{ urls.length }} link{{ urls.length === 1 ? '' : 's' }}</span>
         <div class="flex-1" />
         <button class="btn btn-primary" :disabled="busy || !urls.length">{{ busy ? 'Adding…' : 'Add links' }}</button>
@@ -171,14 +171,14 @@ async function confirmAll(start: boolean) {
     </form>
 
     <div class="card flex flex-col self-start">
-      <div class="flex items-center gap-2 px-4 pt-4 pb-3 font-semibold">
+      <div class="card-head">
         Staged <span class="font-normal text-muted">· {{ staged.length }} package{{ staged.length === 1 ? '' : 's' }}</span>
         <div class="flex-1" />
         <button v-if="mergeable.length > 1" class="btn h-[28px] px-2.5 text-xs font-medium" :title="`All links into ${mergeable[0]!.name}`" @click="merge">
           Merge {{ mergeable.length }} packages
         </button>
       </div>
-      <p v-if="mergeError" class="px-4 pb-2 text-xs text-red" role="alert">{{ mergeError }}</p>
+      <p v-if="mergeError" class="px-5 pb-2 text-xs text-red" role="alert">{{ mergeError }}</p>
       <StagedPackage
         v-for="p in staged"
         :key="p.id"
@@ -190,10 +190,10 @@ async function confirmAll(start: boolean) {
         :selectable="staged.length > 1"
         @update:selected="(on) => select(p.id, on)"
       />
-      <div v-if="!staged.length" class="border-t border-line px-4 py-10 text-center text-muted">
+      <div v-if="!staged.length" class="border-t border-line px-5 py-10 text-center text-muted">
         Added links are checked and grouped here for review.
       </div>
-      <div v-if="staged.length" class="flex items-center gap-3 rounded-b-[14px] border-t border-line bg-panel-2 px-4 py-3">
+      <div v-if="staged.length" class="flex items-center gap-3 rounded-b-md border-t border-line bg-panel-2 px-5 py-3">
         <span class="num text-muted">{{ bytes(stagedSize) }} total</span>
         <div class="flex-1" />
         <button class="btn" title="Add to Downloads paused" @click="confirmAll(false)">Add all</button>

@@ -88,14 +88,14 @@ async function save() {
 </script>
 
 <template>
-  <div class="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_440px]">
+  <div class="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_440px]">
     <form class="card min-w-0" @submit.prevent="save">
-      <div class="px-4 pt-4 font-semibold">Hooks</div>
-      <p class="px-4 pt-1 text-muted">
+      <div class="px-5 pt-5 font-semibold">Hooks</div>
+      <p class="px-5 pt-1 text-muted">
         Shell commands that run when something happens to a package, e.g. to notify you or refresh a media server.
         Examples are in <code class="num">examples/hooks</code>.
       </p>
-      <div class="flex flex-col gap-2 p-4">
+      <div class="flex flex-col gap-2 p-5">
         <div v-for="(h, i) in hooks" :key="i" class="flex items-center gap-2">
           <input v-model="h.enabled" type="checkbox" class="accent-accent" :aria-label="`Enable hook ${i + 1}`" />
           <select v-model="h.event" class="input w-44 shrink-0">
@@ -106,16 +106,16 @@ async function save() {
         </div>
         <div v-if="!hooks.length" class="text-faint">No hooks.</div>
       </div>
-      <div class="flex items-center gap-3 px-4 pb-4">
+      <div class="flex items-center gap-3 px-5 pb-5">
         <button type="button" class="btn" @click="hooks.push({ event: 'package_finished', command: '', enabled: true })">Add hook</button>
         <label class="flex items-center gap-2 text-muted">Timeout <input v-model.number="timeout" type="number" min="1" class="input num h-[30px] w-20" /> s</label>
         <div class="flex-1" />
-        <span v-if="saved" class="text-accent">Saved</span>
+        <span v-if="saved" class="text-green">Saved</span>
         <span v-if="error" class="text-red" role="alert">{{ error }}</span>
         <button class="btn btn-primary">Save</button>
       </div>
 
-      <section class="border-t border-line px-4 py-4 text-xs">
+      <section class="border-t border-line px-5 py-4 text-xs">
         <div class="mb-3 flex items-center gap-3">
           <span class="caps">Example: refresh Jellyfin after organizing</span>
           <div class="flex-1" />
@@ -145,12 +145,12 @@ async function save() {
     </form>
 
     <aside class="card text-xs">
-      <div class="caps px-4 pt-4 pb-3">Events of a package, in order</div>
-      <ol class="px-4">
+      <div class="caps flex h-12 items-center px-5">Events of a package, in order</div>
+      <ol class="px-5">
         <li v-for="(f, i) in flow" :key="f.name" class="relative flex gap-3 pb-3" :class="f.alt ? 'pl-5' : ''">
           <!-- Rail: a dot per step, the line runs on to the next main step. -->
           <span class="relative flex w-2.5 shrink-0 justify-center">
-            <span class="mt-1 size-2.5 rounded-full" :class="f.alt ? 'bg-red' : 'bg-accent'" />
+            <span class="mt-1 size-2.5 rounded-xs" :class="f.alt ? 'bg-red' : 'bg-green'" />
             <span v-if="i < flow.length - 1 && !f.alt" class="absolute top-4 bottom-[-12px] w-px bg-line-2" />
           </span>
           <div class="min-w-0">
@@ -162,21 +162,21 @@ async function save() {
           </div>
         </li>
       </ol>
-      <div class="border-t border-line px-4 py-3">
+      <div class="border-t border-line px-5 py-3">
         <span class="num font-medium text-text">queue_empty</span>
         <span class="text-muted"> · nothing left to download (no package variables)</span>
       </div>
 
-      <div class="caps border-t border-line px-4 pt-4 pb-2">Every hook gets</div>
-      <dl class="px-4">
+      <div class="caps border-t border-line px-5 pt-5 pb-2">Every hook gets</div>
+      <dl class="px-5">
         <div v-for="v in common" :key="v.name" class="flex flex-wrap justify-between gap-x-3 border-t border-line py-1.5 first:border-t-0">
           <dt class="num text-text select-all">{{ v.name }}</dt>
           <dd class="text-muted">{{ v.what }}</dd>
         </div>
       </dl>
 
-      <div class="caps border-t border-line px-4 pt-4 pb-2">How it runs</div>
-      <ul class="flex list-disc flex-col gap-1 px-4 pb-4 pl-8 text-muted">
+      <div class="caps border-t border-line px-5 pt-5 pb-2">How it runs</div>
+      <ul class="flex list-disc flex-col gap-1 px-5 pb-5 pl-8 text-muted">
         <li>As <code class="num text-text">sh -c "&lt;command&gt;"</code>, in the package folder (else the download folder)</li>
         <li>stdin: the event as JSON, e.g. <code class="num text-text">jq -r .package.name</code></li>
         <li>In the background; the exit code changes nothing, output goes to Logs</li>

@@ -124,11 +124,11 @@ const finished = computed(() =>
 )
 
 const sizeOf = (p: Package) => p.files.reduce((n, f) => n + (f.size ?? 0), 0)
-const toneText = { green: 'text-accent', blue: 'text-blue', amber: 'text-amber', red: 'text-red', violet: 'text-violet', gray: 'text-muted' }
+const toneText = { green: 'text-green', blue: 'text-blue', amber: 'text-amber', red: 'text-red', violet: 'text-violet', gray: 'text-muted' }
 
 // --- Accounts
 const accountDot: Record<Schemas['AccountStatus'], string> = {
-  ok: 'bg-accent',
+  ok: 'bg-green',
   unchecked: 'bg-faint',
   unavailable: 'bg-amber',
   expired: 'bg-red',
@@ -151,12 +151,12 @@ function diskTone(d: Schemas['Disk']) {
 </script>
 
 <template>
-  <div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_380px]">
-    <div class="flex min-w-0 flex-col gap-4">
+  <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
+    <div class="flex min-w-0 flex-col gap-6">
       <!-- Up next -->
       <section class="card overflow-hidden">
-        <header class="flex items-center gap-2 px-4 pt-4 pb-3">
-          <h2 class="font-semibold">Up next</h2>
+        <header class="card-head">
+          <h2>Up next</h2>
           <span class="text-muted">· {{ queue.length }} package{{ queue.length === 1 ? '' : 's' }}</span>
           <div class="flex-1" />
           <RouterLink to="/downloads" class="text-xs text-muted hover:text-text">All downloads →</RouterLink>
@@ -172,16 +172,16 @@ function diskTone(d: Schemas['Disk']) {
             @move="(by) => move(i, by)"
           />
         </div>
-        <p v-if="!queue.length" class="border-t border-line px-4 py-8 text-center text-muted">
+        <p v-if="!queue.length" class="border-t border-line px-5 py-8 text-center text-muted">
           Nothing queued. <RouterLink to="/add" class="text-accent">Add links</RouterLink> or paste them anywhere.
         </p>
       </section>
 
       <!-- Recently finished -->
       <section class="card overflow-hidden">
-        <header class="px-4 pt-4 pb-3 font-semibold">Recently finished</header>
+        <header class="card-head">Recently finished</header>
         <ul>
-          <li v-for="p in finished" :key="p.id" class="flex items-center gap-4 border-t border-line px-4 py-2.5">
+          <li v-for="p in finished" :key="p.id" class="flex items-center gap-6 border-t border-line px-5 py-3">
             <span class="min-w-0 flex-1">
               <span class="block truncate font-medium" :title="p.name">{{ p.name }}</span>
               <span class="num block truncate text-xs text-muted">
@@ -192,20 +192,20 @@ function diskTone(d: Schemas['Disk']) {
             <span class="num shrink-0 text-xs text-muted" :title="new Date(p.finished_at! * 1000).toLocaleString()">{{ ago(p.finished_at!) }}</span>
           </li>
         </ul>
-        <p v-if="!finished.length" class="border-t border-line px-4 py-8 text-center text-muted">Finished packages show up here.</p>
+        <p v-if="!finished.length" class="border-t border-line px-5 py-8 text-center text-muted">Finished packages show up here.</p>
       </section>
     </div>
 
-    <div class="flex min-w-0 flex-col gap-4">
+    <div class="flex min-w-0 flex-col gap-6">
       <!-- Needs attention: a full card only when something does. -->
-      <p v-if="!issues.length" class="card px-4 py-3 text-muted"><span class="text-accent">✓</span> Nothing needs attention</p>
+      <p v-if="!issues.length" class="card px-5 py-3 text-muted"><span class="text-green">✓</span> Nothing needs attention</p>
       <section v-else class="card overflow-hidden">
-        <header class="flex items-center gap-2 px-4 pt-4 pb-3">
-          <h2 class="font-semibold">Needs attention</h2>
-          <span class="num inline-flex h-[20px] items-center rounded-full bg-red/12 px-2 text-[11px] font-semibold text-red">{{ issues.length }}</span>
+        <header class="card-head">
+          <h2>Needs attention</h2>
+          <span class="num inline-flex h-[20px] items-center rounded-xs bg-red/12 px-2 text-[11px] font-semibold text-red">{{ issues.length }}</span>
         </header>
         <ul>
-          <li v-for="i in issues" :key="i.key" class="border-t border-line px-4 py-2.5">
+          <li v-for="i in issues" :key="i.key" class="border-t border-line px-5 py-3">
             <div class="flex items-center gap-2">
               <HosterIcon v-if="i.url" :url="i.url" />
               <Icon v-else name="archive" :size="14" class="shrink-0 text-violet" />
@@ -217,7 +217,7 @@ function diskTone(d: Schemas['Disk']) {
             <div class="truncate pl-[22px] text-xs" :class="i.tone === 'red' ? 'text-red' : 'text-amber'" :title="i.note">{{ i.note }} <span class="text-faint">· {{ i.pkg.name }}</span></div>
             <form v-if="i.kind === 'password'" class="mt-2 flex gap-2 pl-[22px]" @submit.prevent="retryExtract(i)">
               <input v-model="passwords[i.key]" class="input num h-[28px] flex-1" placeholder="archive password" autocomplete="off" :aria-label="`Password for ${i.title}`" />
-              <button class="btn h-[28px] px-2.5 text-xs">Unpack</button>
+              <button class="btn h-[28px] px-2.5 text-xs">Extract</button>
             </form>
             <p v-if="issueError[i.key]" class="pl-[22px] text-xs text-red" role="alert">{{ issueError[i.key] }}</p>
           </li>
@@ -226,14 +226,14 @@ function diskTone(d: Schemas['Disk']) {
 
       <!-- System: accounts and disks, one line each. -->
       <section class="card overflow-hidden">
-        <header class="flex items-center px-4 pt-4 pb-3">
-          <h2 class="font-semibold">System</h2>
+        <header class="card-head">
+          <h2>System</h2>
           <div class="flex-1" />
-          <RouterLink to="/accounts" class="text-xs text-muted hover:text-text">Accounts →</RouterLink>
+          <RouterLink to="/settings/accounts" class="text-xs text-muted hover:text-text">Accounts →</RouterLink>
         </header>
         <ul class="border-t border-line py-1.5">
-          <li v-for="a in accounts" :key="a.id" class="flex items-center gap-2.5 px-4 py-1.5" :title="accountNote(a)">
-            <span class="size-2 shrink-0 rounded-full" :class="a.enabled ? accountDot[a.status] : 'bg-faint'" />
+          <li v-for="a in accounts" :key="a.id" class="flex items-center gap-2.5 px-5 py-1.5" :title="accountNote(a)">
+            <span class="size-2 shrink-0 rounded-xs" :class="a.enabled ? accountDot[a.status] : 'bg-faint'" />
             <span class="min-w-0 flex-1 truncate">
               <span class="font-medium">{{ a.service }}</span>
               <span class="text-xs text-muted"> · {{ accountNote(a) }}</span>
@@ -242,18 +242,18 @@ function diskTone(d: Schemas['Disk']) {
               {{ a.traffic_left != null ? bytes(a.traffic_left) : 'unlimited' }}
             </span>
           </li>
-          <li v-if="!accounts.length" class="px-4 py-1.5 text-xs text-muted">
-            No accounts. <RouterLink to="/accounts" class="text-accent">Add one</RouterLink> for premium speed.
+          <li v-if="!accounts.length" class="px-5 py-1.5 text-xs text-muted">
+            No accounts. <RouterLink to="/settings/accounts" class="text-accent">Add one</RouterLink> for premium speed.
           </li>
         </ul>
         <ul v-if="info?.disks.length" class="border-t border-line py-1.5">
-          <li v-for="d in info.disks" :key="d.role" class="px-4 py-1.5" :title="`${d.path} · ${bytes(d.total - d.free)} of ${bytes(d.total)} used`">
+          <li v-for="d in info.disks" :key="d.role" class="px-5 py-1.5" :title="`${d.path} · ${bytes(d.total - d.free)} of ${bytes(d.total)} used`">
             <div class="flex items-baseline gap-2">
               <span class="min-w-0 flex-1 truncate text-xs text-muted">{{ d.role === 'extract' ? 'Extract to' : 'Downloads' }}</span>
               <span class="num shrink-0 text-xs" :class="{ red: 'text-red', amber: 'text-amber', green: 'text-text' }[diskTone(d)]">{{ bytes(d.free) }} free</span>
             </div>
-            <div class="mt-1 h-1 overflow-hidden rounded-full bg-line">
-              <div class="h-full rounded-full" :class="barClass[diskTone(d)]" :style="{ width: `${d.total ? ((d.total - d.free) / d.total) * 100 : 0}%` }" />
+            <div class="mt-1 h-1 overflow-hidden rounded-xs bg-line">
+              <div class="h-full rounded-xs" :class="diskTone(d) === 'green' ? 'bg-faint' : barClass[diskTone(d)]" :style="{ width: `${d.total ? ((d.total - d.free) / d.total) * 100 : 0}%` }" />
             </div>
           </li>
         </ul>

@@ -46,17 +46,17 @@ onUnmounted(() => clearInterval(timer))
 
 <template>
   <div class="card overflow-hidden">
-    <div class="flex items-center gap-3 px-4 pt-4 pb-3">
+    <div class="card-head gap-3">
       <span class="font-semibold">Log <span class="font-normal text-muted">· downloads, extraction and hook output</span></span>
       <div class="flex-1" />
       <button class="btn h-[30px] px-2.5" :disabled="!entries.length" @click="download"><Icon name="downloads" :size="14" />Download</button>
     </div>
-    <div v-for="(e, i) in entries" :key="i" class="grid grid-cols-[150px_60px_160px_1fr] gap-3 border-t border-line px-4 py-2 text-[12.5px]">
+    <div v-for="(e, i) in entries" :key="i" class="grid grid-cols-[150px_60px_160px_1fr] gap-3 border-t border-line px-5 py-2 text-[12.5px]">
       <span class="num text-faint">{{ time(e.ts) }}</span>
       <span class="font-semibold" :class="tone[e.level] ?? 'text-muted'">{{ e.level }}</span>
       <span class="truncate text-muted">{{ packageName(e.package_id) }}</span>
       <span class="num break-words whitespace-pre-wrap">{{ e.message }}</span>
     </div>
-    <div v-if="!entries.length" class="border-t border-line px-4 py-8 text-center text-muted">Nothing logged yet.</div>
+    <div v-if="!entries.length" class="border-t border-line px-5 py-8 text-center text-muted">Nothing logged yet.</div>
   </div>
 </template>

@@ -35,7 +35,7 @@ const meta = computed(() => {
   if (!props.pkg.finished_at && done.value > 0) return `${pct.value.toFixed(0)}% · ${bytes(done.value)} / ${bytes(total.value)}`
   return bytes(total.value)
 })
-const toneText: Record<Tone, string> = { green: 'text-accent', blue: 'text-blue', amber: 'text-amber', red: 'text-red', violet: 'text-violet', gray: 'text-muted' }
+const toneText: Record<Tone, string> = { green: 'text-green', blue: 'text-blue', amber: 'text-amber', red: 'text-red', violet: 'text-violet', gray: 'text-muted' }
 const canToggle = computed(() => !props.pkg.finished_at && props.pkg.files.some((f) => !['done', 'offline'].includes(f.status)))
 const blocked = computed(() => props.pkg.archives.filter((a) => a.status === 'failed' || a.status === 'needs_password'))
 const password = ref('')
@@ -60,10 +60,10 @@ const archiveTone: Record<Schemas['ArchiveStatus'], Tone> = {
 }
 
 const archiveNote: Record<Schemas['ArchiveStatus'], string> = {
-  pending: 'waiting to unpack',
-  extracting: 'unpacking',
-  done: 'unpacked',
-  failed: 'unpacking failed',
+  pending: 'waiting to extract',
+  extracting: 'extracting',
+  done: 'extracted',
+  failed: 'extraction failed',
   needs_password: 'needs password',
 }
 
@@ -109,6 +109,7 @@ async function toggle() {
 }
 
 // The popover sits in the top layer (the table card clips overflow), so place it under its button.
+// beforetoggle, not toggle: toggle fires after the first paint, which flashed the menu at the corner.
 function placeMenu(e: ToggleEvent) {
   if (e.newState !== 'open') return (confirming.value = null)
   const r = (e.target as HTMLElement).previousElementSibling!.getBoundingClientRect()
@@ -133,7 +134,6 @@ const toggles = computed<Record<string, { on: boolean; flip: () => Promise<unkno
 const actions = computed(() => [
   { key: 'redownload', label: 'Redownload', note: 'Delete files, start over', danger: true, show: started.value },
   { key: 'reset', label: 'Reset', note: 'Delete files, wait paused until started', danger: true, show: started.value },
-  { key: 'remove', label: 'Remove from list', note: props.pkg.finished_at ? 'Keeps files on disk' : 'Partial files are deleted', danger: !props.pkg.finished_at, show: true },
   { key: 'delete', label: 'Remove and delete files', note: 'Cannot be undone', danger: true, show: !!props.pkg.finished_at },
   {
     key: 'organize',
@@ -145,7 +145,7 @@ const actions = computed(() => [
   {
     key: 'extract-now',
     label: 'Extract now',
-    note: 'Unpack archives that were skipped',
+    note: 'Extract archives that were skipped',
     danger: false,
     show: !props.pkg.staged && !props.pkg.archives.length && props.pkg.files.some((f) => f.status === 'done'),
   },
@@ -179,7 +179,7 @@ async function run(key: string, danger: boolean) {
 
 <template>
   <div class="group border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
-    <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 px-4 py-3 md:grid-cols-[minmax(0,1fr)_96px_auto]">
+    <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 px-5 py-3 md:grid-cols-[minmax(0,1fr)_96px_auto]">
       <button class="flex min-w-0 items-start gap-2 text-left" :aria-expanded="open" @click="open = !open">
         <svg class="mt-1 size-3.5 shrink-0 text-faint transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6" /></svg>
         <span class="min-w-0 flex-1">
@@ -188,8 +188,8 @@ async function run(key: string, danger: boolean) {
             <HosterIcon v-for="h in hosters" :key="h.hoster" :url="h.url" :title="h.hoster" class="shrink-0" />
           </span>
           <!-- Finished packages need no bar: the status says it all. -->
-          <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-full bg-line">
-            <span class="block h-full rounded-full transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 }]" :style="{ width: `${pct}%` }" />
+          <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-xs bg-line">
+            <span class="block h-full rounded-xs transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 }]" :style="{ width: `${pct}%` }" />
           </span>
           <span class="num mt-1 block truncate text-xs text-muted">
             <span class="font-medium" :class="toneText[state.tone]">{{ pkg.finished_at && state.tone === 'green' ? '✓ ' : '' }}{{ state.label }}</span>
@@ -221,7 +221,7 @@ async function run(key: string, danger: boolean) {
         >
           <template v-if="removeArmed">Remove?</template><Icon v-else name="trash" :size="14" />
         </button>
-        <button class="btn h-[30px] w-[30px] px-0 text-muted" :popovertarget="`menu-${pkg.id}`" :aria-label="`Actions for ${pkg.name}`">
+        <button v-if="actions.some((a) => a.show)" class="btn h-[30px] w-[30px] px-0 text-muted" :popovertarget="`menu-${pkg.id}`" :aria-label="`Actions for ${pkg.name}`">
           <Icon name="more" :size="16" />
         </button>
         <div
@@ -230,7 +230,7 @@ async function run(key: string, danger: boolean) {
           popover
           class="m-0 w-60 rounded-lg border border-line-2 bg-panel p-1 text-text shadow-xl"
           :style="{ position: 'fixed', top: `${menuPos.top}px`, right: `${menuPos.right}px`, left: 'auto', bottom: 'auto' }"
-          @toggle="placeMenu"
+          @beforetoggle="placeMenu"
         >
           <template v-for="a in actions" :key="a.key">
             <button
@@ -246,9 +246,9 @@ async function run(key: string, danger: boolean) {
         </div>
       </div>
     </div>
-    <div v-if="actionError" class="border-t border-line bg-red/5 px-4 py-2 pl-10 text-xs text-red">{{ actionError }}</div>
+    <div v-if="actionError" class="border-t border-line bg-red/5 px-5 py-2 pl-10 text-xs text-red">{{ actionError }}</div>
     <!-- The three steps, spelled out: the row itself only shows the current state. -->
-    <div v-if="open" class="flex flex-wrap gap-x-4 gap-y-1.5 border-t border-line bg-panel-2 px-4 py-2.5 pl-10 text-xs text-muted">
+    <div v-if="open" class="flex flex-wrap gap-x-4 gap-y-1.5 border-t border-line bg-panel-2 px-5 py-3 pl-10 text-xs text-muted">
       <span v-for="st in steps" :key="st.label" class="inline-flex items-center gap-1.5">
         <button
           v-if="toggles[st.label]"
@@ -269,7 +269,7 @@ async function run(key: string, danger: boolean) {
       </span>
     </div>
     <!-- What happened to the package: downloaded → extracted → organized. -->
-    <dl v-if="open && (pkg.download_path || extracted.length || pkg.moves.length || pkg.organize_note)" class="grid grid-cols-[88px_minmax(0,1fr)] gap-x-4 gap-y-2 border-t border-line bg-panel-2 px-4 py-3 pl-10 text-[12.5px]">
+    <dl v-if="open && (pkg.download_path || extracted.length || pkg.moves.length || pkg.organize_note)" class="grid grid-cols-[88px_minmax(0,1fr)] gap-x-4 gap-y-2 border-t border-line bg-panel-2 px-5 py-3 pl-10 text-[12.5px]">
       <template v-if="pkg.download_path">
         <dt class="caps pt-0.5">Downloaded</dt>
         <dd class="min-w-0">
@@ -304,7 +304,7 @@ async function run(key: string, danger: boolean) {
         </dd>
       </template>
     </dl>
-    <form v-if="blocked.length" class="flex flex-wrap items-center gap-2 border-t border-line bg-red/5 px-4 py-2.5 pl-10" @submit.prevent="retry">
+    <form v-if="blocked.length" class="flex flex-wrap items-center gap-2 border-t border-line bg-red/5 px-5 py-3 pl-10" @submit.prevent="retry">
       <span class="text-xs text-red">{{ blocked[0]?.error }}</span>
       <div class="flex-1" />
       <input v-model="password" class="input num h-[30px] w-48" placeholder="archive password" autocomplete="off" />
@@ -312,7 +312,7 @@ async function run(key: string, danger: boolean) {
       <span v-if="retryError" class="w-full text-xs text-red">{{ retryError }}</span>
     </form>
     <ul v-if="open" class="bg-panel-2">
-      <li v-for="f in pkg.files" :key="f.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
+      <li v-for="f in pkg.files" :key="f.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-5 py-3 pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-2">
             <HosterIcon :url="f.url" :title="f.hoster" />
@@ -321,14 +321,14 @@ async function run(key: string, danger: boolean) {
           </div>
           <div class="truncate pl-[22px] text-xs" :class="f.error && f.status !== 'downloading' ? 'text-red' : 'text-muted'">{{ fileNote(f) }}</div>
         </div>
-        <div class="col-span-2 h-1.5 overflow-hidden rounded-full bg-line md:col-span-1">
-          <div class="h-full rounded-full" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
+        <div class="col-span-2 h-1.5 overflow-hidden rounded-xs bg-line md:col-span-1">
+          <div class="h-full rounded-xs" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
         </div>
         <span class="num hidden text-right text-muted md:block">{{ f.size != null ? bytes(f.size) : '–' }}</span>
       </li>
     </ul>
     <ul v-if="open && pkg.archives.length" class="bg-panel-2">
-      <li v-for="a in pkg.archives" :key="a.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 py-2.5 pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
+      <li v-for="a in pkg.archives" :key="a.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-5 py-3 pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-2" :title="a.first_part">
             <Icon name="archive" :size="14" class="shrink-0 text-violet" />
@@ -336,8 +336,8 @@ async function run(key: string, danger: boolean) {
           </div>
           <div class="truncate pl-[22px] text-xs" :class="a.error ? 'text-red' : 'text-muted'">{{ a.error ?? archiveNote[a.status] }}</div>
         </div>
-        <div class="col-span-2 h-1.5 overflow-hidden rounded-full bg-line md:col-span-1">
-          <div class="h-full rounded-full" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
+        <div class="col-span-2 h-1.5 overflow-hidden rounded-xs bg-line md:col-span-1">
+          <div class="h-full rounded-xs" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
         </div>
         <span class="hidden text-right text-xs text-muted md:block">archive</span>
       </li>
