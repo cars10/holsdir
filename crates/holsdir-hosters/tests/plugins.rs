@@ -278,7 +278,15 @@ async fn dd_login_page(State(m): State<Mock>) -> Response {
         r#"<form method="POST" action="{}/dd/" name="FL"><input type="hidden" name="op" value="login"><input type="hidden" name="token" value="tok42"><input type="hidden" name="rand" value="r1"><input type="text" name="login" value=""><input type="password" name="password"></form>"#,
         m.base
     );
-    ([(header::SET_COOKIE, "lang=english; path=/")], form).into_response()
+    // Like the real site: the login page assigns a backend; the session will live there only.
+    (
+        axum::response::AppendHeaders([
+            (header::SET_COOKIE, "lang=english; path=/"),
+            (header::SET_COOKIE, "srv=b2; Max-Age=2592000"),
+        ]),
+        form,
+    )
+        .into_response()
 }
 
 async fn dd_root(Form(f): Form<HashMap<String, String>>) -> Response {
@@ -344,17 +352,17 @@ async fn dd_post(h: HeaderMap, Form(f): Form<HashMap<String, String>>) -> Respon
         .into_response()
 }
 
-/// Several backends: a request without the `srv` pin reaches the backend holding the session
-/// only every third time; pinned requests always do.
+/// Several backends: the session lives on the backend the login page assigned (`srv=b2`).
+/// Requests pinned to it find the session; unpinned ones land elsewhere (the real site may
+/// stay unlucky for many tries in a row).
 async fn dd_account(State(m): State<Mock>, h: HeaderMap) -> Response {
     let cookie = h
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if cookie.contains("xfss=multi") {
-        let pinned = cookie.contains("srv=b2");
-        let hit = m.dd_unpinned.fetch_add(1, Ordering::SeqCst);
-        if pinned || hit % 3 == 2 {
+        m.dd_unpinned.fetch_add(1, Ordering::SeqCst);
+        if cookie.contains("srv=b2") {
             return (
                 [(header::SET_COOKIE, "srv=b2; Max-Age=2592000")],
                 r#"<a href="/?op=logout">Logout</a>"#,
@@ -472,7 +480,7 @@ async fn ddownload() {
     assert_eq!(info.traffic_left, Some(327775 * (1 << 30) / 1000)); // 328 GB
     assert_eq!(dd.state("3"), None);
 
-    // Session known to one of several backends only: found, pinned, then stable.
+    // Session known only to the backend the login page assigned: pinned from the login on.
     let multi = Credentials {
         account_id: "5".into(),
         ..creds("me", "multi")

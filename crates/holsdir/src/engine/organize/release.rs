@@ -287,6 +287,28 @@ pub fn best(names: &[&str]) -> Release {
         .find(|r| rank(r) == rank(&best))
         .cloned()
         .unwrap_or(best);
+    // Scene files are often named `group-title.year...` in lower case; a folder or the package
+    // for the same release (same year or season) carries the clean title. Only a title the
+    // file's title ends with is taken, so words are dropped, never added.
+    let words = |t: &str| {
+        t.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let mine = words(&best.title);
+    let same_release = |o: &Release| match best.kind {
+        Kind::Movie => o.year.is_some() && o.year == best.year,
+        Kind::Episode => o.season.is_some() && o.season == best.season,
+        Kind::Unknown => false,
+    };
+    if let Some(clean) = parsed.iter().find(|o| {
+        let theirs = words(&o.title);
+        same_release(o) && !theirs.is_empty() && o.title != best.title && mine.ends_with(&theirs)
+    }) {
+        best.title = clean.title.clone();
+    }
     for other in &parsed {
         best.language = best.language.or(other.language);
         best.year = best.year.or(other.year);
@@ -369,6 +391,42 @@ mod tests {
         assert_eq!(parse("a461ddf036116c25").kind, Kind::Unknown);
         assert_eq!(parse("S01E01").kind, Kind::Unknown, "no title");
         assert_eq!(parse("holiday video").kind, Kind::Unknown);
+    }
+
+    #[test]
+    fn group_prefixed_file_names_take_the_folder_title() {
+        // The real layout of a release archive: folder, then a scene-named file.
+        let r = best(&[
+            "grp-the.kid.1921.web.1080p",
+            "The.Kid.1921.German.DL.1080p.WEB.x264-GRP",
+            "The.Kid.1921.German.DL.1080p.WEB.x264-GRP-ddownload",
+        ]);
+        assert_eq!(
+            (r.kind, r.title.as_str(), r.year),
+            (Kind::Movie, "The Kid", Some(1921))
+        );
+        let r = best(&[
+            "grp-bonanza.s01e02.720p",
+            "Bonanza.S01.German.DL.720p.WEB.x264-GRP",
+        ]);
+        assert_eq!(
+            (r.title.as_str(), r.episodes.as_slice()),
+            ("Bonanza", &[2][..])
+        );
+        // Lower case alone is fixed too; a different release (year) is left alone.
+        assert_eq!(
+            best(&["nosferatu.1922.1080p", "Nosferatu.1922.German.1080p"]).title,
+            "Nosferatu"
+        );
+        assert_eq!(
+            best(&["remake-nosferatu.2024.1080p", "Nosferatu.1922.German"]).title,
+            "remake-nosferatu"
+        );
+        // Hyphenated titles keep all their words.
+        assert_eq!(
+            best(&["Spider-Man.2002.1080p", "Spider-Man.2002.German"]).title,
+            "Spider-Man"
+        );
     }
 
     #[test]

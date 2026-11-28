@@ -258,6 +258,14 @@ impl Ddownload {
             }
             return Err(HostError::AuthFailed("wrong username or password".into()));
         }
+        // The login page assigned a backend (`srv`) and the session exists only there: pin it,
+        // or later requests land on backends that don't know the session.
+        if let Some(srv) = jar.iter().find(|c| c.starts_with("srv=")) {
+            self.backends
+                .lock()
+                .unwrap()
+                .insert(creds.account_id.clone(), srv.clone());
+        }
         let cookie = jar
             .into_iter()
             .filter(|c| c.starts_with("xfss=") || c.starts_with("login="))
