@@ -87,13 +87,19 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 
-async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method) -> ApiResult<()> {
+/// Marks a request authenticated by an API token rather than a web session. Some settings
+/// (hooks: shell commands) may only be changed from a session, so a leaked token isn't a shell.
+#[derive(Clone, Copy)]
+pub struct ViaToken;
+
+/// Returns whether the caller used an API token.
+async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method) -> ApiResult<bool> {
     if !state.config.auth.is_enabled() {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(token) = bearer(headers) {
         return match db::use_token(&state.db, &sha256_hex(token)).await? {
-            true => Ok(()),
+            true => Ok(true),
             false => Err(ApiError::Unauthorized),
         };
     }
@@ -106,12 +112,17 @@ async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method) ->
     if !method.is_safe() && !headers.contains_key(CSRF_HEADER) {
         return Err(ApiError::Forbidden("missing x-holsdir-csrf header"));
     }
-    Ok(())
+    Ok(false)
 }
 
-pub async fn require_auth(State(state): State<AppState>, req: Request, next: Next) -> Response {
+pub async fn require_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     match authenticate(&state, req.headers(), req.method()).await {
-        Ok(()) => next.run(req).await,
+        Ok(via_token) => {
+            if via_token {
+                req.extensions_mut().insert(ViaToken);
+            }
+            next.run(req).await
+        }
         Err(e) => e.into_response(),
     }
 }

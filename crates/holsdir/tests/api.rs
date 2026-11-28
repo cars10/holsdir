@@ -136,6 +136,27 @@ async fn setup_session_and_tokens() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
+
+    // Hooks run shell commands: a token can't change them, a session can.
+    let hooks = json!({"hooks": [{"event": "*", "command": "id", "enabled": true}]});
+    let mut req = json_req("PATCH", "/api/v1/settings", hooks.clone());
+    req.headers_mut()
+        .insert(header::AUTHORIZATION, bearer.parse().unwrap());
+    let (s, _, body) = send(&app, req).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+    // Resending unchanged hooks and changing other settings still works.
+    let mut req = json_req("PATCH", "/api/v1/settings", json!({"hooks": [], "max_retries": 4}));
+    req.headers_mut()
+        .insert(header::AUTHORIZATION, bearer.parse().unwrap());
+    assert_eq!(send(&app, req).await.0, StatusCode::OK);
+    let mut req = json_req("PATCH", "/api/v1/settings", hooks);
+    req.headers_mut()
+        .insert(header::COOKIE, cookie.parse().unwrap());
+    req.headers_mut()
+        .insert("x-holsdir-csrf", "1".parse().unwrap());
+    let (s, _, body) = send(&app, req).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+
     let (s, _, _) = send(
         &app,
         Request::delete(format!("/api/v1/tokens/{id}"))

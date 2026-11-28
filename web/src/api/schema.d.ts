@@ -437,7 +437,10 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Updates any subset of settings. Changes apply immediately. */
+        /**
+         * Updates any subset of settings. Changes apply immediately. `hooks` run shell commands, so
+         *     they can only be changed from a web UI session, not with an API token.
+         */
         patch: operations["patch_settings"];
         trace?: never;
     };

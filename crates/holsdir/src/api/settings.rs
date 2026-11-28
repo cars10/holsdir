@@ -2,14 +2,15 @@ use std::collections::BTreeMap;
 
 use crate::Settings;
 use crate::settings::HosterLimits;
-use axum::Json;
 use axum::extract::State;
+use axum::{Extension, Json};
 use serde_json::Value;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::api::error::{ApiError, ApiResult};
+use crate::api::auth::ViaToken;
 use crate::api::state::AppState;
 use crate::engine::EngineError;
 
@@ -56,11 +57,13 @@ pub struct SettingsPatch {
     hosters: Option<BTreeMap<String, HosterLimits>>,
 }
 
-/// Updates any subset of settings. Changes apply immediately.
+/// Updates any subset of settings. Changes apply immediately. `hooks` run shell commands, so
+/// they can only be changed from a web UI session, not with an API token.
 #[utoipa::path(patch, path = "/settings", tag = "settings", request_body = SettingsPatch,
     responses((status = 200, body = Settings), (status = 400, body = crate::api::error::ErrorBody)))]
 async fn patch_settings(
     State(state): State<AppState>,
+    via_token: Option<Extension<ViaToken>>,
     Json(patch): Json<Value>,
 ) -> ApiResult<Json<Settings>> {
     let Value::Object(patch) = patch else {
@@ -77,6 +80,12 @@ async fn patch_settings(
             for (key, value) in patch {
                 if !map.contains_key(&key) {
                     return Err(EngineError::Invalid(format!("unknown setting: {key}")));
+                }
+                // Resending the current hooks is fine, so scripts can PATCH a full settings object.
+                if key == "hooks" && via_token.is_some() && map[&key] != value {
+                    return Err(EngineError::Invalid(
+                        "hooks can only be changed when logged in to the web UI".into(),
+                    ));
                 }
                 map.insert(key, value);
             }

@@ -1203,7 +1203,7 @@
         "tags": [
           "settings"
         ],
-        "summary": "Updates any subset of settings. Changes apply immediately.",
+        "summary": "Updates any subset of settings. Changes apply immediately. `hooks` run shell commands, so\nthey can only be changed from a web UI session, not with an API token.",
         "operationId": "patch_settings",
         "requestBody": {
           "content": {
