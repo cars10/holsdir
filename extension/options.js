@@ -19,7 +19,7 @@ document.getElementById('form').addEventListener('submit', async (e) => {
     }
   }
   await chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: [1, 2], // 2: old jdcheck redirect from earlier versions
+    removeRuleIds: [1, 2],
     addRules: base
       ? [{
           id: 1,
@@ -29,6 +29,13 @@ document.getElementById('form').addEventListener('submit', async (e) => {
             // Without a list main_frame is left out, and many buttons post the form into a new tab.
             resourceTypes: ['main_frame', 'sub_frame', 'script', 'xmlhttprequest', 'other'],
           },
+        }, {
+          // jdcheck.js is answered by the injected script; blocked here so the page's CSP
+          // violation report (sent to the site) doesn't carry the holsdir address.
+          id: 2,
+          priority: 2,
+          action: { type: 'block' },
+          condition: { regexFilter: '^http://(127\\.0\\.0\\.1|localhost):9666/jdcheck\\.js', resourceTypes: ['script'] },
         }]
       : [],
   })
