@@ -45,6 +45,8 @@ export const useLive = defineStore('live', () => {
         const files = p.files.map((f) => (f.id === ev.file.id ? ev.file : f))
         packages.value.set(p.id, { ...p, files })
         if (ev.file.status !== 'downloading') progress.value.delete(ev.file.id)
+        // The server goes quiet when nothing runs, so the last total would otherwise stick.
+        if (!progress.value.size) totalSpeed.value = 0
         triggerRef(packages)
         break
       }

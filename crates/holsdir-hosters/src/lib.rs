@@ -26,7 +26,9 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new() -> Self {
-        Self::with_user_agent("Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0")
+        Self::with_user_agent(
+            "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
+        )
     }
 
     pub fn with_user_agent(ua: &str) -> Self {

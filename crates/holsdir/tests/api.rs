@@ -1,0 +1,409 @@
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use holsdir::api::AppState;
+use holsdir::{Config, Toggle};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+async fn app(auth: Toggle) -> (Router, AppState) {
+    let db = holsdir::db::connect_memory().await;
+    let downloads = std::env::temp_dir().join(format!("holsdir-api-test-{}", std::process::id()));
+    let vault = holsdir::db::vault::Vault::from_key(&[3; 32]);
+    let engine_cfg = holsdir::engine::EngineConfig::new(downloads, vault);
+    let engine = holsdir::engine::Engine::start(db.clone(), Default::default(), engine_cfg)
+        .await
+        .unwrap();
+    let config = Config {
+        auth,
+        ..Config::default()
+    };
+    let state = AppState::new(db, config, engine).await.unwrap();
+    (holsdir::api::router(state.clone()), state)
+}
+
+async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Option<String>, Value) {
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string());
+    let bytes = to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, cookie, body)
+}
+
+fn post(uri: &str, body: Value) -> Request<Body> {
+    Request::post(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn setup_session_and_tokens() {
+    let (app, state) = app(Toggle::Enabled).await;
+    let setup_token = state.setup_token.lock().unwrap().clone().unwrap();
+
+    // Protected routes reject anonymous callers.
+    let (s, _, _) = send(
+        &app,
+        Request::get("/api/v1/system").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Setup rejects a wrong token and a short password.
+    let (s, _, _) = send(
+        &app,
+        post(
+            "/api/v1/auth/setup",
+            json!({"setup_token": "x", "password": "longenough"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _, _) = send(
+        &app,
+        post(
+            "/api/v1/auth/setup",
+            json!({"setup_token": setup_token, "password": "short"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let (s, cookie, _) = send(
+        &app,
+        post(
+            "/api/v1/auth/setup",
+            json!({"setup_token": setup_token, "password": "correct horse"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let cookie = cookie.unwrap();
+
+    // Setup only works once.
+    let (s, _, _) = send(
+        &app,
+        post(
+            "/api/v1/auth/setup",
+            json!({"setup_token": setup_token, "password": "correct horse"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    // Session cookie works for reads.
+    let (s, _, body) = send(
+        &app,
+        Request::get("/api/v1/system")
+            .header(header::COOKIE, &cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["auth_enabled"], true);
+
+    // Cookie writes need the CSRF header.
+    let mut req = post("/api/v1/tokens", json!({"name": "script"}));
+    req.headers_mut()
+        .insert(header::COOKIE, cookie.parse().unwrap());
+    let (s, _, _) = send(&app, req).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    let mut req = post("/api/v1/tokens", json!({"name": "script"}));
+    req.headers_mut()
+        .insert(header::COOKIE, cookie.parse().unwrap());
+    req.headers_mut()
+        .insert("x-holsdir-csrf", "1".parse().unwrap());
+    let (s, _, body) = send(&app, req).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let token = body["token"].as_str().unwrap().to_string();
+    let id = body["id"].as_str().unwrap().to_string();
+
+    // Bearer token works without cookie or CSRF header, also for writes.
+    let bearer = format!("Bearer {token}");
+    let (s, _, _) = send(
+        &app,
+        Request::get("/api/v1/system")
+            .header(header::AUTHORIZATION, &bearer)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, _) = send(
+        &app,
+        Request::delete(format!("/api/v1/tokens/{id}"))
+            .header(header::AUTHORIZATION, &bearer)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // A revoked token stops working.
+    let (s, _, _) = send(
+        &app,
+        Request::get("/api/v1/system")
+            .header(header::AUTHORIZATION, &bearer)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Login with the wrong password fails; with the right one succeeds.
+    let (s, _, _) = send(
+        &app,
+        post("/api/v1/auth/login", json!({"password": "wrong password"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, new_cookie, _) = send(
+        &app,
+        post("/api/v1/auth/login", json!({"password": "correct horse"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let new_cookie = new_cookie.unwrap();
+
+    // Logout ends that session.
+    let mut req = post("/api/v1/auth/logout", json!({}));
+    req.headers_mut()
+        .insert(header::COOKIE, new_cookie.parse().unwrap());
+    send(&app, req).await;
+    let (s, _, _) = send(
+        &app,
+        Request::get("/api/v1/system")
+            .header(header::COOKIE, &new_cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn auth_disabled_allows_everything() {
+    let (app, state) = app(Toggle::Disabled).await;
+    assert!(state.setup_token.lock().unwrap().is_none());
+    let (s, _, body) = send(
+        &app,
+        Request::get("/api/v1/system").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["auth_enabled"], false);
+}
+
+#[tokio::test]
+async fn openapi_lists_all_routes() {
+    let paths: Vec<String> = holsdir::api::openapi().paths.paths.into_keys().collect();
+    for p in [
+        "/api/v1/auth/login",
+        "/api/v1/system",
+        "/api/v1/tokens",
+        "/api/v1/tokens/{id}",
+    ] {
+        assert!(paths.iter().any(|x| x == p), "missing {p} in {paths:?}");
+    }
+}
+
+fn json_req(method: &str, uri: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn packages_and_settings() {
+    let (app, _) = app(Toggle::Disabled).await;
+
+    // Links without a plugin are rejected, not added.
+    let (s, _, body) = send(
+        &app,
+        json_req("POST", "/api/v1/packages", json!({"urls": ["ftp://x/y"]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    assert_eq!(body["packages"].as_array().unwrap().len(), 0);
+    assert_eq!(body["rejected"].as_array().unwrap().len(), 1);
+
+    // Plain http links need no plugin: pasted text becomes a staged package.
+    // Port 9 (discard) refuses connections, so the file just retries in the background.
+    let text =
+        "part 1: http://127.0.0.1:9/a/Show.part1.rar\npart 2: http://127.0.0.1:9/a/Show.part2.rar";
+    let (s, _, body) = send(
+        &app,
+        json_req("POST", "/api/v1/packages", json!({"text": text})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let pkg = &body["packages"][0];
+    assert_eq!(pkg["name"], "Show");
+    assert_eq!(pkg["staged"], true);
+    assert_eq!(pkg["files"].as_array().unwrap().len(), 2);
+    let id = pkg["id"].as_str().unwrap().to_string();
+
+    // Ids are UUIDs; anything else is rejected before reaching the handler.
+    assert!(uuid::Uuid::parse_str(&id).is_ok());
+    let (s, _, _) = send(
+        &app,
+        Request::get("/api/v1/packages/42")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let confirm = || {
+        Request::post(format!("/api/v1/packages/{id}/confirm"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    assert_eq!(send(&app, confirm()).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(send(&app, confirm()).await.0, StatusCode::BAD_REQUEST);
+
+    let (s, _, body) = send(
+        &app,
+        json_req(
+            "PATCH",
+            &format!("/api/v1/packages/{id}"),
+            json!({"priority": 3}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["priority"], 3);
+
+    let (s, _, _) = send(
+        &app,
+        Request::post(format!("/api/v1/packages/{id}/pause"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, _, body) = send(
+        &app,
+        Request::get(format!("/api/v1/packages/{id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        body["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["status"] == "paused"),
+        "{body}"
+    );
+
+    let (s, _, _) = send(
+        &app,
+        Request::delete(format!("/api/v1/packages/{id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _, _) = send(
+        &app,
+        Request::get(format!("/api/v1/packages/{id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (s, _, _) = send(
+        &app,
+        json_req("PATCH", "/api/v1/settings", json!({"bogus": 1})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _, _) = send(
+        &app,
+        json_req(
+            "PATCH",
+            "/api/v1/settings",
+            json!({"max_parallel_downloads": 0}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _, body) = send(
+        &app,
+        json_req(
+            "PATCH",
+            "/api/v1/settings",
+            json!({"speed_limit_kib": 1024}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["speed_limit_kib"], 1024);
+    assert_eq!(body["max_parallel_downloads"], 3);
+}
+
+#[tokio::test]
+async fn services_and_account_validation() {
+    let (app, _) = app(Toggle::Disabled).await;
+    let (s, _, body) = send(
+        &app,
+        Request::get("/api/v1/services")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let ids: Vec<&str> = body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["1fichier", "ddownload"]);
+
+    let (s, _, _) = send(
+        &app,
+        json_req(
+            "POST",
+            "/api/v1/accounts",
+            json!({"service": "nope", "secret": "x"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _, body) = send(
+        &app,
+        json_req(
+            "POST",
+            "/api/v1/accounts",
+            json!({"service": "1fichier", "secret": " "}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "API key is required");
+    let (s, _, body) = send(
+        &app,
+        json_req(
+            "POST",
+            "/api/v1/accounts",
+            json!({"service": "ddownload", "secret": "pw"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "Username is required");
+}

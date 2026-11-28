@@ -1,0 +1,287 @@
+//! Account management and periodic account checks.
+
+use std::sync::Weak;
+use std::time::Duration;
+
+use crate::db::accounts::{self as acc, Account, AccountStatus, AccountUpdate, CheckResult};
+use holsdir_hosters::{AccountInfo, HostError, ServiceKind};
+use serde::Deserialize;
+use utoipa::ToSchema;
+
+use crate::engine::{Engine, EngineError, Inner};
+
+/// Accounts are re-checked when their last check is older than this.
+const RECHECK_AFTER: i64 = 6 * 3600;
+
+#[derive(Deserialize, ToSchema)]
+pub struct AccountInput {
+    /// Service id from `GET /services`, e.g. "1fichier" or "ddownload".
+    pub service: String,
+    #[serde(default)]
+    pub login: String,
+    /// Password, API key or token, depending on the service.
+    pub secret: String,
+    #[serde(default)]
+    pub priority: i64,
+}
+
+#[derive(Deserialize, ToSchema, Default)]
+pub struct AccountPatch {
+    pub login: Option<String>,
+    pub secret: Option<String>,
+    pub enabled: Option<bool>,
+    pub priority: Option<i64>,
+}
+
+impl Engine {
+    pub async fn accounts(&self) -> Result<Vec<Account>, EngineError> {
+        Ok(acc::list(&self.inner.db).await?)
+    }
+
+    /// Adds an account and checks it right away, so the caller sees whether it works.
+    pub async fn add_account(&self, input: AccountInput) -> Result<Account, EngineError> {
+        let e = &self.inner;
+        let info = e
+            .registry
+            .services()
+            .into_iter()
+            .find(|s| s.id == input.service && s.id != "direct")
+            .ok_or_else(|| EngineError::Invalid(format!("unknown service: {}", input.service)))?;
+        if input.secret.trim().is_empty() {
+            return Err(EngineError::Invalid(format!(
+                "{} is required",
+                info.secret_label
+            )));
+        }
+        if info.login_label.is_some() && input.login.trim().is_empty() {
+            return Err(EngineError::Invalid(format!(
+                "{} is required",
+                info.login_label.unwrap_or("login")
+            )));
+        }
+        let enc = e.vault.encrypt(input.secret.trim());
+        let id = acc::create(
+            &e.db,
+            &input.service,
+            input.login.trim(),
+            &enc,
+            input.priority,
+        )
+        .await?;
+        check(e, &id).await?;
+        e.wake();
+        self.account(&id).await
+    }
+
+    pub async fn account(&self, id: &str) -> Result<Account, EngineError> {
+        acc::get(&self.inner.db, id)
+            .await?
+            .ok_or(EngineError::NotFound)
+    }
+
+    pub async fn update_account(
+        &self,
+        id: &str,
+        patch: AccountPatch,
+    ) -> Result<Account, EngineError> {
+        let e = &self.inner;
+        let enc = patch
+            .secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| e.vault.encrypt(s));
+        let creds_changed = patch.login.is_some() || enc.is_some();
+        let update = AccountUpdate {
+            login: patch.login.as_deref().map(str::trim),
+            secret_enc: enc.as_deref(),
+            enabled: patch.enabled,
+            priority: patch.priority,
+        };
+        if !acc::update(&e.db, id, update).await? {
+            return Err(EngineError::NotFound);
+        }
+        if creds_changed {
+            check(e, id).await?;
+        }
+        e.wake();
+        self.account(id).await
+    }
+
+    pub async fn remove_account(&self, id: &str) -> Result<(), EngineError> {
+        if !acc::delete(&self.inner.db, id).await? {
+            return Err(EngineError::NotFound);
+        }
+        Ok(())
+    }
+
+    pub async fn check_account(&self, id: &str) -> Result<Account, EngineError> {
+        self.account(id).await?;
+        check(&self.inner, id).await?;
+        self.inner.wake();
+        self.account(id).await
+    }
+}
+
+/// Logs in with the account and stores what the service reports.
+pub(crate) async fn check(e: &Inner, id: &str) -> sqlx::Result<()> {
+    let Some(a) = acc::get(&e.db, id).await? else {
+        return Ok(());
+    };
+    let Some(enc) = acc::secret(&e.db, id).await? else {
+        return Ok(());
+    };
+    let secret = match e.vault.decrypt(&enc) {
+        Ok(s) => s,
+        Err(err) => return acc::set_invalid(&e.db, id, &err.to_string()).await,
+    };
+    let creds = holsdir_hosters::Credentials {
+        account_id: id.to_string(),
+        login: a.login.clone(),
+        secret,
+    };
+    // Hand the plugin what it saved for this account (e.g. an API token).
+    let hoster = e.registry.hoster(&a.service);
+    let saved = acc::plugin_state(&e.db, id)
+        .await?
+        .and_then(|enc| e.vault.decrypt(&enc).ok());
+    if let Some(h) = &hoster {
+        h.restore_state(id, saved.as_deref());
+    }
+    let kind = e
+        .registry
+        .services()
+        .into_iter()
+        .find(|s| s.id == a.service)
+        .map(|s| s.kind);
+    let fut = async {
+        match kind {
+            Some(ServiceKind::Debrid) => {
+                e.registry
+                    .debrid(&a.service)
+                    .unwrap()
+                    .account_info(&e.ctx, &creds)
+                    .await
+            }
+            Some(ServiceKind::Hoster) => {
+                e.registry
+                    .hoster(&a.service)
+                    .unwrap()
+                    .account_info(&e.ctx, &creds)
+                    .await
+            }
+            None => Err(HostError::PluginBroken(format!(
+                "no plugin for {}",
+                a.service
+            ))),
+        }
+    };
+    let result = tokio::time::timeout(Duration::from_secs(45), fut)
+        .await
+        .unwrap_or_else(|_| Err(HostError::Temporary("account check timed out".into())));
+    if let Some(h) = &hoster {
+        let state = h.state(id);
+        if state != saved {
+            let enc = state.map(|s| e.vault.encrypt(&s));
+            acc::set_plugin_state(&e.db, id, enc.as_deref()).await?;
+        }
+    }
+    let now = crate::db::now();
+    let (status, message, unavailable_until, info) = match result {
+        Ok(info) if info.premium => (AccountStatus::Ok, None, None, info),
+        Ok(info) => (
+            AccountStatus::Expired,
+            Some("no active premium".to_string()),
+            None,
+            info,
+        ),
+        Err(HostError::AuthFailed(msg)) => (AccountStatus::Invalid, Some(msg), None, previous(&a)),
+        Err(HostError::AccountUnavailable { secs, reason }) => (
+            AccountStatus::Unavailable,
+            Some(reason),
+            Some(now + secs as i64),
+            previous(&a),
+        ),
+        // Network trouble etc.: keep the old status, report the problem.
+        Err(err) => (
+            a.status,
+            Some(format!("check failed: {err}")),
+            a.unavailable_until,
+            previous(&a),
+        ),
+    };
+    acc::set_state(
+        &e.db,
+        id,
+        CheckResult {
+            status,
+            message: message.as_deref(),
+            premium: info.premium,
+            expires_at: info.expires_at,
+            traffic_left: info.traffic_left,
+            unavailable_until,
+        },
+    )
+    .await?;
+    if status == AccountStatus::Ok && a.status != AccountStatus::Ok {
+        retry_account_failures(e, &a.service, kind == Some(ServiceKind::Debrid)).await?;
+    }
+    Ok(())
+}
+
+/// An account works (again): restarts files that failed or wait because no account worked.
+/// A debrid account may serve any hoster, so it restarts them all; extra ones just fail again.
+async fn retry_account_failures(e: &Inner, service: &str, debrid: bool) -> sqlx::Result<()> {
+    let mut n = 0;
+    for f in crate::db::packages::failed_or_waiting_files(&e.db).await? {
+        if (debrid || f.hoster == service)
+            && f.error
+                .as_deref()
+                .is_some_and(crate::engine::router::account_error)
+        {
+            crate::db::packages::requeue_file(&e.db, &f.id).await?;
+            e.emit_file(&f.id).await;
+            n += 1;
+        }
+    }
+    if n > 0 {
+        e.log(
+            None,
+            "info",
+            &format!("{service} account works again: restarted {n} file(s)"),
+        )
+        .await;
+        e.wake();
+    }
+    Ok(())
+}
+
+fn previous(a: &Account) -> AccountInfo {
+    AccountInfo {
+        premium: a.premium,
+        expires_at: a.expires_at,
+        traffic_left: a.traffic_left,
+    }
+}
+
+/// Re-checks stale accounts every few minutes until the engine is dropped.
+pub(crate) async fn check_loop(engine: Weak<Inner>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+        let Some(e) = engine.upgrade() else { return };
+        let stale = acc::list(&e.db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| {
+                a.enabled
+                    && a.checked_at
+                        .is_none_or(|t| crate::db::now() - t > RECHECK_AFTER)
+            });
+        for a in stale {
+            if let Err(err) = check(&e, &a.id).await {
+                tracing::warn!(account = a.id, "account check: {err}");
+            }
+        }
+    }
+}

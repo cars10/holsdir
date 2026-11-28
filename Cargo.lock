@@ -842,33 +842,22 @@ name = "holsdir"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
- "clap",
- "holsdir-api",
- "holsdir-core",
- "holsdir-db",
- "holsdir-engine",
- "mime_guess",
- "rust-embed",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "holsdir-api"
-version = "0.1.0"
-dependencies = [
  "argon2",
+ "async-trait",
  "axum",
+ "bytes",
+ "chacha20poly1305",
+ "clap",
+ "figment",
  "futures-util",
  "hex",
- "holsdir-core",
- "holsdir-db",
- "holsdir-engine",
  "holsdir-hosters",
+ "mime_guess",
+ "percent-encoding",
  "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "rust-embed",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -878,66 +867,12 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "tracing-subscriber",
+ "url",
  "utoipa",
  "utoipa-axum",
  "utoipa-scalar",
  "uuid",
-]
-
-[[package]]
-name = "holsdir-core"
-version = "0.1.0"
-dependencies = [
- "figment",
- "serde",
- "sqlx",
- "tokio",
- "utoipa",
- "uuid",
-]
-
-[[package]]
-name = "holsdir-db"
-version = "0.1.0"
-dependencies = [
- "chacha20poly1305",
- "hex",
- "holsdir-core",
- "rand 0.9.5",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror",
- "tokio",
- "utoipa",
- "uuid",
-]
-
-[[package]]
-name = "holsdir-engine"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "bytes",
- "futures-util",
- "holsdir-core",
- "holsdir-db",
- "holsdir-hosters",
- "percent-encoding",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "sqlx",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
- "url",
- "utoipa",
 ]
 
 [[package]]

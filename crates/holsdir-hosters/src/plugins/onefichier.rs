@@ -226,7 +226,9 @@ impl OneFichier {
                 .send()
                 .await?;
         }
-        Err(HostError::PluginBroken("1fichier: free download link not found".into()))
+        Err(HostError::PluginBroken(
+            "1fichier: free download link not found".into(),
+        ))
     }
 }
 
@@ -262,7 +264,9 @@ fn check_page_errors(page: &str) -> HostResult<()> {
             reason: "1fichier rate limit".into(),
         });
     }
-    if lower.contains("access to this file is protected") || lower.contains("this file is protected") {
+    if lower.contains("access to this file is protected")
+        || lower.contains("this file is protected")
+    {
         return Err(HostError::PremiumRequired);
     }
     if lower.contains("software error:") || lower.contains("can't connect db") {

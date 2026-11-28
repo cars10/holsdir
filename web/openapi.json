@@ -770,6 +770,51 @@
         }
       }
     },
+    "/api/v1/packages/{id}/redownload": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Deletes the package's files and downloads everything again from scratch.",
+        "operationId": "redownload_package",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/packages/{id}/resume": {
       "post": {
         "tags": [

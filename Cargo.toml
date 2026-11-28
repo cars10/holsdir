@@ -9,10 +9,6 @@ license = "AGPL-3.0-only"
 rust-version = "1.85"
 
 [workspace.dependencies]
-holsdir-core = { path = "crates/holsdir-core" }
-holsdir-db = { path = "crates/holsdir-db" }
-holsdir-api = { path = "crates/holsdir-api" }
-holsdir-engine = { path = "crates/holsdir-engine" }
 holsdir-hosters = { path = "crates/holsdir-hosters" }
 
 aes = "0.8"

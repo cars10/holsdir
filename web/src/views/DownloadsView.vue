@@ -30,8 +30,8 @@ const tabs = [
     <button
       v-for="t in tabs"
       :key="t.key"
-      class="inline-flex h-[30px] items-center gap-1.5 rounded-lg border px-3 font-medium"
-      :class="filter === t.key ? 'border-line-2 bg-panel text-text shadow-sm' : 'border-line bg-panel text-muted'"
+      class="inline-flex h-[30px] items-center gap-1.5 rounded-md border px-3 font-medium transition-colors"
+      :class="filter === t.key ? 'border-accent/50 bg-accent/10 text-accent' : 'border-line bg-panel text-muted hover:text-text'"
       @click="filter = t.key"
     >
       {{ t.label }} <span class="num text-[11px] text-faint">{{ groups[t.key].length }}</span>
@@ -41,7 +41,7 @@ const tabs = [
   </div>
 
   <div class="card overflow-hidden">
-    <div class="hidden h-[38px] grid-cols-[minmax(0,1fr)_150px_180px_160px_90px_70px_120px] items-center gap-4 border-b border-line bg-panel-2 px-4 text-[11.5px] font-semibold tracking-wide text-faint uppercase md:grid">
+    <div class="hidden h-[38px] grid-cols-[minmax(0,1fr)_150px_180px_160px_90px_70px_120px] items-center gap-4 border-b border-line bg-panel-2 px-4 caps md:grid">
       <span class="pl-6">Package</span><span>Status</span><span>Progress</span><span class="text-right">Size</span><span class="text-right">Speed</span><span class="text-right">ETA</span><span />
     </div>
     <PackageRow v-for="p in shown" :key="p.id" :pkg="p" />

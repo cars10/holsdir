@@ -1,0 +1,328 @@
+mod support;
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use holsdir::Settings;
+use holsdir::db::vault::Vault;
+use holsdir::engine::{Engine, EngineConfig, Intake};
+use holsdir::events::{Bus, Event};
+use holsdir::model::{FileStatus, PackageView};
+use holsdir_hosters::Registry;
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
+use support::server;
+
+const MB: u64 = 1 << 20;
+
+struct Env {
+    dir: PathBuf,
+    db: SqlitePool,
+}
+
+impl Env {
+    async fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("holsdir-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db = holsdir::db::connect(&dir.join("data")).await.unwrap();
+        Self { dir, db }
+    }
+
+    fn downloads(&self) -> PathBuf {
+        self.dir.join("downloads")
+    }
+
+    /// An engine with the built-in plugins.
+    async fn engine(&self) -> Engine {
+        self.engine_with(holsdir_hosters::registry(), "").await
+    }
+
+    async fn engine_with(&self, registry: Registry, dlc_service: &str) -> Engine {
+        let mut cfg = EngineConfig::new(self.downloads(), Vault::from_key(&[1; 32]));
+        cfg.registry = registry;
+        cfg.dlc_service = dlc_service.into();
+        Engine::start(self.db.clone(), Bus::new(), cfg)
+            .await
+            .unwrap()
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn add(engine: &Engine, url: String) -> PackageView {
+    let res = engine
+        .add_links(Intake {
+            urls: vec![url],
+            autostart: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(res.rejected.is_empty(), "{:?}", res.rejected);
+    res.packages.into_iter().next().unwrap()
+}
+
+async fn wait_for(
+    engine: &Engine,
+    id: &str,
+    secs: u64,
+    done: impl Fn(&PackageView) -> bool,
+) -> PackageView {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        let p = engine.package(id).await.unwrap();
+        if done(&p) {
+            return p;
+        }
+        assert!(Instant::now() < deadline, "timed out; state: {:?}", p.files);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Waits for a live progress event showing at least `min` bytes (the DB is only updated every few seconds).
+async fn wait_progress(rx: &mut tokio::sync::broadcast::Receiver<Event>, min: u64) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let ev = tokio::time::timeout_at(deadline.into(), rx.recv())
+            .await
+            .expect("no progress")
+            .unwrap();
+        if let Event::Progress(p) = ev
+            && p.files.iter().any(|f| f.bytes_done as u64 >= min)
+        {
+            return;
+        }
+    }
+}
+
+fn finished(p: &PackageView) -> bool {
+    p.finished_at.is_some()
+}
+
+fn assert_content(path: PathBuf, size: u64) {
+    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(data.len() as u64, size);
+    assert_eq!(
+        Sha256::digest(&data),
+        Sha256::digest(server::pattern(0..size)),
+        "content mismatch"
+    );
+}
+
+#[tokio::test]
+async fn ranged_multi_connection_download() {
+    let env = Env::new("ranged").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let size = 20 * MB + 123;
+    let p = add(&engine, format!("http://{addr}/file/{size}/data.part1.rar")).await;
+    assert_eq!(p.name, "data");
+
+    let p = wait_for(&engine, &p.id, 30, finished).await;
+    let f = &p.files[0];
+    assert_eq!(f.status, FileStatus::Done);
+    assert_eq!(f.size, Some(size as i64));
+    assert!(f.resumable);
+    assert_content(env.downloads().join("data").join("data.part1.rar"), size);
+    assert!(!env.downloads().join(".incomplete").join("data").exists());
+}
+
+#[tokio::test]
+async fn no_range_server_streams_whole_file() {
+    let env = Env::new("norange").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let size = 3 * MB + 7;
+    let p = add(
+        &engine,
+        format!("http://{addr}/file/{size}/plain.bin?norange=1"),
+    )
+    .await;
+    let p = wait_for(&engine, &p.id, 30, finished).await;
+    assert!(!p.files[0].resumable);
+    assert_content(env.downloads().join("plain").join("plain.bin"), size);
+}
+
+#[tokio::test]
+async fn dropped_connection_is_retried() {
+    let env = Env::new("drop").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let size = 12 * MB;
+    let p = add(
+        &engine,
+        format!("http://{addr}/file/{size}/flaky.bin?drop=100000"),
+    )
+    .await;
+    let p = wait_for(&engine, &p.id, 30, finished).await;
+    assert_eq!(
+        p.files[0].retries, 0,
+        "chunk-level retry should absorb a single drop"
+    );
+    assert_content(env.downloads().join("flaky").join("flaky.bin"), size);
+}
+
+#[tokio::test]
+async fn missing_file_goes_offline() {
+    let env = Env::new("offline").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let p = add(
+        &engine,
+        format!("http://{addr}/file/10/gone.bin?status=404"),
+    )
+    .await;
+    let p = wait_for(&engine, &p.id, 10, |p| {
+        p.files[0].status == FileStatus::Offline
+    })
+    .await;
+    assert!(p.files[0].error.as_deref().unwrap().contains("404"));
+}
+
+#[tokio::test]
+async fn resumes_after_restart() {
+    let env = Env::new("resume").await;
+    let (addr, stats) = server::spawn().await;
+    let size = 24 * MB;
+    // ~3 MB/s per connection, 4 connections: about two seconds in total.
+    let url = format!("http://{addr}/file/{size}/big.bin?rate=3000000");
+
+    let engine = env.engine().await;
+    let mut rx = engine.bus().subscribe();
+    let p = add(&engine, url).await;
+    wait_progress(&mut rx, 4 * MB).await;
+    engine.shutdown().await;
+
+    let paused = engine.package(&p.id).await.unwrap();
+    let saved = paused.files[0].bytes_done as u64;
+    assert_eq!(paused.files[0].status, FileStatus::Queued);
+    assert!(saved > MB && saved < size, "saved {saved}");
+    let served_before = stats.bytes_served.load(Ordering::Relaxed);
+
+    let engine = env.engine().await;
+    wait_for(&engine, &p.id, 60, finished).await;
+    assert_content(env.downloads().join("big").join("big.bin"), size);
+    // The second run fetched only what was missing (plus in-flight bytes that hadn't been written).
+    let refetched = stats.bytes_served.load(Ordering::Relaxed) - served_before;
+    assert!(
+        refetched < size - saved + 4 * MB,
+        "refetched {refetched} of {size}, saved {saved}"
+    );
+}
+
+#[tokio::test]
+async fn speed_limit_applies() {
+    let env = Env::new("limit").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    engine
+        .update_settings(Settings {
+            speed_limit_kib: 2048,
+            ..engine.settings()
+        })
+        .await
+        .unwrap();
+    let size = 6 * MB;
+    let start = Instant::now();
+    let p = add(&engine, format!("http://{addr}/file/{size}/slow.bin")).await;
+    wait_for(&engine, &p.id, 30, finished).await;
+    let secs = start.elapsed().as_secs_f64();
+    // 6 MiB at 2 MiB/s, minus a small initial burst.
+    assert!(secs > 2.3, "finished in {secs:.2}s despite the limit");
+}
+
+#[tokio::test]
+async fn pause_resume_and_remove() {
+    let env = Env::new("pause").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let size = 16 * MB;
+    let mut rx = engine.bus().subscribe();
+    let p = add(
+        &engine,
+        format!("http://{addr}/file/{size}/p.bin?rate=2000000"),
+    )
+    .await;
+    wait_progress(&mut rx, MB).await;
+
+    engine.pause_package(&p.id).await.unwrap();
+    let paused = engine.package(&p.id).await.unwrap();
+    assert_eq!(paused.files[0].status, FileStatus::Paused);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        engine.package(&p.id).await.unwrap().files[0].status,
+        FileStatus::Paused
+    );
+
+    engine.resume_package(&p.id).await.unwrap();
+    wait_for(&engine, &p.id, 30, |p| {
+        p.files[0].status == FileStatus::Downloading
+    })
+    .await;
+    engine.remove_package(&p.id, true).await.unwrap();
+    assert!(engine.package(&p.id).await.is_err());
+    assert!(!env.downloads().join(".incomplete").join("p").exists());
+}
+
+#[tokio::test]
+async fn parallel_limit_holds() {
+    let env = Env::new("parallel").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    engine
+        .update_settings(Settings {
+            max_parallel_downloads: 2,
+            ..engine.settings()
+        })
+        .await
+        .unwrap();
+    let mut ids: Vec<String> = Vec::new();
+    for i in 0..4 {
+        ids.push(
+            add(
+                &engine,
+                format!("http://{addr}/file/{}/f{i}.bin?rate=2000000", 4 * MB),
+            )
+            .await
+            .id,
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let running = engine
+        .packages()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|p| p.files[0].status == FileStatus::Downloading)
+        .count();
+    assert_eq!(running, 2);
+    for id in &ids {
+        wait_for(&engine, id, 60, finished).await;
+    }
+}
+
+#[tokio::test]
+async fn redownload_finished_package() {
+    let env = Env::new("redownload").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let size = 2 * MB;
+    let p = add(&engine, format!("http://{addr}/file/{size}/again.bin")).await;
+    wait_for(&engine, &p.id, 30, finished).await;
+    let path = env.downloads().join("again").join("again.bin");
+    std::fs::write(&path, b"corrupted").unwrap();
+
+    engine.redownload_package(&p.id).await.unwrap();
+    let reset = engine.package(&p.id).await.unwrap();
+    assert!(reset.finished_at.is_none());
+    assert!(!path.exists(), "old files should be deleted");
+
+    let p = wait_for(&engine, &p.id, 30, finished).await;
+    assert_eq!(p.files[0].status, FileStatus::Done);
+    assert_content(path, size);
+}

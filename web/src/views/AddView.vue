@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import Icon from '../components/Icon.vue'
 import { bytes } from '../format'
 import { useLive } from '../stores/live'
+import { dragging, incoming } from '../intake'
 
 const live = useLive()
 const text = ref('')
@@ -13,7 +14,6 @@ const autostart = ref(false)
 const error = ref<string | null>(null)
 const busy = ref(false)
 const rejected = ref<Schemas['Rejected'][]>([])
-const dragging = ref(false)
 
 // Mirrors the server's extraction so the count updates while typing.
 const urls = computed(() => [...new Set(text.value.match(/https?:\/\/[^\s"'<>[\]]+/g) ?? [])])
@@ -39,6 +39,10 @@ async function submit() {
 }
 
 async function importDlc(file: File) {
+  if (!file.name.toLowerCase().endsWith('.dlc')) {
+    error.value = `${file.name} is not a .dlc container`
+    return
+  }
   busy.value = true
   error.value = null
   const { data, error: err } = await api.POST('/api/v1/containers/dlc', {
@@ -49,11 +53,17 @@ async function importDlc(file: File) {
   else done(data)
 }
 
-function onDrop(e: DragEvent) {
-  dragging.value = false
-  const file = e.dataTransfer?.files[0]
-  if (file) importDlc(file)
-}
+// Pasted or dropped anywhere in the app (see intake.ts).
+watch(
+  incoming,
+  (v) => {
+    if (!v) return
+    incoming.value = null
+    if (v.file) importDlc(v.file)
+    else if (v.text) text.value = text.value.trim() ? `${text.value.trimEnd()}\n${v.text}` : v.text
+  },
+  { immediate: true },
+)
 
 function onPick(e: Event) {
   const file = (e.target as HTMLInputElement).files?.[0]
@@ -93,14 +103,11 @@ function onlineDot(online: boolean | null | undefined) {
         <label
           class="flex cursor-pointer items-center gap-3 rounded-xl border-[1.5px] border-dashed p-4 text-muted"
           :class="dragging ? 'border-accent bg-accent/5' : 'border-line-2'"
-          @dragover.prevent="dragging = true"
-          @dragleave="dragging = false"
-          @drop.prevent="onDrop"
         >
           <span class="grid size-10 place-items-center rounded-[10px] bg-violet/12 text-violet"><Icon name="logs" :size="18" /></span>
           <span>
-            <span class="block font-medium text-text">Drop a .dlc container</span>
-            <span class="block text-xs">or click to choose · key exchange via JDownloader's service</span>
+            <span class="block font-medium text-text">Drop a .dlc container anywhere</span>
+            <span class="block text-xs">or click to choose · paste links anywhere · key exchange via JDownloader's service</span>
           </span>
           <input type="file" accept=".dlc" class="hidden" @change="onPick" />
         </label>

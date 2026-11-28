@@ -14,6 +14,10 @@ const secret = ref('')
 const error = ref<string | null>(null)
 const busy = ref(false)
 const checking = ref<string | null>(null)
+// Inline edit: one account at a time. An empty secret keeps the stored one.
+const editing = ref<string | null>(null)
+const edit = ref({ login: '', secret: '' })
+const editError = ref<string | null>(null)
 
 const selected = computed(() => services.value.find((s) => s.id === service.value))
 const nameOf = (id: string) => services.value.find((s) => s.id === id)?.name ?? id
@@ -39,6 +43,31 @@ async function add() {
   login.value = ''
   secret.value = ''
   if (data.status === 'invalid') error.value = `Added, but the login failed: ${data.status_message ?? ''}`
+  await load()
+}
+
+function startEdit(a: Account) {
+  editing.value = a.id
+  edit.value = { login: a.login, secret: '' }
+  editError.value = null
+}
+
+async function save(a: Account) {
+  busy.value = true
+  editError.value = null
+  const login = edit.value.login.trim()
+  const { data, error: err } = await api.PATCH('/api/v1/accounts/{id}', {
+    params: { path: { id: a.id } },
+    body: { login: login !== a.login ? login : null, secret: edit.value.secret || null },
+  })
+  busy.value = false
+  if (err) {
+    editError.value = errorMessage(err)
+    return
+  }
+  // The server re-checks the login when credentials change; keep the form open if it failed.
+  if (data.status === 'invalid') editError.value = `Saved, but the login failed: ${data.status_message ?? ''}`
+  else editing.value = null
   await load()
 }
 
@@ -110,7 +139,8 @@ onMounted(load)
 
   <div class="card max-w-3xl">
     <div class="px-4 pt-4 pb-3 font-semibold">Accounts</div>
-    <div v-for="a in accounts" :key="a.id" class="flex items-center gap-3 border-t border-line px-4 py-3" :class="a.enabled ? '' : 'opacity-50'">
+    <template v-for="a in accounts" :key="a.id">
+    <div class="flex items-center gap-3 border-t border-line px-4 py-3" :class="a.enabled ? '' : 'opacity-50'">
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2">
           <span class="font-semibold">{{ nameOf(a.service) }}</span>
@@ -120,9 +150,28 @@ onMounted(load)
         <div class="truncate text-xs text-muted">{{ detail(a) }}</div>
       </div>
       <button class="btn h-[30px] px-2.5" :disabled="checking === a.id" @click="check(a.id)">{{ checking === a.id ? '…' : 'Check' }}</button>
+      <button class="btn h-[30px] px-2.5" :aria-expanded="editing === a.id" @click="editing === a.id ? (editing = null) : startEdit(a)">Edit</button>
       <button class="btn h-[30px] px-2.5" @click="toggle(a)">{{ a.enabled ? 'Disable' : 'Enable' }}</button>
       <button class="btn h-[30px] px-2 text-muted" :aria-label="`Remove ${a.login}`" @click="remove(a.id)"><Icon name="trash" :size="14" /></button>
     </div>
+    <form v-if="editing === a.id" class="border-t border-line bg-panel-2 px-4 py-3" @submit.prevent="save(a)">
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div v-if="services.find((s) => s.id === a.service)?.login_label">
+          <label class="label" :for="`login-${a.id}`">{{ services.find((s) => s.id === a.service)?.login_label }}</label>
+          <input :id="`login-${a.id}`" v-model="edit.login" class="input" autocomplete="off" />
+        </div>
+        <div>
+          <label class="label" :for="`secret-${a.id}`">New {{ (services.find((s) => s.id === a.service)?.secret_label ?? 'secret').toLowerCase() }}</label>
+          <input :id="`secret-${a.id}`" v-model="edit.secret" type="password" class="input num" autocomplete="new-password" placeholder="leave empty to keep" />
+        </div>
+      </div>
+      <div class="mt-3 flex items-center gap-2">
+        <button class="btn btn-primary h-[30px]" :disabled="busy || (!edit.secret && edit.login.trim() === a.login)">{{ busy ? 'Checking…' : 'Save' }}</button>
+        <button type="button" class="btn h-[30px]" @click="editing = null">Cancel</button>
+        <span v-if="editError" class="text-xs text-red" role="alert">{{ editError }}</span>
+      </div>
+    </form>
+    </template>
     <div v-if="!accounts.length" class="border-t border-line px-4 py-8 text-center text-muted">No accounts yet.</div>
   </div>
 </template>

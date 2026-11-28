@@ -2,42 +2,46 @@
 @import '@fontsource-variable/inter';
 @import '@fontsource/jetbrains-mono/400.css';
 @import '@fontsource/jetbrains-mono/500.css';
+@import '@fontsource/silkscreen/400.css';
+@import '@fontsource/silkscreen/700.css';
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
 /* Design tokens (see docs/mockups). Components use the Tailwind names from @theme below. */
 :root,
 [data-theme='light'] {
-  --bg: #f6f7f9;
+  --bg: #eef0f4;
   --panel: #ffffff;
-  --panel-2: #f9fafb;
-  --line: #e7e9ee;
-  --line-2: #dcdfe5;
-  --text: #0f1216;
-  --muted: #5f6672;
-  --faint: #9aa1ab;
-  --accent: #0fb488;
+  --panel-2: #f5f6f9;
+  --line: #dfe2e8;
+  --line-2: #cdd2db;
+  --text: #0d1117;
+  --muted: #576070;
+  --faint: #939bab;
+  --accent: #0a9f76;
   --accent-ink: #ffffff;
-  --blue: #2f6fe0;
-  --amber: #c27c0e;
-  --red: #d64545;
-  --violet: #7a5af0;
+  --blue: #2563eb;
+  --amber: #b86e00;
+  --red: #d63a3a;
+  --violet: #7048e8;
+  --glow: transparent;
 }
 [data-theme='dark'] {
-  --bg: #0a0b0d;
-  --panel: #111317;
-  --panel-2: #16191e;
-  --line: #22262d;
-  --line-2: #2c313a;
-  --text: #e8eaed;
-  --muted: #8b929c;
-  --faint: #5b626c;
+  --bg: #07090c;
+  --panel: #0d1117;
+  --panel-2: #131922;
+  --line: #1c2430;
+  --line-2: #283241;
+  --text: #e6edf3;
+  --muted: #a3afbe;
+  --faint: #75818f;
   --accent: #3ee6b5;
-  --accent-ink: #04130e;
-  --blue: #6aa7ff;
+  --accent-ink: #03140e;
+  --blue: #58a6ff;
   --amber: #f5b445;
   --red: #ff6b6b;
   --violet: #a78bfa;
+  --glow: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 @theme inline {
@@ -57,6 +61,7 @@
   --color-violet: var(--violet);
   --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --font-pixel: 'Silkscreen', var(--font-mono);
 }
 
 html,
@@ -67,23 +72,74 @@ body {
   font-size: 13px;
   -webkit-font-smoothing: antialiased;
 }
+[data-theme='dark'] body {
+  /* Faint dot grid: a bit of terminal texture without hurting legibility. */
+  background-image: radial-gradient(color-mix(in srgb, var(--line-2) 55%, transparent) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+.pixel {
+  font-family: var(--font-pixel);
+  /* Silkscreen sits on an 8px grid: use it at 16, 24 or 32px only, never for small text. */
+  letter-spacing: 0.02em;
+}
+.glow {
+  text-shadow: 0 0 12px var(--glow);
+}
+/* Animated stripes on active progress bars, Steam-style. */
+.stripes {
+  background-image: linear-gradient(135deg, rgb(255 255 255 / 0.18) 25%, transparent 25% 50%, rgb(255 255 255 / 0.18) 50% 75%, transparent 75%);
+  background-size: 14px 14px;
+  animation: stripes 0.8s linear infinite;
+}
+@keyframes stripes {
+  to {
+    background-position: 14px 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stripes {
+    animation: none;
+  }
+}
 .num {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
+/* Tailwind v4 dropped the pointer cursor on buttons; restore it for everything clickable. */
+@layer base {
+  button:not(:disabled),
+  [role='button'],
+  a[href],
+  select,
+  summary,
+  input[type='checkbox'],
+  input[type='radio'],
+  input[type='file'],
+  label:has(input[type='checkbox'], input[type='radio'], input[type='file']) {
+    cursor: pointer;
+  }
+  :disabled {
+    cursor: not-allowed;
+  }
+}
+
 @layer components {
   .card {
-    @apply rounded-[14px] border border-line bg-panel shadow-sm;
+    @apply rounded-[10px] border border-line bg-panel shadow-sm;
   }
   .input {
-    @apply h-9 w-full rounded-[9px] border border-line bg-panel-2 px-3 outline-none placeholder:text-faint focus:border-accent;
+    @apply h-9 w-full rounded-md border border-line bg-panel-2 px-3 outline-none placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-accent/20;
   }
   .btn {
-    @apply inline-flex h-[34px] items-center justify-center gap-2 rounded-[9px] border border-line bg-panel-2 px-3 font-medium disabled:opacity-50;
+    @apply inline-flex h-[34px] items-center justify-center gap-2 rounded-md border border-line bg-panel-2 px-3 font-medium transition-colors hover:border-line-2 hover:bg-line disabled:opacity-50;
   }
   .btn-primary {
-    @apply border-transparent bg-accent font-semibold text-accent-ink;
+    @apply border-transparent bg-accent font-semibold text-accent-ink shadow-[0_0_18px_var(--glow)] hover:border-transparent hover:bg-accent hover:brightness-110;
+  }
+  /* Small uppercase label; the readable stand-in for the pixel font at small sizes. */
+  .caps {
+    @apply text-[11px] font-semibold tracking-[0.08em] text-muted uppercase;
   }
   .label {
     @apply mb-1.5 block text-xs font-medium text-muted;

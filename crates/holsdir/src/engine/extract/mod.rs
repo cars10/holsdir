@@ -1,0 +1,386 @@
+//! Extraction: archive sets start as soon as all their parts are downloaded, run in a
+//! bounded worker pool, try known passwords, extract nested archives, then clean up.
+
+pub mod sets;
+pub mod sevenzip;
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use crate::db::{archives, packages as db};
+use crate::events::Event;
+use crate::model::{ArchiveStatus, ArchiveView, FileStatus, PackageView};
+use crate::settings::Cleanup;
+use sevenzip::{Entry, Error, NO_PASSWORD, SevenZip};
+use tokio::sync::Notify;
+
+use crate::engine::{Inner, hooks, package};
+
+#[derive(Default)]
+pub(crate) struct ExtractState {
+    pub notify: Arc<Notify>,
+    running: Mutex<HashSet<String>>,
+}
+
+/// Registers sets whose parts are all downloaded; flags sets that can't complete anymore.
+pub(crate) async fn register_sets(e: &Inner, p: &PackageView) {
+    if !e.settings().extract || e.sevenzip.is_none() {
+        return;
+    }
+    let status: HashMap<&str, FileStatus> = p
+        .files
+        .iter()
+        .map(|f| (f.name.as_str(), f.status))
+        .collect();
+    let names: Vec<String> = p.files.iter().map(|f| f.name.clone()).collect();
+    for set in sets::detect(&names) {
+        let states: Vec<FileStatus> = set
+            .parts
+            .iter()
+            .filter_map(|n| status.get(n.as_str()).copied())
+            .collect();
+        let all_done = states.iter().all(|s| *s == FileStatus::Done);
+        let settled = states.iter().all(|s| s.is_finished());
+        if !all_done && !settled {
+            continue;
+        }
+        let Ok(Some(id)) = archives::create(&e.db, &p.id, &set.first, &set.parts, 0).await else {
+            continue;
+        };
+        if !all_done {
+            let missing: Vec<&str> = set
+                .parts
+                .iter()
+                .filter(|n| status.get(n.as_str()) != Some(&FileStatus::Done))
+                .map(String::as_str)
+                .collect();
+            let msg = format!("parts missing: {}", missing.join(", "));
+            let _ = archives::set_status(&e.db, &id, ArchiveStatus::Failed, Some(&msg), None).await;
+        }
+        emit(e, &id).await;
+        e.extract.notify.notify_one();
+    }
+}
+
+async fn emit(e: &Inner, id: &str) {
+    if let Ok(Some(archive)) = archives::get(&e.db, id).await {
+        e.bus.send(Event::Archive { archive });
+    }
+}
+
+/// Starts pending sets while slots are free; runs until the engine is dropped.
+pub(crate) async fn worker(engine: Weak<Inner>) {
+    // Hold only the Notify between rounds, so the engine can be dropped.
+    let Some(notify) = engine.upgrade().map(|e| e.extract.notify.clone()) else {
+        return;
+    };
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let Some(e) = engine.upgrade() else { return };
+            schedule(&e).await;
+        }
+        tokio::select! {
+            _ = notified => {}
+            _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+        }
+    }
+}
+
+async fn schedule(e: &Arc<Inner>) {
+    let Some(tool) = e.sevenzip.clone() else {
+        return;
+    };
+    let max = e.settings().max_parallel_extractions.max(1) as usize;
+    let Ok(pending) = archives::pending(&e.db).await else {
+        return;
+    };
+    for set in pending {
+        {
+            let mut running = e.extract.running.lock().unwrap();
+            if running.len() >= max {
+                return;
+            }
+            if !running.insert(set.id.clone()) {
+                continue;
+            }
+        }
+        let (e, tool) = (e.clone(), tool.clone());
+        tokio::spawn(async move {
+            let id = set.id.clone();
+            run_set(&e, &tool, set).await;
+            e.extract.running.lock().unwrap().remove(&id);
+            e.extract.notify.notify_one();
+        });
+    }
+}
+
+enum Outcome {
+    Done {
+        entries: Vec<Entry>,
+        password: Option<String>,
+    },
+    NeedsPassword,
+    Failed(String),
+}
+
+async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
+    let Ok(Some(p)) = db::get_package(&e.db, &set.package_id).await else {
+        return;
+    };
+    let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Extracting, None, None).await;
+    emit(e, &set.id).await;
+    e.log(
+        Some(&p.id),
+        "info",
+        &format!("extracting {}", set.first_part),
+    )
+    .await;
+
+    let dir = e.package_dir(&p);
+    let first = dir.join(&set.first_part);
+    let outcome = extract(e, tool, &p, &set, &first, &dir).await;
+
+    match outcome {
+        Outcome::Done { entries, password } => {
+            if let Some(pw) = &password {
+                let _ = archives::password_used(&e.db, pw).await;
+            }
+            cleanup(e, &p, &set, &dir).await;
+            let nested = register_nested(e, &p, &set, &dir, &entries).await;
+            let _ = archives::set_status(
+                &e.db,
+                &set.id,
+                ArchiveStatus::Done,
+                None,
+                password.as_deref(),
+            )
+            .await;
+            let note = if nested > 0 {
+                format!(", {nested} nested archive(s) found")
+            } else {
+                String::new()
+            };
+            e.log(
+                Some(&p.id),
+                "info",
+                &format!(
+                    "extracted {} ({} entries{note})",
+                    set.first_part,
+                    entries.len()
+                ),
+            )
+            .await;
+            hooks::fire(
+                e,
+                "extraction_done",
+                Some(&p),
+                &[("archive", set.first_part.clone())],
+            );
+        }
+        Outcome::NeedsPassword => {
+            let msg = "no known password works; set the package password and retry";
+            let _ = archives::set_status(
+                &e.db,
+                &set.id,
+                ArchiveStatus::NeedsPassword,
+                Some(msg),
+                None,
+            )
+            .await;
+            e.log(Some(&p.id), "warn", &format!("{}: {msg}", set.first_part))
+                .await;
+            hooks::fire(
+                e,
+                "extraction_failed",
+                Some(&p),
+                &[
+                    ("archive", set.first_part.clone()),
+                    ("reason", "password".into()),
+                ],
+            );
+        }
+        Outcome::Failed(msg) => {
+            let _ =
+                archives::set_status(&e.db, &set.id, ArchiveStatus::Failed, Some(&msg), None).await;
+            e.log(Some(&p.id), "error", &format!("{}: {msg}", set.first_part))
+                .await;
+            hooks::fire(
+                e,
+                "extraction_failed",
+                Some(&p),
+                &[("archive", set.first_part.clone()), ("reason", msg)],
+            );
+        }
+    }
+    emit(e, &set.id).await;
+
+    // A retry on an already moved package can complete it now.
+    let Ok(Some(p)) = db::get_package(&e.db, &p.id).await else {
+        return;
+    };
+    if p.finished_at.is_none() {
+        package::finish_if_complete(e, &p.id).await;
+    } else if p.archives.iter().all(|a| a.status == ArchiveStatus::Done) {
+        hooks::fire(e, "package_finished", Some(&p), &[]);
+    }
+    e.emit_package(&p.id).await;
+}
+
+/// Picks a password and extracts.
+async fn extract(
+    e: &Inner,
+    tool: &SevenZip,
+    p: &PackageView,
+    set: &ArchiveView,
+    first: &Path,
+    dir: &Path,
+) -> Outcome {
+    if !first.is_file() {
+        return Outcome::Failed(format!("{} not found", set.first_part));
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    if let Ok(Some(pw)) = db::package_password(&e.db, &p.id).await {
+        candidates.push(pw);
+    }
+    for pw in archives::passwords(&e.db).await.unwrap_or_default() {
+        if !candidates.contains(&pw) {
+            candidates.push(pw);
+        }
+    }
+
+    // Listing works without a password unless the file names are encrypted too.
+    let (entries, password) = match tool.list(first, NO_PASSWORD).await {
+        Ok(entries) => {
+            let encrypted = entries
+                .iter()
+                .filter(|x| x.encrypted && !x.is_dir)
+                .min_by_key(|x| x.size);
+            let password = match encrypted {
+                None => None,
+                Some(probe) => {
+                    let mut found = None;
+                    for pw in &candidates {
+                        if tool.test(first, pw, &probe.path).await.is_ok() {
+                            found = Some(pw.clone());
+                            break;
+                        }
+                    }
+                    match found {
+                        Some(pw) => Some(pw),
+                        None => return Outcome::NeedsPassword,
+                    }
+                }
+            };
+            (entries, password)
+        }
+        Err(Error::WrongPassword) => {
+            let mut found = None;
+            for pw in &candidates {
+                if let Ok(entries) = tool.list(first, pw).await {
+                    found = Some((entries, pw.clone()));
+                    break;
+                }
+            }
+            match found {
+                Some((entries, pw)) => (entries, Some(pw)),
+                None => return Outcome::NeedsPassword,
+            }
+        }
+        Err(Error::Failed(msg)) => return Outcome::Failed(msg),
+    };
+
+    if let Some(bad) = sevenzip::unsafe_entry(&entries) {
+        return Outcome::Failed(format!("refusing archive with unsafe path: {}", bad.path));
+    }
+
+    let (bus, set_id, pkg_id) = (e.bus.clone(), set.id.clone(), p.id.clone());
+    let progress = move |percent: u8| {
+        bus.send(Event::ArchiveProgress {
+            id: set_id.clone(),
+            package_id: pkg_id.clone(),
+            percent,
+        });
+    };
+    match tool
+        .extract(
+            first,
+            password.as_deref().unwrap_or(NO_PASSWORD),
+            dir,
+            progress,
+        )
+        .await
+    {
+        Ok(()) => Outcome::Done { entries, password },
+        Err(Error::WrongPassword) => Outcome::NeedsPassword,
+        Err(Error::Failed(msg)) => Outcome::Failed(msg),
+    }
+}
+
+async fn cleanup(e: &Inner, p: &PackageView, set: &ArchiveView, dir: &Path) {
+    let mode = e.settings().extract_cleanup;
+    if mode == Cleanup::Keep {
+        return;
+    }
+    for part in archives::parts(&e.db, &set.id).await.unwrap_or_default() {
+        let path = dir.join(&part);
+        let res = match mode {
+            Cleanup::Delete => tokio::fs::remove_file(&path).await,
+            Cleanup::Trash => {
+                let target = e.download_dir.join(".trash").join(&p.dir_name).join(&part);
+                match target.parent() {
+                    Some(parent) => match tokio::fs::create_dir_all(parent).await {
+                        Ok(()) => tokio::fs::rename(&path, &target).await,
+                        Err(err) => Err(err),
+                    },
+                    None => Ok(()),
+                }
+            }
+            Cleanup::Keep => Ok(()),
+        };
+        if let Err(err) = res
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("cleanup {}: {err}", path.display());
+        }
+    }
+}
+
+/// Queues archives found among the extracted entries.
+async fn register_nested(
+    e: &Inner,
+    p: &PackageView,
+    set: &ArchiveView,
+    dir: &Path,
+    entries: &[Entry],
+) -> usize {
+    let depth = set.depth + 1;
+    if depth > e.settings().extract_max_depth as i64 {
+        return 0;
+    }
+    let paths: Vec<String> = entries
+        .iter()
+        .filter(|x| !x.is_dir)
+        .map(|x| x.path.replace('\\', "/"))
+        .collect();
+    let mut count = 0;
+    for nested in sets::detect(&paths) {
+        if !nested.parts.iter().all(|part| dir.join(part).is_file()) {
+            continue;
+        }
+        if let Ok(Some(id)) =
+            archives::create(&e.db, &p.id, &nested.first, &nested.parts, depth).await
+        {
+            emit(e, &id).await;
+            count += 1;
+        }
+    }
+    if count > 0 {
+        e.extract.notify.notify_one();
+    }
+    count
+}

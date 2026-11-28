@@ -183,6 +183,9 @@ async fn live_ddownload_account() {
         eprintln!("skip: HOLSDIR_LIVE_DDOWNLOAD not set");
         return;
     };
-    let info = Ddownload::default().account_info(&Ctx::new(), &creds).await.expect("account info");
+    let info = Ddownload::default()
+        .account_info(&Ctx::new(), &creds)
+        .await
+        .expect("account info");
     eprintln!("ddownload account: {info:?}");
 }

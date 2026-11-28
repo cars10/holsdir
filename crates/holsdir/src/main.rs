@@ -1,6 +1,6 @@
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use holsdir_core::Config;
+use holsdir::Config;
 use tracing_subscriber::EnvFilter;
 
 mod webui;
@@ -26,7 +26,10 @@ enum Command {
 async fn main() -> anyhow::Result<()> {
     match Cli::parse().command.unwrap_or(Command::Serve) {
         Command::Openapi => {
-            println!("{}", serde_json::to_string_pretty(&holsdir_api::openapi())?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&holsdir::api::openapi())?
+            );
             Ok(())
         }
         Command::Serve => serve().await,
@@ -44,22 +47,22 @@ async fn serve() -> anyhow::Result<()> {
         tracing::warn!("authentication is DISABLED; only run this behind an authenticating proxy");
     }
 
-    let db = holsdir_db::connect(&config.data_dir)
+    let db = holsdir::db::connect(&config.data_dir)
         .await
         .map_err(|e| anyhow::anyhow!(e))
         .context("opening database")?;
     let bind = config.bind;
     let webui = config.webui.is_enabled();
-    let vault =
-        holsdir_db::vault::Vault::load_or_create(&config.data_dir).context("loading secret key")?;
-    let engine_cfg = holsdir_engine::EngineConfig::new(config.download_dir.clone(), vault);
-    let engine = holsdir_engine::Engine::start(db.clone(), Default::default(), engine_cfg)
+    let vault = holsdir::db::vault::Vault::load_or_create(&config.data_dir)
+        .context("loading secret key")?;
+    let engine_cfg = holsdir::engine::EngineConfig::new(config.download_dir.clone(), vault);
+    let engine = holsdir::engine::Engine::start(db.clone(), Default::default(), engine_cfg)
         .await
         .context("starting download engine")?;
-    let state = holsdir_api::AppState::new(db, config, engine.clone()).await?;
+    let state = holsdir::api::AppState::new(db, config, engine.clone()).await?;
     let shutdown = state.shutdown.clone();
 
-    let mut app = holsdir_api::router(state);
+    let mut app = holsdir::api::router(state);
     if webui {
         app = app.merge(webui::router());
     }
@@ -67,7 +70,7 @@ async fn serve() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
-    tracing::info!(version = holsdir_core::VERSION, %bind, webui, "holsdir listening");
+    tracing::info!(version = holsdir::VERSION, %bind, webui, "holsdir listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;

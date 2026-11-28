@@ -122,9 +122,20 @@ async fn of_page(State(m): State<Mock>, RawQuery(q): RawQuery) -> Response {
     }
 }
 
-async fn of_post(State(m): State<Mock>, h: HeaderMap, RawQuery(q): RawQuery, Form(f): Form<HashMap<String, String>>) -> Response {
-    let cookie = h.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
-    assert!(cookie.contains("LG=en") && cookie.contains("AF=1"), "cookies must be kept: {cookie}");
+async fn of_post(
+    State(m): State<Mock>,
+    h: HeaderMap,
+    RawQuery(q): RawQuery,
+    Form(f): Form<HashMap<String, String>>,
+) -> Response {
+    let cookie = h
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        cookie.contains("LG=en") && cookie.contains("AF=1"),
+        "cookies must be kept: {cookie}"
+    );
     assert!(!f.contains_key("save") && !f.contains_key("dl_no_ssl"));
     if f.get("step").map(String::as_str) == Some("2") {
         return r#"<a href="https://a-7.1fichier.com/c123/archive.part1.rar" style="x">Click here to download the file</a>"#.into_response();
@@ -238,9 +249,14 @@ async fn onefichier() {
             .await,
         Err(HostError::IpBlocked { secs: 420 })
     );
-    assert!(free.headers.iter().any(|(k, v)| k == "Cookie" && v.contains("AF=1")));
+    assert!(
+        free.headers
+            .iter()
+            .any(|(k, v)| k == "Cookie" && v.contains("AF=1"))
+    );
     assert!(matches!(
-        of.resolve(&ctx, "https://1fichier.com/?countid1", None, None).await,
+        of.resolve(&ctx, "https://1fichier.com/?countid1", None, None)
+            .await,
         Err(HostError::Wait { secs: 999, .. })
     ));
 
@@ -277,7 +293,7 @@ async fn dd_root(Form(f): Form<HashMap<String, String>>) -> Response {
         "login" if f["password"] == "multi" => {
             ([(header::SET_COOKIE, "xfss=multi; path=/")], "ok").into_response()
         }
-        "login" if f["password"] == "pw" => (
+        "login" if f["password"] == "pw" || f["password"] == "attest" => (
             axum::response::AppendHeaders([
                 (header::SET_COOKIE, "xfss=sess1; path=/"),
                 (header::SET_COOKIE, "login=me; path=/"),
@@ -293,7 +309,9 @@ async fn dd_root(Form(f): Form<HashMap<String, String>>) -> Response {
 fn dd_session(h: &HeaderMap) -> bool {
     h.get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|c| c.contains("xfss=sess1") || (c.contains("xfss=multi") && c.contains("srv=b2")))
+        .is_some_and(|c| {
+            c.contains("xfss=sess1") || (c.contains("xfss=multi") && c.contains("srv=b2"))
+        })
 }
 
 /// Like the real site: the file page looks the same with or without a session (details +
@@ -313,25 +331,49 @@ async fn dd_post(h: HeaderMap, Form(f): Form<HashMap<String, String>>) -> Respon
     assert_eq!(f["op"], "download2");
     if !dd_session(&h) {
         // Free users get the countdown + captcha page.
-        return r#"<span id="dk2CountdownNum">30</span><div class="cf-turnstile"></div>"#.into_response();
+        return r#"<span id="dk2CountdownNum">30</span><div class="cf-turnstile"></div>"#
+            .into_response();
     }
-    (StatusCode::FOUND, [(header::LOCATION, "https://s12.ddownload.com:183/d/token/file.rar")]).into_response()
+    (
+        StatusCode::FOUND,
+        [(
+            header::LOCATION,
+            "https://s12.ddownload.com:183/d/token/file.rar",
+        )],
+    )
+        .into_response()
 }
 
 /// Several backends: a request without the `srv` pin reaches the backend holding the session
 /// only every third time; pinned requests always do.
 async fn dd_account(State(m): State<Mock>, h: HeaderMap) -> Response {
-    let cookie = h.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let cookie = h
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     if cookie.contains("xfss=multi") {
         let pinned = cookie.contains("srv=b2");
         let hit = m.dd_unpinned.fetch_add(1, Ordering::SeqCst);
         if pinned || hit % 3 == 2 {
-            return ([(header::SET_COOKIE, "srv=b2; Max-Age=2592000")], r#"<a href="/?op=logout">Logout</a>"#).into_response();
+            return (
+                [(header::SET_COOKIE, "srv=b2; Max-Age=2592000")],
+                r#"<a href="/?op=logout">Logout</a>"#,
+            )
+                .into_response();
         }
-        return (StatusCode::FOUND, [(header::SET_COOKIE, "srv=b1; Max-Age=2592000"), (header::LOCATION, "/login.html")]).into_response();
+        return (
+            StatusCode::FOUND,
+            [
+                (header::SET_COOKIE, "srv=b1; Max-Age=2592000"),
+                (header::LOCATION, "/login.html"),
+            ],
+        )
+            .into_response();
     }
     if dd_session(&h) {
-        r#"<a href="/?op=logout">Logout</a><span class="ma-ultimate-pill">Ultimate</span>"#.into_response()
+        r#"<a href="/?op=logout">Logout</a><span class="ma-ultimate-pill">Ultimate</span>
+        <tr><td>Premium account expire:</td><td><b>26 April 2099</b></td></tr>"#
+            .into_response()
     } else {
         (StatusCode::FOUND, [(header::LOCATION, "/login")]).into_response()
     }
@@ -340,13 +382,19 @@ async fn dd_account(State(m): State<Mock>, h: HeaderMap) -> Response {
 /// The app API: a password login returns a device token, which account/info accepts.
 async fn dd_api_login(Form(f): Form<HashMap<String, String>>) -> Response {
     assert_eq!(f["auth_mode"], "device");
+    // What the real API answers every client since it started demanding app attestation.
+    if f["password"] == "attest" {
+        return r#"{"status":403,"code":"attest_required","msg":"This version of the app can no longer sign in. Please update the app and try again."}"#.into_response();
+    }
     if f["password"] != "pw" {
         return r#"{"msg":"Wrong login or password","status":403}"#.into_response();
     }
     r#"{"status":200,"msg":"OK","result":{"device_token":"dt1","api_key":""}}"#.into_response()
 }
 
-async fn dd_api_account(axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>) -> Response {
+async fn dd_api_account(
+    axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
+) -> Response {
     if q.get("dtoken").map(String::as_str) != Some("dt1") {
         return r#"{"msg":"Wrong auth","status":403}"#.into_response();
     }
@@ -392,7 +440,10 @@ async fn ddownload() {
         account_id: "2".into(),
         ..creds("me", "bad")
     };
-    assert!(matches!(dd.account_info(&ctx, &bad).await, Err(HostError::AuthFailed(_))));
+    assert!(matches!(
+        dd.account_info(&ctx, &bad).await,
+        Err(HostError::AuthFailed(_))
+    ));
     // The device token is offered for persisting; a restored one is used without a login
     // (which would fail here).
     assert_eq!(dd.state("1").as_deref(), Some("dt1"));
@@ -408,10 +459,27 @@ async fn ddownload() {
         Err(HostError::CaptchaRequired)
     );
 
+    // API demands attestation: the website login vouches for the account instead.
+    let attest = Credentials {
+        account_id: "3".into(),
+        ..creds("me", "attest")
+    };
+    let info = dd.account_info(&ctx, &attest).await.unwrap();
+    assert!(info.premium);
+    assert_eq!(info.expires_at, Some(4080844800)); // 2099-04-26
+    assert_eq!(info.traffic_left, None);
+    assert_eq!(dd.state("3"), None);
+
     // Session known to one of several backends only: found, pinned, then stable.
-    let multi = Credentials { account_id: "5".into(), ..creds("me", "multi") };
+    let multi = Credentials {
+        account_id: "5".into(),
+        ..creds("me", "multi")
+    };
     for _ in 0..5 {
-        assert!(dd.resolve(&ctx, &urls[0], Some(&multi), None).await.is_ok(), "pinned backend must keep the session");
+        assert!(
+            dd.resolve(&ctx, &urls[0], Some(&multi), None).await.is_ok(),
+            "pinned backend must keep the session"
+        );
     }
 }
 

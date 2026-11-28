@@ -9,7 +9,11 @@ import Icon from './Icon.vue'
 const props = defineProps<{ pkg: Schemas['PackageView'] }>()
 const live = useLive()
 const open = ref(false)
-const confirmRemove = ref(false)
+const menu = ref<HTMLElement | null>(null)
+const menuPos = ref({ top: 0, right: 0 })
+// The action awaiting its second click; destructive ones need confirming.
+const confirming = ref<string | null>(null)
+const actionError = ref<string | null>(null)
 
 const state = computed(() => packageState(props.pkg))
 const total = computed(() => props.pkg.files.reduce((s, f) => s + (f.size ?? 0), 0))
@@ -69,18 +73,34 @@ async function toggle() {
   await api.POST(path, { params: { path: { id: props.pkg.id } } })
 }
 
-async function remove() {
-  if (!confirmRemove.value) {
-    confirmRemove.value = true
-    setTimeout(() => (confirmRemove.value = false), 3000)
-    return
-  }
-  await api.DELETE('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id }, query: { delete_files: false } } })
+// The popover sits in the top layer (the table card clips overflow), so place it under its button.
+function placeMenu(e: ToggleEvent) {
+  if (e.newState !== 'open') return (confirming.value = null)
+  const r = (e.target as HTMLElement).previousElementSibling!.getBoundingClientRect()
+  menuPos.value = { top: r.bottom + 6, right: window.innerWidth - r.right }
+}
+
+const actions = computed(() => [
+  { key: 'redownload', label: 'Redownload', note: 'Delete files, start over', danger: true, show: !props.pkg.staged },
+  { key: 'remove', label: 'Remove from list', note: props.pkg.finished_at ? 'Keeps files on disk' : 'Partial files are deleted', danger: !props.pkg.finished_at, show: true },
+  { key: 'delete', label: 'Remove and delete files', note: 'Cannot be undone', danger: true, show: !!props.pkg.finished_at },
+])
+
+async function run(key: string, danger: boolean) {
+  if (danger && confirming.value !== key) return (confirming.value = key)
+  menu.value?.hidePopover()
+  actionError.value = null
+  const id = { path: { id: props.pkg.id } }
+  const { error } =
+    key === 'redownload'
+      ? await api.POST('/api/v1/packages/{id}/redownload', { params: id })
+      : await api.DELETE('/api/v1/packages/{id}', { params: { ...id, query: { delete_files: key === 'delete' } } })
+  if (error) actionError.value = errorMessage(error)
 }
 </script>
 
 <template>
-  <div class="border-b border-line last:border-b-0">
+  <div class="border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
     <div class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_150px_180px_160px_90px_70px_120px]">
       <button class="flex min-w-0 items-center gap-2 text-left" :aria-expanded="open" @click="open = !open">
         <svg class="size-3.5 shrink-0 text-faint transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6" /></svg>
@@ -89,11 +109,11 @@ async function remove() {
           <span class="block truncate text-xs text-muted">{{ pkg.files.length }} file{{ pkg.files.length === 1 ? '' : 's' }} · {{ pkg.dir_name }}</span>
         </span>
       </button>
-      <span class="inline-flex h-[22px] w-fit items-center gap-1.5 rounded-full px-2 text-[11.5px] font-semibold whitespace-nowrap md:order-none" :class="toneClass[state.tone]">
-        <span class="size-1.5 rounded-full bg-current" />{{ state.label }}
+      <span class="inline-flex h-[22px] w-fit items-center gap-1.5 rounded px-2 text-[11.5px] font-semibold whitespace-nowrap md:order-none" :class="toneClass[state.tone]">
+        <span class="size-1.5 bg-current" />{{ state.label }}
       </span>
       <div class="col-span-2 md:col-span-1">
-        <div class="h-1.5 overflow-hidden rounded-full bg-line"><div class="h-full rounded-full transition-[width] duration-500" :class="barClass[state.tone]" :style="{ width: `${pct}%` }" /></div>
+        <div class="h-2 overflow-hidden rounded-sm bg-line"><div class="h-full rounded-sm transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 }]" :style="{ width: `${pct}%` }" /></div>
         <div class="num mt-1 text-[11px] text-muted">{{ sizeKnown ? `${pct.toFixed(0)}%` : '…' }}</div>
       </div>
       <span class="num hidden text-right whitespace-nowrap md:block">{{ sizeKnown ? `${bytes(done)} / ${bytes(total)}` : bytes(done) }}</span>
@@ -101,11 +121,32 @@ async function remove() {
       <span class="num hidden text-right text-muted md:block">{{ duration(eta) }}</span>
       <div class="col-span-2 flex justify-end gap-1.5 md:col-span-1">
         <button v-if="canToggle" class="btn h-[30px] px-2.5" @click="toggle">{{ state.active ? 'Pause' : 'Resume' }}</button>
-        <button class="btn h-[30px] px-2" :class="confirmRemove ? 'border-red text-red' : 'text-muted'" :aria-label="`Remove ${pkg.name}`" @click="remove">
-          <Icon name="trash" :size="14" /><span v-if="confirmRemove" class="text-xs">Remove?</span>
+        <button class="btn h-[30px] w-[30px] px-0 text-muted" :popovertarget="`menu-${pkg.id}`" :aria-label="`Actions for ${pkg.name}`">
+          <Icon name="more" :size="16" />
         </button>
+        <div
+          :id="`menu-${pkg.id}`"
+          ref="menu"
+          popover
+          class="m-0 w-60 rounded-lg border border-line-2 bg-panel p-1 text-text shadow-xl"
+          :style="{ position: 'fixed', top: `${menuPos.top}px`, right: `${menuPos.right}px`, left: 'auto', bottom: 'auto' }"
+          @toggle="placeMenu"
+        >
+          <template v-for="a in actions" :key="a.key">
+            <button
+              v-if="a.show"
+              class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2"
+              :class="confirming === a.key ? 'bg-red/10 text-red hover:bg-red/15' : ''"
+              @click="run(a.key, a.danger)"
+            >
+              <span class="font-medium">{{ confirming === a.key ? `${a.label}? Click to confirm` : a.label }}</span>
+              <span class="text-xs" :class="confirming === a.key ? 'text-red/80' : 'text-muted'">{{ a.note }}</span>
+            </button>
+          </template>
+        </div>
       </div>
     </div>
+    <div v-if="actionError" class="border-t border-line bg-red/5 px-4 py-2 pl-10 text-xs text-red">{{ actionError }}</div>
     <form v-if="blocked.length" class="flex flex-wrap items-center gap-2 border-t border-line bg-red/5 px-4 py-2.5 pl-10" @submit.prevent="retry">
       <span class="text-xs text-red">{{ blocked[0]?.error }}</span>
       <div class="flex-1" />

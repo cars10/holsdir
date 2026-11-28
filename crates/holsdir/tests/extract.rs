@@ -1,0 +1,346 @@
+//! End to end: download real archives, find the password, extract (also nested archives),
+//! clean up, run hooks. Needs 7-Zip (`7zz` or `7z`) in PATH; skipped otherwise.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use holsdir::Settings;
+use holsdir::db::vault::Vault;
+use holsdir::engine::extract::sevenzip::SevenZip;
+use holsdir::engine::{Engine, EngineConfig, Intake};
+use holsdir::events::Bus;
+use holsdir::model::{ArchiveStatus, PackageView};
+use holsdir::settings::Hook;
+
+struct Env {
+    dir: PathBuf,
+    engine: Engine,
+    base: String,
+}
+
+impl Env {
+    async fn new(name: &str) -> Option<Self> {
+        let Some(tool) = SevenZip::find() else {
+            eprintln!("skipping: 7-Zip not found");
+            return None;
+        };
+        let dir =
+            std::env::temp_dir().join(format!("holsdir-extract-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("serve")).unwrap();
+
+        // Plain file server for the archives.
+        let serve = dir.join("serve");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/f/{name}",
+            axum::routing::get(
+                move |axum::extract::Path(name): axum::extract::Path<String>| {
+                    let path = serve.join(name);
+                    async move {
+                        match std::fs::read(path) {
+                            Ok(b) => Ok(b),
+                            Err(_) => Err(axum::http::StatusCode::NOT_FOUND),
+                        }
+                    }
+                },
+            ),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let db = holsdir::db::connect(&dir.join("data")).await.unwrap();
+        let mut cfg = EngineConfig::new(dir.join("downloads"), Vault::from_key(&[4; 32]));
+        cfg.sevenzip = Some(tool);
+        let engine = Engine::start(db, Bus::new(), cfg).await.unwrap();
+        let hook_log = dir.join("hooks.log");
+        let settings = Settings {
+            hooks: vec![Hook {
+                event: "*".into(),
+                command: format!(
+                    "echo \"$HOLSDIR_EVENT $HOLSDIR_PACKAGE_NAME\" >> '{}'",
+                    hook_log.display()
+                ),
+                enabled: true,
+            }],
+            ..engine.settings()
+        };
+        engine.update_settings(settings).await.unwrap();
+        Some(Self { dir, engine, base })
+    }
+
+    fn sevenzip(&self, args: &[&str]) {
+        let tool = SevenZip::find().unwrap().path;
+        let out = Command::new(tool)
+            .args(args)
+            .current_dir(self.dir.join("src"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "7z {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn write_src(&self, name: &str, data: &[u8]) {
+        std::fs::write(self.dir.join("src").join(name), data).unwrap();
+    }
+
+    /// Moves built archives into the served directory and returns their URLs.
+    fn publish(&self, names: &[&str]) -> Vec<String> {
+        names
+            .iter()
+            .map(|n| {
+                std::fs::rename(self.dir.join("src").join(n), self.dir.join("serve").join(n))
+                    .unwrap();
+                format!("{}/f/{n}", self.base)
+            })
+            .collect()
+    }
+
+    async fn add(&self, urls: Vec<String>, name: &str) -> PackageView {
+        let intake = Intake {
+            urls,
+            name: Some(name.into()),
+            autostart: Some(true),
+            ..Default::default()
+        };
+        self.engine
+            .add_links(intake)
+            .await
+            .unwrap()
+            .packages
+            .remove(0)
+    }
+
+    async fn wait(&self, id: &str, what: &str, done: impl Fn(&PackageView) -> bool) -> PackageView {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let p = self.engine.package(id).await.unwrap();
+            if done(&p) {
+                return p;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {what}: files {:?} archives {:?}",
+                p.files,
+                p.archives
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    fn hook_events(&self) -> String {
+        std::fs::read_to_string(self.dir.join("hooks.log")).unwrap_or_default()
+    }
+
+    fn served(&self, name: &str) -> PathBuf {
+        self.dir.join("downloads").join(name)
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn settled(p: &PackageView) -> bool {
+    p.finished_at.is_some() && p.archives.iter().all(|a| !a.status.is_active())
+}
+
+fn files_in(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|r| {
+            r.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[tokio::test]
+async fn multivolume_password_nested_cleanup_and_hooks() {
+    let Some(env) = Env::new("full").await else {
+        return;
+    };
+    let movie: Vec<u8> = (0..3_000_000u32).map(|i| (i * 31 % 251) as u8).collect();
+    env.write_src("movie.bin", &movie);
+    env.write_src("inner.txt", b"nested content");
+    env.sevenzip(&["a", "nested.zip", "inner.txt"]);
+    // Encrypted headers, 1 MB volumes: Show.7z.001 .. Show.7z.003
+    env.sevenzip(&[
+        "a",
+        "-v1m",
+        "-psecret",
+        "-mhe=on",
+        "-mx=0",
+        "Show.7z",
+        "movie.bin",
+        "nested.zip",
+    ]);
+    let urls = env.publish(&["Show.7z.001", "Show.7z.002", "Show.7z.003"]);
+    env.engine
+        .set_passwords(vec!["wrong".into(), "secret".into()])
+        .await
+        .unwrap();
+
+    let p = env.add(urls, "Show").await;
+    let p = env
+        .wait(&p.id, "extraction", |p| settled(p) && p.archives.len() == 2)
+        .await;
+    assert!(
+        p.archives.iter().all(|a| a.status == ArchiveStatus::Done),
+        "{:?}",
+        p.archives
+    );
+    assert_eq!(
+        p.archives[1].depth, 1,
+        "nested.zip is a second-level archive"
+    );
+
+    let dir = env.served("Show");
+    assert_eq!(std::fs::read(dir.join("movie.bin")).unwrap(), movie);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("inner.txt")).unwrap(),
+        "nested content"
+    );
+    assert_eq!(
+        files_in(&dir),
+        ["inner.txt", "movie.bin"],
+        "archives are deleted after extraction"
+    );
+    assert_eq!(
+        env.engine.passwords().await.unwrap()[0],
+        "secret",
+        "successful password moves up"
+    );
+
+    // Hooks run in the background; give them a moment.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let events = env.hook_events();
+    for e in [
+        "links_added",
+        "package_queued",
+        "download_started",
+        "file_done",
+        "download_done",
+        "extraction_done",
+        "package_finished",
+    ] {
+        assert!(
+            events.contains(&format!("{e} Show")),
+            "hook {e} missing in:\n{events}"
+        );
+    }
+    let log = env.engine.log(Some(&p.id), 50).await.unwrap();
+    assert!(
+        log.iter()
+            .any(|l| l.message.starts_with("extracted Show.7z.001")),
+        "{log:?}"
+    );
+}
+
+#[tokio::test]
+async fn unknown_password_then_retry() {
+    let Some(env) = Env::new("password").await else {
+        return;
+    };
+    env.write_src("doc.txt", b"secret doc");
+    env.sevenzip(&["a", "-ptopsecret", "locked.7z", "doc.txt"]);
+    let urls = env.publish(&["locked.7z"]);
+
+    let p = env.add(urls, "Locked").await;
+    let p = env.wait(&p.id, "needs password", settled).await;
+    assert_eq!(p.archives[0].status, ArchiveStatus::NeedsPassword);
+    let dir = env.served("Locked");
+    assert!(
+        dir.join("locked.7z").exists(),
+        "files are moved out even if extraction failed"
+    );
+
+    env.engine
+        .retry_extraction(&p.id, Some("topsecret"))
+        .await
+        .unwrap();
+    env.wait(&p.id, "retry", |p| {
+        p.archives[0].status == ArchiveStatus::Done
+    })
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(dir.join("doc.txt")).unwrap(),
+        "secret doc"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let events = env.hook_events();
+    assert!(
+        events.contains("package_failed Locked") && events.contains("package_finished Locked"),
+        "{events}"
+    );
+}
+
+#[tokio::test]
+async fn refuses_path_traversal() {
+    let Some(env) = Env::new("traversal").await else {
+        return;
+    };
+    // 7-Zip itself refuses to create such entries; Python's zipfile doesn't.
+    let script = "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'w'); z.writestr('../evil.txt','x'); z.writestr('ok.txt','y'); z.close()";
+    let built = Command::new("python3")
+        .args(["-c", script])
+        .arg(env.dir.join("src/evil.zip"))
+        .status();
+    if !built.is_ok_and(|s| s.success()) {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let urls = env.publish(&["evil.zip"]);
+    let p = env.add(urls, "Evil").await;
+    let p = env.wait(&p.id, "refusal", settled).await;
+    assert_eq!(p.archives[0].status, ArchiveStatus::Failed);
+    assert!(
+        p.archives[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("unsafe path")
+    );
+    assert!(!env.dir.join("downloads/evil.txt").exists());
+    assert!(
+        !env.served("Evil").join("ok.txt").exists(),
+        "nothing is extracted from a refused archive"
+    );
+}
+
+#[tokio::test]
+async fn missing_part_is_reported() {
+    let Some(env) = Env::new("missing").await else {
+        return;
+    };
+    let data: Vec<u8> = (0..2_500_000u32).map(|i| (i % 253) as u8).collect();
+    env.write_src("big.bin", &data);
+    env.sevenzip(&["a", "-v1m", "-mx=0", "Set.7z", "big.bin"]);
+    let mut urls = env.publish(&["Set.7z.001", "Set.7z.003"]);
+    urls.insert(1, format!("{}/f/Set.7z.002", env.base)); // never published: 404
+
+    let p = env.add(urls, "Set").await;
+    let p = env
+        .wait(&p.id, "failed set", |p| {
+            p.archives.iter().any(|a| a.status == ArchiveStatus::Failed)
+        })
+        .await;
+    assert!(
+        p.archives[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Set.7z.002"),
+        "{:?}",
+        p.archives
+    );
+}

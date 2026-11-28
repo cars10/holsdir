@@ -1,0 +1,419 @@
+//! The download engine: a single scheduler task decides what runs, per-file tasks move bytes.
+//!
+//! Every state change is written to SQLite first and then announced on the event bus.
+
+mod accounts;
+mod bucket;
+mod error;
+pub mod extract;
+mod hooks;
+pub mod http;
+mod intake;
+mod package;
+mod router;
+mod scheduler;
+mod transfer;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+use crate::Settings;
+use crate::db::packages as db;
+use crate::db::vault::Vault;
+use crate::events::{Bus, Event};
+use crate::model::{FileStatus, PackageView};
+use holsdir_hosters::Registry;
+use sqlx::SqlitePool;
+use tokio::sync::{mpsc, oneshot};
+
+pub use accounts::{AccountInput, AccountPatch};
+pub use bucket::Bucket;
+pub use error::DlError;
+pub use intake::{Intake, IntakeResult, Rejected};
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("not found")]
+    NotFound,
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    #[error("engine stopped")]
+    Stopped,
+}
+
+/// Everything the engine needs besides the database and the bus.
+pub struct EngineConfig {
+    pub download_dir: PathBuf,
+    pub registry: Registry,
+    pub vault: Vault,
+    /// JDownloader's DLC key service; overridable for tests.
+    pub dlc_service: String,
+    /// 7-Zip for extraction; `None` disables extraction.
+    pub sevenzip: Option<extract::sevenzip::SevenZip>,
+}
+
+impl EngineConfig {
+    pub fn new(download_dir: PathBuf, vault: Vault) -> Self {
+        Self {
+            download_dir,
+            registry: holsdir_hosters::registry(),
+            vault,
+            dlc_service: holsdir_hosters::dlc::SERVICE_URL.into(),
+            sevenzip: extract::sevenzip::SevenZip::find(),
+        }
+    }
+}
+
+enum Cmd {
+    Wake,
+    SettingsChanged,
+    Pause(String, oneshot::Sender<()>),
+    Remove {
+        id: String,
+        delete_files: bool,
+        reply: oneshot::Sender<bool>,
+    },
+    Redownload(String, oneshot::Sender<bool>),
+    Shutdown(oneshot::Sender<()>),
+}
+
+pub(crate) struct Inner {
+    db: SqlitePool,
+    bus: Bus,
+    client: reqwest::Client,
+    ctx: holsdir_hosters::Ctx,
+    registry: Registry,
+    vault: Vault,
+    dlc_service: String,
+    download_dir: PathBuf,
+    settings: RwLock<Settings>,
+    cmd: mpsc::UnboundedSender<Cmd>,
+    global_bucket: Arc<Bucket>,
+    hoster_buckets: Mutex<HashMap<String, Arc<Bucket>>>,
+    router: router::RouterState,
+    sevenzip: Option<extract::sevenzip::SevenZip>,
+    extract: extract::ExtractState,
+}
+
+impl Inner {
+    fn incomplete_dir(&self) -> PathBuf {
+        self.download_dir.join(".incomplete")
+    }
+
+    fn settings(&self) -> Settings {
+        self.settings.read().unwrap().clone()
+    }
+
+    fn hoster_bucket(&self, hoster: &str) -> Arc<Bucket> {
+        let rate = self.settings().hoster(hoster).speed_limit_kib.unwrap_or(0) * 1024;
+        self.hoster_buckets
+            .lock()
+            .unwrap()
+            .entry(hoster.to_string())
+            .or_insert_with(|| Arc::new(Bucket::new(rate)))
+            .clone()
+    }
+
+    fn apply_rates(&self) {
+        let s = self.settings();
+        self.global_bucket.set_rate(s.speed_limit_kib * 1024);
+        for (hoster, bucket) in self.hoster_buckets.lock().unwrap().iter() {
+            bucket.set_rate(s.hoster(hoster).speed_limit_kib.unwrap_or(0) * 1024);
+        }
+    }
+
+    async fn emit_file(&self, id: &str) {
+        if let Ok(Some(file)) = db::get_file(&self.db, id).await {
+            self.bus.send(Event::File { file });
+        }
+    }
+
+    async fn emit_package(&self, id: &str) {
+        if let Ok(Some(package)) = db::get_package(&self.db, id).await {
+            self.bus.send(Event::Package { package });
+        }
+    }
+
+    fn wake(&self) {
+        let _ = self.cmd.send(Cmd::Wake);
+    }
+
+    /// Where the package's files are right now.
+    fn package_dir(&self, p: &PackageView) -> PathBuf {
+        match p.finished_at {
+            Some(_) => self.download_dir.join(&p.dir_name),
+            None => self.incomplete_dir().join(&p.dir_name),
+        }
+    }
+
+    async fn log(&self, package_id: Option<&str>, level: &str, message: &str) {
+        if let Err(err) = crate::db::log::add(&self.db, package_id, level, message).await {
+            tracing::warn!("writing package log: {err}");
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+impl Engine {
+    /// Recovers state from the database and starts the scheduler and account checks.
+    pub async fn start(db: SqlitePool, bus: Bus, cfg: EngineConfig) -> Result<Self, EngineError> {
+        db::reset_running(&db).await?;
+        crate::db::archives::reset_running(&db).await?;
+        if cfg.sevenzip.is_none() {
+            tracing::warn!("7-Zip (7zz or 7z) not found in PATH: archives won't be extracted");
+        }
+        let settings = crate::db::settings::load(&db).await?;
+        let download_dir = cfg.download_dir;
+        tokio::fs::create_dir_all(download_dir.join(".incomplete"))
+            .await
+            .map_err(|e| {
+                EngineError::Invalid(format!("download dir {}: {e}", download_dir.display()))
+            })?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        let inner = Arc::new(Inner {
+            db,
+            bus,
+            client: http::client(),
+            ctx: holsdir_hosters::Ctx::new(),
+            registry: cfg.registry,
+            vault: cfg.vault,
+            dlc_service: cfg.dlc_service,
+            download_dir,
+            global_bucket: Arc::new(Bucket::new(settings.speed_limit_kib * 1024)),
+            settings: RwLock::new(settings),
+            cmd: tx,
+            hoster_buckets: Mutex::default(),
+            router: router::RouterState::default(),
+            sevenzip: cfg.sevenzip,
+            extract: extract::ExtractState::default(),
+        });
+        tokio::spawn(scheduler::Scheduler::new(inner.clone()).run(rx));
+        tokio::spawn(accounts::check_loop(Arc::downgrade(&inner)));
+        tokio::spawn(extract::worker(Arc::downgrade(&inner)));
+        let engine = Self { inner };
+        engine.inner.wake();
+        Ok(engine)
+    }
+
+    pub fn bus(&self) -> &Bus {
+        &self.inner.bus
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.inner.registry
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.inner.settings()
+    }
+
+    pub async fn update_settings(&self, settings: Settings) -> Result<Settings, EngineError> {
+        settings.validate().map_err(EngineError::Invalid)?;
+        crate::db::settings::save(&self.inner.db, &settings).await?;
+        *self.inner.settings.write().unwrap() = settings.clone();
+        self.inner
+            .cmd
+            .send(Cmd::SettingsChanged)
+            .map_err(|_| EngineError::Stopped)?;
+        Ok(settings)
+    }
+
+    pub async fn packages(&self) -> Result<Vec<PackageView>, EngineError> {
+        Ok(db::list_packages(&self.inner.db).await?)
+    }
+
+    pub async fn package(&self, id: &str) -> Result<PackageView, EngineError> {
+        db::get_package(&self.inner.db, id)
+            .await?
+            .ok_or(EngineError::NotFound)
+    }
+
+    pub async fn snapshot(&self) -> Result<Event, EngineError> {
+        Ok(Event::Snapshot {
+            packages: self.packages().await?,
+            paused: self.settings().paused,
+        })
+    }
+
+    /// Moves a staged package into the download queue.
+    pub async fn confirm_package(&self, id: &str) -> Result<(), EngineError> {
+        if !db::confirm_package(&self.inner.db, id).await? {
+            self.package(id).await?;
+            return Err(EngineError::Invalid("package is not staged".into()));
+        }
+        self.inner.emit_package(id).await;
+        if let Ok(p) = self.package(id).await {
+            hooks::fire(&self.inner, "package_queued", Some(&p), &[]);
+        }
+        self.inner.wake();
+        Ok(())
+    }
+
+    pub async fn rename_package(&self, id: &str, name: &str) -> Result<(), EngineError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(EngineError::Invalid("name must not be empty".into()));
+        }
+        if !db::rename_package(&self.inner.db, id, name).await? {
+            return Err(EngineError::NotFound);
+        }
+        self.inner.emit_package(id).await;
+        Ok(())
+    }
+
+    pub async fn set_password(&self, id: &str, password: Option<&str>) -> Result<(), EngineError> {
+        if !db::set_package_password(&self.inner.db, id, password.filter(|p| !p.is_empty())).await?
+        {
+            return Err(EngineError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Stops the package's downloads; they keep their progress.
+    pub async fn pause_package(&self, id: &str) -> Result<(), EngineError> {
+        self.package(id).await?;
+        let (tx, rx) = oneshot::channel();
+        self.inner
+            .cmd
+            .send(Cmd::Pause(id.to_string(), tx))
+            .map_err(|_| EngineError::Stopped)?;
+        rx.await.map_err(|_| EngineError::Stopped)
+    }
+
+    /// Queues paused and failed files again (failed ones start with a fresh retry budget).
+    pub async fn resume_package(&self, id: &str) -> Result<(), EngineError> {
+        self.package(id).await?;
+        let from = [FileStatus::Paused, FileStatus::Failed];
+        for file in
+            db::transition_package_files(&self.inner.db, id, &from, FileStatus::Queued).await?
+        {
+            self.inner.emit_file(&file).await;
+        }
+        self.inner.wake();
+        Ok(())
+    }
+
+    pub async fn set_priority(&self, id: &str, priority: i64) -> Result<(), EngineError> {
+        if !db::set_package_priority(&self.inner.db, id, priority).await? {
+            return Err(EngineError::NotFound);
+        }
+        self.inner.emit_package(id).await;
+        self.inner.wake();
+        Ok(())
+    }
+
+    /// Removes the package; with `delete_files` also its directory on disk.
+    pub async fn remove_package(&self, id: &str, delete_files: bool) -> Result<(), EngineError> {
+        let (tx, rx) = oneshot::channel();
+        self.inner
+            .cmd
+            .send(Cmd::Remove {
+                id: id.to_string(),
+                delete_files,
+                reply: tx,
+            })
+            .map_err(|_| EngineError::Stopped)?;
+        match rx.await.map_err(|_| EngineError::Stopped)? {
+            true => Ok(()),
+            false => Err(EngineError::NotFound),
+        }
+    }
+
+    /// Deletes the package's files on disk and downloads everything again from scratch.
+    pub async fn redownload_package(&self, id: &str) -> Result<(), EngineError> {
+        let p = self.package(id).await?;
+        if p.staged {
+            return Err(EngineError::Invalid("package is not confirmed yet".into()));
+        }
+        // shortcut: an extraction starting right after this check isn't stopped; add an extractor cancel if that bites.
+        if p.archives
+            .iter()
+            .any(|a| a.status == crate::model::ArchiveStatus::Extracting)
+        {
+            return Err(EngineError::Invalid(
+                "wait for the extraction to finish".into(),
+            ));
+        }
+        let (tx, rx) = oneshot::channel();
+        self.inner
+            .cmd
+            .send(Cmd::Redownload(id.to_string(), tx))
+            .map_err(|_| EngineError::Stopped)?;
+        match rx.await.map_err(|_| EngineError::Stopped)? {
+            true => Ok(()),
+            false => Err(EngineError::NotFound),
+        }
+    }
+
+    /// Retries failed or password-blocked extractions, optionally with a new password.
+    pub async fn retry_extraction(
+        &self,
+        id: &str,
+        password: Option<&str>,
+    ) -> Result<(), EngineError> {
+        self.package(id).await?;
+        if let Some(pw) = password.map(str::trim).filter(|p| !p.is_empty()) {
+            db::set_package_password(&self.inner.db, id, Some(pw)).await?;
+        }
+        if crate::db::archives::retry_package(&self.inner.db, id).await? == 0 {
+            return Err(EngineError::Invalid("no failed extraction to retry".into()));
+        }
+        self.inner.emit_package(id).await;
+        self.inner.extract.notify.notify_one();
+        Ok(())
+    }
+
+    pub async fn passwords(&self) -> Result<Vec<String>, EngineError> {
+        Ok(crate::db::archives::passwords(&self.inner.db).await?)
+    }
+
+    pub async fn set_passwords(&self, list: Vec<String>) -> Result<Vec<String>, EngineError> {
+        let mut clean: Vec<String> = Vec::new();
+        for p in list
+            .into_iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+        {
+            if !clean.contains(&p) {
+                clean.push(p);
+            }
+        }
+        crate::db::archives::set_passwords(&self.inner.db, &clean).await?;
+        self.passwords().await
+    }
+
+    pub async fn log(
+        &self,
+        package_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<crate::model::LogEntry>, EngineError> {
+        Ok(crate::db::log::list(&self.inner.db, package_id, limit.clamp(1, 1000)).await?)
+    }
+
+    /// The 7-Zip binary in use, if any.
+    pub fn extractor(&self) -> Option<String> {
+        self.inner
+            .sevenzip
+            .as_ref()
+            .map(|t| t.path.display().to_string())
+    }
+
+    /// Stops all transfers, saving their progress, and ends the scheduler.
+    pub async fn shutdown(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.inner.cmd.send(Cmd::Shutdown(tx)).is_ok() {
+            let _ = rx.await;
+        }
+    }
+}
+
+async fn exists(p: &Path) -> bool {
+    tokio::fs::try_exists(p).await.unwrap_or(false)
+}

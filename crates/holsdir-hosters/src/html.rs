@@ -45,7 +45,10 @@ pub fn forms(html: &str) -> Vec<Form> {
                     let ia = attrs(&i[1]);
                     // Browsers don't send unticked checkboxes.
                     // shortcut: ticked ones are skipped too; handle `checked` once a site needs it.
-                    if ia.get("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox")) {
+                    if ia
+                        .get("type")
+                        .is_some_and(|t| t.eq_ignore_ascii_case("checkbox"))
+                    {
                         return None;
                     }
                     Some((

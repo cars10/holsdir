@@ -66,9 +66,9 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/system
 | `make api` | Regenerate `web/openapi.json` and the TS client types after API changes |
 | `cargo test -p holsdir-hosters --test live -- --ignored` | Live plugin tests against the real services; credentials via env or `.env.test` (see `crates/holsdir-hosters/tests/live.rs`) |
 | `make build`, `make image` | Release binary with embedded UI / production image |
-| `cargo run -p holsdir-engine --example testserver` | Local file server for engine testing (range/no-range, throttling, drops, errors) |
+| `cargo run -p holsdir --example testserver` | Local file server for engine testing (range/no-range, throttling, drops, errors) |
 
-Layout: `crates/holsdir` (binary, embeds `web/dist`), `holsdir-api` (axum routes, auth, WebSocket, OpenAPI), `holsdir-engine` (scheduler, chunked downloads, rate limits, routing, link intake), `holsdir-hosters` (hoster/debrid plugins, DLC), `holsdir-db` (SQLite, migrations), `holsdir-core` (config, settings, events, shared types), `web/` (Vue 3 + Vite + Tailwind).
+Layout: `crates/holsdir` (the app: binary + library, embeds `web/dist`; modules `api` (axum routes, auth, WebSocket, OpenAPI), `engine` (scheduler, chunked downloads, rate limits, routing, link intake, extraction), `db` (SQLite, migrations), plus config, settings, events and shared types at the root), `crates/holsdir-hosters` (hoster/debrid plugins, DLC; no dependency on the app), `web/` (Vue 3 + Vite + Tailwind).
 
 ## License
 

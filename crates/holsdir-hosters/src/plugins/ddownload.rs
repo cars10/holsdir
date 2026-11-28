@@ -5,9 +5,10 @@
 //! login form has no Turnstile captcha (JDownloader's plugin sets it "re by admin"). So
 //! every request here goes out with that User-Agent instead of the shared browser one.
 //!
-//! Account info (expiry, traffic) comes from the JSON API the official app uses, not from
-//! the account page's HTML. That API needs no API key (which accounts only have as
-//! affiliates): a password login returns a device token.
+//! Account info (expiry, traffic) comes from the JSON API the official app uses. That API
+//! needs no API key (which accounts only have as affiliates): a password login returns a
+//! device token. Since late 2026 it refuses new logins without app attestation
+//! (`attest_required`); then the website login is checked instead, which yields no traffic.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -29,6 +30,9 @@ static DIRECT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)href="(https?://[a-z0-9.-]+(?::\d+)?/d/[^"]+)""#).unwrap());
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?is)class="dk-dl-name"[^>]*>\s*([^<]+?)\s*<"#).unwrap());
+static EXPIRES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)Premium(?:\s+account)?\s+expire.*?(\d{1,2}\s+[A-Za-z]+\s+\d{4})").unwrap()
+});
 static SIZE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)class="dk-dl-size"[^>]*>\s*([\d.,]+\s*[KMGT]?B)\s*<"#).unwrap()
 });
@@ -83,40 +87,67 @@ impl Ddownload {
 
     /// One app API call; returns the whole JSON envelope (`status`, `msg`, `result`).
     async fn api_call(&self, req: reqwest::RequestBuilder) -> HostResult<serde_json::Value> {
-        let body = req.header("Accept", "application/json").send().await?.text().await?;
+        let body = req
+            .header("Accept", "application/json")
+            .send()
+            .await?
+            .text()
+            .await?;
         serde_json::from_str(&body)
             .map_err(|_| HostError::PluginBroken("ddownload: API answer is not JSON".into()))
     }
 
-    async fn api_login(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<String> {
+    /// `None`: the API won't let this client log in at all (attestation), not a credentials problem.
+    async fn api_login(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<Option<String>> {
         let form = [
             ("login", creds.login.as_str()),
             ("password", creds.secret.as_str()),
             ("auth_mode", "device"),
         ];
         let res = self
-            .api_call(ctx.client.post(format!("{}/auth/login", self.api)).form(&form))
+            .api_call(
+                ctx.client
+                    .post(format!("{}/auth/login", self.api))
+                    .form(&form),
+            )
             .await?;
         let msg = res["msg"].as_str().unwrap_or("no message");
-        match (res["status"].as_i64(), res["result"]["device_token"].as_str()) {
+        match (
+            res["status"].as_i64(),
+            res["result"]["device_token"].as_str(),
+        ) {
             (Some(200), Some(token)) if !token.is_empty() => {
                 self.tokens
                     .lock()
                     .unwrap()
                     .insert(creds.account_id.clone(), token.into());
-                Ok(token.into())
+                Ok(Some(token.into()))
             }
-            (Some(403), _) => Err(HostError::AuthFailed("wrong username or password".into())),
-            _ => Err(HostError::Temporary(format!("ddownload: API login failed ({msg})"))),
+            _ if res["code"] == "attest_required" => Ok(None),
+            // Other 403s (app outdated, blocked, ...) aren't proof the password is wrong.
+            (Some(403), _) if msg.to_ascii_lowercase().contains("password") => {
+                Err(HostError::AuthFailed("wrong username or password".into()))
+            }
+            _ => Err(HostError::Temporary(format!(
+                "ddownload: API login failed ({msg})"
+            ))),
         }
     }
 
-    async fn api_account_info(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo> {
+    /// `None` when the API refuses this client; see [`Self::api_login`].
+    async fn api_account_info(
+        &self,
+        ctx: &Ctx,
+        creds: &Credentials,
+    ) -> HostResult<Option<AccountInfo>> {
         let cached = self.tokens.lock().unwrap().get(&creds.account_id).cloned();
         let mut fresh = cached.is_none();
         let mut token = match cached {
             Some(t) => t,
-            None => self.api_login(ctx, creds).await?,
+            None => match self.api_login(ctx, creds).await? {
+                Some(t) => t,
+                None => return Ok(None),
+            },
         };
         let res = loop {
             let url = format!("{}/account/info", self.api);
@@ -128,27 +159,53 @@ impl Ddownload {
                 // Token revoked ("Sign out everywhere"): log in again once.
                 Some(403) if !fresh => {
                     fresh = true;
-                    token = self.api_login(ctx, creds).await?;
+                    self.tokens.lock().unwrap().remove(&creds.account_id);
+                    match self.api_login(ctx, creds).await? {
+                        Some(t) => token = t,
+                        None => return Ok(None),
+                    }
                 }
                 _ => {
                     let msg = res["msg"].as_str().unwrap_or("no message");
-                    return Err(HostError::Temporary(format!("ddownload: account info failed ({msg})")));
+                    return Err(HostError::Temporary(format!(
+                        "ddownload: account info failed ({msg})"
+                    )));
                 }
             }
         };
         let info = &res["result"];
         // Server local time read as UTC: an hour or two off, irrelevant for an expiry date.
-        let expires_at = info["premium_expire"].as_str().and_then(super::parse_datetime);
+        let expires_at = info["premium_expire"]
+            .as_str()
+            .and_then(super::parse_datetime);
         // Daily Ultimate traffic plus bought extra traffic, both in MB.
         let mb = |key: &str| match &info[key] {
             serde_json::Value::String(s) => s.parse::<i64>().ok(),
             v => v.as_i64(),
         };
-        let traffic_left = mb("traffic_left").map(|t| mb_to_bytes(t + mb("premium_traffic_left").unwrap_or(0)));
-        Ok(AccountInfo {
+        let traffic_left =
+            mb("traffic_left").map(|t| mb_to_bytes(t + mb("premium_traffic_left").unwrap_or(0)));
+        Ok(Some(AccountInfo {
             premium: expires_at.is_some_and(|e| e > super::now()),
             expires_at,
             traffic_left,
+        }))
+    }
+
+    /// Account info from the website: a login proves the credentials, the account page may
+    /// show the expiry date. Traffic isn't reported there.
+    async fn web_account_info(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo> {
+        let cookie = self.login(ctx, creds).await?;
+        let Some(page) = self.account_page(ctx, creds, &cookie).await? else {
+            return Err(HostError::AuthFailed("session rejected after login".into()));
+        };
+        let expires_at = EXPIRES.captures(&page).and_then(|c| parse_dmy(&c[1]));
+        Ok(AccountInfo {
+            // shortcut: without a readable expiry a logged-in account counts as premium; a free
+            // account then fails per file with "premium required". Parse the page's plan if that bites.
+            premium: expires_at.is_none_or(|e| e > super::now()),
+            expires_at,
+            traffic_left: None,
         })
     }
 
@@ -212,9 +269,14 @@ impl Ddownload {
         }
     }
 
-    /// Finds and pins the backend that knows the session, by asking for the account page.
-    /// `false` means no backend accepted the session: it really expired.
-    async fn pin_backend(&self, ctx: &Ctx, creds: &Credentials, cookie: &str) -> HostResult<bool> {
+    /// Finds and pins the backend that knows the session, by asking for the account page,
+    /// and returns that page. `None` means no backend accepted the session: it really expired.
+    async fn account_page(
+        &self,
+        ctx: &Ctx,
+        creds: &Credentials,
+        cookie: &str,
+    ) -> HostResult<Option<String>> {
         for attempt in 0..BACKEND_ATTEMPTS {
             let res = ctx
                 .client
@@ -223,18 +285,25 @@ impl Ddownload {
                 .send()
                 .await?;
             let srv = cookies(&res).into_iter().find(|c| c.starts_with("srv="));
-            let page = if res.status().is_redirection() { String::new() } else { res.text().await? };
+            let page = if res.status().is_redirection() {
+                String::new()
+            } else {
+                res.text().await?
+            };
             if logged_in(&page) {
                 if let Some(srv) = srv {
-                    self.backends.lock().unwrap().insert(creds.account_id.clone(), srv);
+                    self.backends
+                        .lock()
+                        .unwrap()
+                        .insert(creds.account_id.clone(), srv);
                 }
-                return Ok(true);
+                return Ok(Some(page));
             }
             // Wrong backend (or expired): forget the pin and let the next try land elsewhere.
             self.backends.lock().unwrap().remove(&creds.account_id);
             tracing::debug!(attempt, "ddownload: session not accepted by this backend");
         }
-        Ok(false)
+        Ok(None)
     }
 
     async fn session(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<String> {
@@ -257,7 +326,12 @@ impl Ddownload {
         cookie: &str,
     ) -> HostResult<Option<DirectLink>> {
         let page_url = format!("{}/{id}", self.web);
-        let res = ctx.client.get(&page_url).header("Cookie", cookie).send().await?;
+        let res = ctx
+            .client
+            .get(&page_url)
+            .header("Cookie", cookie)
+            .send()
+            .await?;
         if let Some(loc) = location(&res) {
             return self.follow(ctx, loc, cookie).await.map(Some);
         }
@@ -284,7 +358,8 @@ impl Ddownload {
             return Ok(Some(direct(html::decode_entities(&c[1]), cookie)));
         }
         // The free-download page (countdown/captcha): the session is gone or not premium.
-        if body.contains("Countdown") || body.contains("cf-turnstile") || body.contains("h-captcha") {
+        if body.contains("Countdown") || body.contains("cf-turnstile") || body.contains("h-captcha")
+        {
             let account = ctx
                 .client
                 .get(format!("{}/?op=my_account", self.web))
@@ -308,7 +383,9 @@ impl Ddownload {
 
     /// Follows redirects within ddownload.com until a file server URL appears.
     async fn follow(&self, ctx: &Ctx, mut loc: String, cookie: &str) -> HostResult<DirectLink> {
-        let own_host = url::Url::parse(&self.web).ok().and_then(|u| u.host_str().map(String::from));
+        let own_host = url::Url::parse(&self.web)
+            .ok()
+            .and_then(|u| u.host_str().map(String::from));
         for _ in 0..4 {
             let abs = url::Url::parse(&self.web)
                 .and_then(|base| base.join(&loc))
@@ -316,7 +393,12 @@ impl Ddownload {
             if abs.host_str().map(String::from) != own_host || abs.path().contains("/d/") {
                 return Ok(direct(abs.to_string(), cookie));
             }
-            let res = ctx.client.get(abs.as_str()).header("Cookie", cookie).send().await?;
+            let res = ctx
+                .client
+                .get(abs.as_str())
+                .header("Cookie", cookie)
+                .send()
+                .await?;
             match location(&res) {
                 Some(next) => loc = next,
                 None => {
@@ -326,7 +408,10 @@ impl Ddownload {
                         .captures(&body)
                         .map(|c| direct(html::decode_entities(&c[1]), cookie))
                         .ok_or_else(|| {
-                            HostError::Temporary(format!("ddownload: no download link after redirect ({})", title(&body)))
+                            HostError::Temporary(format!(
+                                "ddownload: no download link after redirect ({})",
+                                title(&body)
+                            ))
                         });
                 }
             }
@@ -445,7 +530,10 @@ impl Hoster for Ddownload {
 
     async fn account_info(&self, _ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo> {
         let ctx = &self.ctx;
-        self.api_account_info(ctx, creds).await
+        match self.api_account_info(ctx, creds).await? {
+            Some(info) => Ok(info),
+            None => self.web_account_info(ctx, creds).await,
+        }
     }
 
     fn state(&self, account_id: &str) -> Option<String> {
@@ -473,15 +561,17 @@ impl Hoster for Ddownload {
         };
         let id = Self::file_id(url).ok_or(HostError::Offline)?;
         let cookie = self.session(ctx, creds).await?;
-        if self.pin_backend(ctx, creds, &cookie).await?
-            && let Some(link) = self.try_resolve(ctx, &id, &self.with_backend(creds, &cookie)).await?
+        if self.account_page(ctx, creds, &cookie).await?.is_some()
+            && let Some(link) = self
+                .try_resolve(ctx, &id, &self.with_backend(creds, &cookie))
+                .await?
         {
             return Ok(link);
         }
         // Session expired: log in again once.
         let rejected = || HostError::AuthFailed("session rejected after login".into());
         let cookie = self.login(ctx, creds).await?;
-        if !self.pin_backend(ctx, creds, &cookie).await? {
+        if self.account_page(ctx, creds, &cookie).await?.is_none() {
             return Err(rejected());
         }
         self.try_resolve(ctx, &id, &self.with_backend(creds, &cookie))
@@ -498,4 +588,17 @@ fn mb_to_bytes(mb: i64) -> i64 {
 /// Logged-in pages link to the logout action.
 fn logged_in(page: &str) -> bool {
     page.contains("op=logout") || page.contains("/logout")
+}
+
+/// "26 April 2099" (as on the account page) to a timestamp.
+fn parse_dmy(s: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let mut it = s.split_whitespace();
+    let day: u32 = it.next()?.parse().ok()?;
+    let month = it.next()?.get(..3)?.to_ascii_lowercase();
+    let month = MONTHS.iter().position(|m| *m == month)? + 1;
+    let year: u32 = it.next()?.parse().ok()?;
+    super::parse_datetime(&format!("{year}-{month:02}-{day:02}"))
 }

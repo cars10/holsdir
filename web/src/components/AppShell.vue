@@ -3,11 +3,11 @@ import { onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import Logo from './Logo.vue'
-import { api } from '../api/client'
-import { speed } from '../format'
+import DownloadBar from './DownloadBar.vue'
 import { useAuth } from '../stores/auth'
 import { useLive } from '../stores/live'
 import { theme, toggleTheme } from '../theme'
+import { dragging, listenGlobally } from '../intake'
 
 // Entries without a route arrive in later milestones; they're shown so the layout is final.
 const nav = [
@@ -26,33 +26,31 @@ const router = useRouter()
 
 onMounted(live.connect)
 onUnmounted(live.disconnect)
+const stopIntake = listenGlobally(router)
+onUnmounted(stopIntake)
 
 async function logout() {
   live.disconnect()
   await auth.logout()
   router.push({ name: 'login' })
 }
-
-async function togglePause() {
-  await api.PATCH('/api/v1/settings', { body: { paused: !live.paused } })
-}
 </script>
 
 <template>
   <div class="grid min-h-dvh md:grid-cols-[232px_1fr]">
-    <aside class="hidden flex-col gap-1 border-r border-line bg-panel px-3.5 pt-[18px] pb-6 md:flex">
+    <aside class="sticky top-0 hidden h-dvh flex-col gap-1 border-r border-line bg-panel px-3 pt-[18px] pb-6 md:flex">
       <Logo class="px-2 pt-1 pb-[18px]" />
       <nav class="flex flex-col gap-1">
         <template v-for="item in nav" :key="item.label">
           <RouterLink
             v-if="'to' in item"
             :to="item.to"
-            class="flex items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium text-muted hover:text-text"
-            exact-active-class="bg-panel-2 !text-text ring-1 ring-line ring-inset"
+            class="flex items-center gap-2.5 rounded-md border-l-2 border-transparent px-2.5 py-2 font-medium text-muted transition-colors hover:bg-panel-2 hover:text-text"
+            exact-active-class="border-accent! bg-accent/10 text-accent!"
           >
             <Icon :name="item.icon" />{{ item.label }}
           </RouterLink>
-          <span v-else class="flex cursor-default items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium text-faint" title="Coming soon">
+          <span v-else class="flex cursor-default items-center gap-2.5 rounded-md border-l-2 border-transparent px-2.5 py-2 font-medium text-faint" title="Coming soon">
             <Icon :name="item.icon" />{{ item.label }}
           </span>
         </template>
@@ -64,18 +62,15 @@ async function togglePause() {
       </div>
     </aside>
 
-    <div class="flex min-w-0 flex-col pb-20 md:pb-0">
-      <header class="flex h-[60px] items-center gap-3 border-b border-line bg-panel px-4 md:px-6">
+    <!-- Bottom padding clears the fixed download bar (and the mobile nav below it). -->
+    <div class="flex min-w-0 flex-col pb-[180px] md:pb-[110px]">
+      <header class="sticky top-0 z-10 flex h-[60px] items-center gap-3 border-b border-line bg-panel/85 px-4 backdrop-blur-md md:px-6">
         <Logo class="md:hidden" />
-        <h1 class="hidden text-base font-semibold tracking-tight md:block">{{ String($route.name ?? '').replace(/^./, (c) => c.toUpperCase()) }}</h1>
+        <h1 class="pixel hidden text-base uppercase md:block"><span class="text-accent">&gt;</span> {{ String($route.name ?? '') }}<span class="animate-pulse text-accent">_</span></h1>
         <div class="flex-1" />
-        <span class="num hidden font-semibold sm:inline" :class="live.connected ? '' : 'text-faint'">{{ speed(live.totalSpeed) }}</span>
-        <span v-if="!live.connected" class="text-xs text-amber">offline</span>
-        <button class="btn" :class="live.paused ? 'border-amber text-amber' : ''" @click="togglePause">
-          {{ live.paused ? 'Resume all' : 'Pause all' }}
-        </button>
+        <span v-if="!live.connected" class="caps text-amber!">offline</span>
         <button
-          class="grid size-[34px] place-items-center rounded-[9px] border border-line bg-panel-2"
+          class="btn size-[34px] px-0"
           :aria-label="theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'"
           @click="toggleTheme"
         >
@@ -87,7 +82,16 @@ async function togglePause() {
       </main>
     </div>
 
-    <nav class="fixed inset-x-0 bottom-0 grid h-[72px] grid-cols-5 border-t border-line bg-panel pb-3 md:hidden">
+    <DownloadBar />
+
+    <div v-if="dragging" class="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-bg/70 backdrop-blur-sm">
+      <div class="rounded-2xl border-2 border-dashed border-accent bg-panel px-8 py-6 text-center">
+        <div class="font-semibold">Drop to add</div>
+        <div class="text-xs text-muted">a .dlc container or links</div>
+      </div>
+    </div>
+
+    <nav class="fixed inset-x-0 bottom-0 z-20 grid h-[72px] grid-cols-5 border-t border-line bg-panel pb-3 md:hidden">
       <template v-for="item in nav.filter((n) => ['Dashboard', 'Downloads', 'Add links', 'Accounts', 'Settings'].includes(n.label))" :key="item.label">
         <RouterLink v-if="'to' in item" :to="item.to" class="flex flex-col items-center justify-center gap-1 text-[10.5px] font-medium text-faint" exact-active-class="!text-accent">
           <Icon :name="item.icon" :size="22" />{{ item.label }}

@@ -13,6 +13,7 @@ const paths = {
   logout: 'M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3M10 17l-5-5 5-5M5 12h11',
   trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   copy: 'M8 8h12v12H8zM4 16V4h12',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
 } as const
 
 defineProps<{ name: keyof typeof paths; size?: number }>()
