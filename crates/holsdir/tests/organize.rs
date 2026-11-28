@@ -47,10 +47,10 @@ impl Env {
             .route(
                 "/search/shows",
                 get(|Query(q): Query<Vec<(String, String)>>| async move {
-                    let hit = q.iter().any(|(_, v)| v.to_lowercase().contains("dexter"));
+                    let hit = q.iter().any(|(_, v)| v.to_lowercase().contains("bonanza"));
                     Json(if hit {
-                        json!([{"show": {"id": 7, "name": "Dexter: Resurrection",
-                            "language": "English", "premiered": "2025-07-11"}}])
+                        json!([{"show": {"id": 7, "name": "Bonanza",
+                            "language": "English", "premiered": "1959-09-12"}}])
                     } else {
                         json!([])
                     })
@@ -60,8 +60,8 @@ impl Env {
                 "/shows/7/episodebynumber",
                 get(|Query(q): Query<Vec<(String, String)>>| async move {
                     let n: Vec<&str> = q.iter().map(|(_, v)| v.as_str()).collect();
-                    let title = if n == ["2", "1"] {
-                        "A Beautiful Day"
+                    let title = if n == ["1", "1"] {
+                        "A Rose for Lotta"
                     } else {
                         "Other"
                     };
@@ -78,24 +78,24 @@ impl Env {
                 "/3/search/tv",
                 get(move |Query(q): Query<Vec<(String, String)>>| async move {
                     Json(if german(&q) {
-                        json!({"results": [{"id": 9, "name": "Dexter: Wiedererwachen",
-                            "first_air_date": "2025-07-11"}]})
+                        json!({"results": [{"id": 9, "name": "Bonanza",
+                            "first_air_date": "1959-09-12"}]})
                     } else {
                         json!({"results": []})
                     })
                 }),
             )
             .route(
-                "/3/tv/9/season/2/episode/1",
+                "/3/tv/9/season/1/episode/1",
                 get(|| async {
-                    Json(json!({"name": "Ein schöner Tag", "air_date": "2026-07-11"}))
+                    Json(json!({"name": "Eine Falle für Little Joe", "air_date": "1959-09-12"}))
                 }),
             )
             .route(
                 "/3/search/movie",
                 get(move |Query(q): Query<Vec<(String, String)>>| async move {
                     Json(if german(&q) {
-                        json!({"results": [{"title": "Der Yeti", "release_date": "2026-03-01"}]})
+                        json!({"results": [{"title": "Nosferatu, eine Symphonie des Grauens", "release_date": "1922-02-16"}]})
                     } else {
                         json!({"results": []})
                     })
@@ -196,15 +196,15 @@ fn files_under(dir: &Path) -> Vec<String> {
 async fn episode_movie_and_unsorted() {
     let env = Env::new("all", None).await;
 
-    let ep = "Dexter.Resurrection.S02E01.German.DL.720p.WEB.h264-WvF";
+    let ep = "Bonanza.S01E01.German.DL.720p.WEB.h264-GRP";
     let p = env
         .add(
             ep,
             &[
                 &format!("{ep}.mkv"),
                 &format!("{ep}.de.srt"),
-                "dexter-sample.mkv",
-                "wvf.nfo",
+                "bonanza-sample.mkv",
+                "grp.nfo",
             ],
             None,
         )
@@ -216,9 +216,8 @@ async fn episode_movie_and_unsorted() {
         "{:?}",
         p.organize_note
     );
-    // German release: TVmaze's English show name isn't used, its episode title is.
-    let base =
-        "Series/Dexter Resurrection/Season 02/Dexter Resurrection - S02E01 - A Beautiful Day";
+    // No TMDB key: the episode title comes from TVmaze (English).
+    let base = "Series/Bonanza/Season 01/Bonanza - S01E01 - A Rose for Lotta";
     assert_eq!(
         files_under(&env.media()),
         [format!("{base}.de.srt"), format!("{base}.mkv")]
@@ -243,13 +242,13 @@ async fn episode_movie_and_unsorted() {
     assert_eq!(mkv.size, Some(2000));
     assert!(!mkv.unsorted);
 
-    let movie = "The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS";
+    let movie = "Nosferatu.1922.German.1080p.BluRay.x264-GRP";
     let p = env.add(movie, &[&format!("{movie}.mkv")], None).await;
     let p = env.wait(&p.id, organized).await;
     assert_eq!(p.organize_status, Some(OrganizeStatus::Done));
     assert!(
         env.media()
-            .join("Movies/The Yeti (2026)/The Yeti (2026).mkv")
+            .join("Movies/Nosferatu (1922)/Nosferatu (1922).mkv")
             .is_file()
     );
 
@@ -287,17 +286,17 @@ async fn episode_movie_and_unsorted() {
 #[tokio::test]
 async fn english_names_and_name_clashes() {
     let env = Env::new("english", Some("en")).await;
-    let ep = "Dexter.Resurrection.S02E01.720p.WEB.h264-WvF";
+    let ep = "bonanza.s01e01.720p.web.h264-grp";
     for _ in 0..2 {
         let p = env.add(ep, &[&format!("{ep}.mkv")], None).await;
         env.wait(&p.id, organized).await;
     }
-    let dir = "Series/Dexter - Resurrection/Season 02";
+    let dir = "Series/Bonanza/Season 01";
     assert_eq!(
         files_under(&env.media()),
         [
-            format!("{dir}/Dexter - Resurrection - S02E01 - A Beautiful Day (2).mkv"),
-            format!("{dir}/Dexter - Resurrection - S02E01 - A Beautiful Day.mkv"),
+            format!("{dir}/Bonanza - S01E01 - A Rose for Lotta (2).mkv"),
+            format!("{dir}/Bonanza - S01E01 - A Rose for Lotta.mkv"),
         ],
         "English: the looked-up show name; a second copy never overwrites"
     );
@@ -306,17 +305,17 @@ async fn english_names_and_name_clashes() {
 #[tokio::test]
 async fn tmdb_names_in_the_release_language() {
     let env = Env::with_tmdb("tmdb", None, Some("k")).await;
-    let ep = "Dexter.Wiedererwachen.S02E01.German.DL.720p.WEB.h264-WvF";
+    let ep = "Bonanza.S01E01.German.DL.720p.WEB.h264-GRP";
     let p = env.add(ep, &[&format!("{ep}.mkv")], None).await;
     env.wait(&p.id, organized).await;
-    let movie = "The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS";
+    let movie = "Nosferatu.1922.German.1080p.BluRay.x264-GRP";
     let p = env.add(movie, &[&format!("{movie}.mkv")], None).await;
     env.wait(&p.id, organized).await;
     assert_eq!(
         files_under(&env.media()),
         [
-            "Movies/Der Yeti (2026)/Der Yeti (2026).mkv",
-            "Series/Dexter - Wiedererwachen/Season 02/Dexter - Wiedererwachen - S02E01 - Ein schöner Tag.mkv",
+            "Movies/Nosferatu, eine Symphonie des Grauens (1922)/Nosferatu, eine Symphonie des Grauens (1922).mkv",
+            "Series/Bonanza/Season 01/Bonanza - S01E01 - Eine Falle für Little Joe.mkv",
         ]
     );
 }
@@ -330,9 +329,9 @@ async fn live_lookups() {
         eprintln!("no HOLSDIR_TMDB_KEY: only the TVmaze part runs");
     }
 
-    // Without a key: TVmaze, English.
+    // Without a key: TVmaze, English; the show name is spelled as TVmaze has it.
     let env = Env::live("live-tvmaze", None).await;
-    let ep = "Breaking.Bad.S01E01.720p.WEB.h264-GRP";
+    let ep = "bonanza.s01e01.720p.web.h264-grp";
     let p = env.add(ep, &[&format!("{ep}.mkv")], None).await;
     let p = env.wait(&p.id, organized).await;
     assert_eq!(
@@ -343,16 +342,15 @@ async fn live_lookups() {
     );
     assert_eq!(
         files_under(&env.media()),
-        ["Series/Breaking Bad/Season 01/Breaking Bad - S01E01 - Pilot.mkv"]
+        ["Series/Bonanza/Season 01/Bonanza - S01E01 - A Rose for Lotta (Pilot).mkv"]
     );
 
     let Some(key) = key else { return };
     // With a key: TMDB, in the release's language.
     let env = Env::live("live-tmdb", Some(&key)).await;
     for name in [
-        "Breaking.Bad.S01E01.German.DL.720p.WEB.h264-GRP",
-        "Dexter.Wiedererwachen.S01E01.German.DL.720p.WEB.h264-WvF",
-        "The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS",
+        "Bonanza.S01E01.German.DL.720p.WEB.h264-GRP",
+        "Nosferatu.1922.German.1080p.BluRay.x264-GRP",
     ] {
         let p = env.add(name, &[&format!("{name}.mkv")], None).await;
         let p = env.wait(&p.id, organized).await;
@@ -365,14 +363,11 @@ async fn live_lookups() {
     }
     let files = files_under(&env.media());
     eprintln!("{files:#?}");
-    assert!(files.contains(
-        &"Series/Breaking Bad/Season 01/Breaking Bad - S01E01 - Der Einstieg.mkv".into()
-    ));
-    assert!(files.contains(&"Movies/The Yeti (2026)/The Yeti (2026).mkv".into()));
-    assert!(
-        files.iter().any(|f| f.starts_with(
-            "Series/Dexter - Wiedererwachen/Season 01/Dexter - Wiedererwachen - S01E01 - "
-        )),
-        "German show name and an episode title from TMDB"
+    assert_eq!(
+        files,
+        [
+            "Movies/Nosferatu, eine Symphonie des Grauens (1922)/Nosferatu, eine Symphonie des Grauens (1922).mkv",
+            "Series/Bonanza/Season 01/Bonanza - S01E01 - Eine Falle für Little Joe.mkv",
+        ]
     );
 }

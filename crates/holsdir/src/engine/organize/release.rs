@@ -304,22 +304,22 @@ mod tests {
 
     #[test]
     fn episode() {
-        let r = parse("Dexter.Wiedererwachen.S02E01.German.DL.720p.WEB.h264-WvF");
+        let r = parse("Bonanza.S01E01.German.DL.720p.WEB.h264-GRP");
         assert_eq!(r.kind, Kind::Episode);
-        assert_eq!(r.title, "Dexter Wiedererwachen");
-        assert_eq!((r.season, r.episodes.as_slice()), (Some(2), &[1][..]));
+        assert_eq!(r.title, "Bonanza");
+        assert_eq!((r.season, r.episodes.as_slice()), (Some(1), &[1][..]));
         assert_eq!(r.language, Some("de"));
         assert_eq!(r.resolution.as_deref(), Some("720p"));
         assert_eq!(r.source.as_deref(), Some("WEB"));
         assert_eq!(r.vcodec.as_deref(), Some("AVC"));
-        assert_eq!(r.group.as_deref(), Some("WvF"));
+        assert_eq!(r.group.as_deref(), Some("GRP"));
     }
 
     #[test]
     fn movie() {
-        let r = parse("The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS");
+        let r = parse("Nosferatu.1922.German.1080p.BluRay.x264-GRP");
         assert_eq!(r.kind, Kind::Movie);
-        assert_eq!((r.title.as_str(), r.year), ("The Yeti", Some(2026)));
+        assert_eq!((r.title.as_str(), r.year), ("Nosferatu", Some(1922)));
         assert_eq!(r.resolution.as_deref(), Some("1080p"));
     }
 
@@ -376,9 +376,9 @@ mod tests {
         // Obfuscated file inside a well-named package.
         let r = best(&[
             "a461ddf036116c25",
-            "The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS",
+            "Nosferatu.1922.German.1080p.BluRay.x264-GRP",
         ]);
-        assert_eq!((r.kind, r.title.as_str()), (Kind::Movie, "The Yeti"));
+        assert_eq!((r.kind, r.title.as_str()), (Kind::Movie, "Nosferatu"));
         // Episode file without tags inside a tagged package.
         let pack = parse("Show.S01.German.DL.720p.WEB.x264-GRP");
         assert_eq!((pack.title.as_str(), pack.season), ("Show", Some(1)));

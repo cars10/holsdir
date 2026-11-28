@@ -42,23 +42,23 @@ curl -fsS -X POST "$JELLYFIN_URL/Library/Refresh" \\
   -H "Authorization: MediaBrowser Token=$JELLYFIN_APIKEY"`,
   env: `HOLSDIR_EVENT=package_organized
 HOLSDIR_PACKAGE_ID=0193f0c2-5a1e-7c3d-9b2a-4e6f8a1b2c3d
-HOLSDIR_PACKAGE_NAME=The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS
-HOLSDIR_PACKAGE_DIR=/data/downloads/The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS
-HOLSDIR_EXTRACT_DIR=/data/downloads/The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS
+HOLSDIR_PACKAGE_NAME=Nosferatu.1922.German.1080p.BluRay.x264-GRP
+HOLSDIR_PACKAGE_DIR=/data/downloads/Nosferatu.1922.German.1080p.BluRay.x264-GRP
+HOLSDIR_EXTRACT_DIR=/data/downloads/Nosferatu.1922.German.1080p.BluRay.x264-GRP
 HOLSDIR_DOWNLOAD_DIR=/data/downloads
-HOLSDIR_TARGETS=/media/Movies/The Yeti (2026)/The Yeti (2026).mkv`,
+HOLSDIR_TARGETS=/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv`,
   stdin: `{
   "event": "package_organized",
   "package": {
-    "id": "0193f0c2-…", "name": "The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS",
+    "id": "0193f0c2-…", "name": "Nosferatu.1922.German.1080p.BluRay.x264-GRP",
     "finished_at": 1795867200, "organize_status": "done",
-    "files": [{ "name": "the.yeti.part1.rar", "size": 1610612736, "status": "done", … }],
-    "archives": [{ "first_part": "the.yeti.part1.rar", "status": "done", … }],
-    "moves": [{ "target": "/media/Movies/The Yeti (2026)/The Yeti (2026).mkv", … }]
+    "files": [{ "name": "nosferatu.part1.rar", "size": 1610612736, "status": "done", … }],
+    "archives": [{ "first_part": "nosferatu.part1.rar", "status": "done", … }],
+    "moves": [{ "target": "/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv", … }]
   },
-  "targets": "/media/Movies/The Yeti (2026)/The Yeti (2026).mkv"
+  "targets": "/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv"
 }`,
-  log: 'package_organized: `/scripts/jellyfin-refresh.sh` ok: The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS: /media/Movies/The Yeti (2026)/The Yeti (2026).mkv',
+  log: 'package_organized: `/scripts/jellyfin-refresh.sh` ok: Nosferatu.1922.German.1080p.BluRay.x264-GRP: /media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv',
 }
 
 const hooks = ref<Schemas['Hook'][]>([])

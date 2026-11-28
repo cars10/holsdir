@@ -461,12 +461,12 @@ pub fn preview(media_dir: Option<&str>, templates: [&str; 3]) -> [Result<String,
         &[
             &common[..],
             &[
-                ("title", "The Yeti"),
-                ("year", "2026"),
-                ("initial", "Y"),
-                ("group", "NEXUS"),
-                ("filename", "the.yeti.2026.german.dl.1080p.web.x264-nexus"),
-                ("package", "The.Yeti.2026.German.DL.1080p.WEB.x264-NEXUS"),
+                ("title", "Nosferatu"),
+                ("year", "1922"),
+                ("initial", "N"),
+                ("group", "GRP"),
+                ("filename", "nosferatu.1922.german.1080p.bluray.x264-grp"),
+                ("package", "Nosferatu.1922.German.1080p.BluRay.x264-GRP"),
             ],
         ]
         .concat(),
@@ -475,24 +475,18 @@ pub fn preview(media_dir: Option<&str>, templates: [&str; 3]) -> [Result<String,
         &[
             &common[..],
             &[
-                ("title", "Dexter: Resurrection"),
-                ("show", "Dexter: Resurrection"),
-                ("year", "2025"),
-                ("initial", "D"),
-                ("season", "2"),
+                ("title", "Bonanza"),
+                ("show", "Bonanza"),
+                ("year", "1959"),
+                ("initial", "B"),
+                ("season", "1"),
                 ("episode", "1"),
-                ("sxe", "S02E01"),
-                ("episode_title", "A Beautiful Day"),
-                ("airdate", "2026-07-11"),
-                ("group", "WvF"),
-                (
-                    "filename",
-                    "Dexter.Resurrection.S02E01.German.DL.1080p.WEB.h264-WvF",
-                ),
-                (
-                    "package",
-                    "Dexter.Resurrection.S02E01.German.DL.1080p.WEB.h264-WvF",
-                ),
+                ("sxe", "S01E01"),
+                ("episode_title", "A Rose for Lotta"),
+                ("airdate", "1959-09-12"),
+                ("group", "GRP"),
+                ("filename", "Bonanza.S01E01.German.DL.1080p.WEB.h264-GRP"),
+                ("package", "Bonanza.S01E01.German.DL.1080p.WEB.h264-GRP"),
             ],
         ]
         .concat(),
@@ -516,7 +510,7 @@ pub fn preview(media_dir: Option<&str>, templates: [&str; 3]) -> [Result<String,
     ]
 }
 
-/// For A–Z folders: "The Yeti" → "Y", "2012" → "#".
+/// For A–Z folders: "The Kid" → "K", "2012" → "#".
 fn initial(title: &str) -> String {
     let lower = title.to_lowercase();
     let rest = [
@@ -577,7 +571,7 @@ fn file_stem(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Appends to the file name (`with_extension` would cut at dots in titles like `The.Yeti.2026`).
+/// Appends to the file name (`with_extension` would cut at dots in titles like `Nosferatu.1922`).
 fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
     let mut s = base.as_os_str().to_owned();
     s.push(suffix);
@@ -624,7 +618,7 @@ mod tests {
 
     #[test]
     fn initials() {
-        assert_eq!(initial("The Yeti"), "Y");
+        assert_eq!(initial("The Kid"), "K");
         assert_eq!(initial("Die Hard"), "H");
         assert_eq!(initial("2012"), "#");
         assert_eq!(initial("Ägypten"), "Ä");

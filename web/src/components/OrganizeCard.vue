@@ -65,14 +65,14 @@ async function save() {
   setTimeout(() => (saved.value = false), 1500)
 }
 
-// Shown next to the templates; examples use the preview's sample episode.
+// Shown next to the templates; examples use the title Nosferatu: A Symphony of Horror.
 const modifiers = [
-  { syntax: '{title.dots}', does: 'spaces → dots', example: 'Dexter.Resurrection' },
-  { syntax: '{title.underscores}', does: 'spaces → underscores', example: 'Dexter_Resurrection' },
-  { syntax: '{title.lower}', does: 'lower case', example: 'dexter - resurrection' },
-  { syntax: '{title.upper}', does: 'upper case', example: 'DEXTER - RESURRECTION' },
+  { syntax: '{title.dots}', does: 'spaces → dots', example: 'Nosferatu.A.Symphony.of.Horror' },
+  { syntax: '{title.underscores}', does: 'spaces → underscores', example: 'Nosferatu_A_Symphony_of_Horror' },
+  { syntax: '{title.lower}', does: 'lower case', example: 'nosferatu - a symphony of horror' },
+  { syntax: '{title.upper}', does: 'upper case', example: 'NOSFERATU - A SYMPHONY OF HORROR' },
   { syntax: '{season:02}', does: 'pad with zeros', example: '02' },
-  { syntax: '{ - episode_title}', does: 'text before the name only if there is a value', example: ' - A Beautiful Day' },
+  { syntax: '{ - episode_title}', does: 'text before the name only if there is a value', example: ' - A Rose for Lotta' },
   { syntax: '/path/…', does: 'leading / ignores the media folder', example: '' },
 ]
 

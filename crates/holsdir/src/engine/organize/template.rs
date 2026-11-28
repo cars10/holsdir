@@ -166,7 +166,8 @@ pub fn render(template: &str, vars: &Vars) -> Result<PathBuf, String> {
     }))
 }
 
-/// Release-name style: `Dexter - Resurrection` → `Dexter.Resurrection` (a lone dash is dropped).
+/// Release-name style: `Nosferatu - A Symphony of Horror` → `Nosferatu.A.Symphony.of.Horror`
+/// (a lone dash is dropped).
 fn join_words(v: &str, sep: &str) -> String {
     v.split_whitespace()
         .filter(|w| *w != "-")
@@ -207,8 +208,8 @@ mod tests {
     #[test]
     fn filebot_style_movie() {
         let v = vars(&[
-            ("title", "The Yeti"),
-            ("year", "2026"),
+            ("title", "Nosferatu"),
+            ("year", "1922"),
             ("hd", "HD"),
             ("vcodec", "AVC"),
             ("audio", "EAC3 5.1"),
@@ -216,26 +217,22 @@ mod tests {
         let t = "/media/Movies/{title.dots}.{year}.{hd}{.hdr.dots}.{vcodec}.{audio.dots}";
         assert_eq!(
             render(t, &v).unwrap(),
-            PathBuf::from("/media/Movies/The.Yeti.2026.HD.AVC.EAC3.5.1")
+            PathBuf::from("/media/Movies/Nosferatu.1922.HD.AVC.EAC3.5.1")
         );
     }
 
     #[test]
     fn series_with_and_without_episode_title() {
         let t = "Series/{show}/S{season:02}/{sxe}{ - episode_title}";
-        let mut v = vars(&[
-            ("show", "Dexter: Resurrection"),
-            ("season", "2"),
-            ("sxe", "S02E01"),
-        ]);
+        let mut v = vars(&[("show", "Bonanza"), ("season", "1"), ("sxe", "S01E01")]);
         assert_eq!(
             render(t, &v).unwrap(),
-            PathBuf::from("Series/Dexter - Resurrection/S02/S02E01")
+            PathBuf::from("Series/Bonanza/S01/S01E01")
         );
-        v.insert("episode_title", "A Beautiful Day / Night?".into());
+        v.insert("episode_title", "A Rose for Lotta / Pilot?".into());
         assert_eq!(
             render(t, &v).unwrap(),
-            PathBuf::from("Series/Dexter - Resurrection/S02/S02E01 - A Beautiful Day - Night")
+            PathBuf::from("Series/Bonanza/S01/S01E01 - A Rose for Lotta - Pilot")
         );
     }
 
@@ -250,18 +247,21 @@ mod tests {
 
     #[test]
     fn dots_read_like_a_release_name() {
-        let v = vars(&[("title", "Dexter: Resurrection"), ("audio", "EAC3  5.1")]);
+        let v = vars(&[
+            ("title", "Nosferatu: A Symphony of Horror"),
+            ("audio", "EAC3  5.1"),
+        ]);
         assert_eq!(
             render("{title.dots}.{audio.dots}", &v).unwrap(),
-            PathBuf::from("Dexter.Resurrection.EAC3.5.1")
+            PathBuf::from("Nosferatu.A.Symphony.of.Horror.EAC3.5.1")
         );
         assert_eq!(
             render("{title.lower.underscores}", &v).unwrap(),
-            PathBuf::from("dexter_resurrection")
+            PathBuf::from("nosferatu_a_symphony_of_horror")
         );
         assert_eq!(
             render("{title}", &v).unwrap(),
-            PathBuf::from("Dexter - Resurrection"),
+            PathBuf::from("Nosferatu - A Symphony of Horror"),
             "without a modifier the colon still becomes a dash"
         );
     }
