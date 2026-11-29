@@ -1,5 +1,9 @@
-# Dev image for the backend: cargo-watch rebuilds and restarts on change.
-FROM rust:1.100-trixie
+# Dev images for `compose.yml` and the make targets: everything builds and runs in here, nothing
+# on the host. Compose runs them as your uid (HOST_UID, set by the Makefile) so files they write
+# into the repo stay yours; whatever they write inside the image is open to any uid for that.
+
+# Backend: cargo-watch rebuilds and restarts on change.
+FROM rust:1.100-trixie AS api
 
 # 7-Zip with RAR support for extraction, MediaInfo for organizing.
 RUN sed -i "s/^Components: main$/Components: main non-free/" /etc/apt/sources.list.d/debian.sources \
@@ -9,10 +13,16 @@ RUN sed -i "s/^Components: main$/Components: main non-free/" /etc/apt/sources.li
 RUN cargo install cargo-watch --locked \
     && rustup component add rustfmt clippy
 
-# Named volumes inherit ownership from the image, so prepare them for uid 1000.
+# Named volumes copy permissions from the image when first created.
 ENV CARGO_TARGET_DIR=/target
-RUN mkdir -p /target /data /downloads \
-    && chown -R 1000:1000 /usr/local/cargo /target /data /downloads
+RUN mkdir -p /target /data /downloads /media \
+    && chmod -R a+rwX /usr/local/cargo /target /data /downloads /media
 
-USER 1000:1000
 WORKDIR /app
+
+# Web UI: Vite dev server, typecheck, build.
+FROM node:24-alpine AS web
+# A uid without a passwd entry has no usable home for npm's cache.
+ENV HOME=/tmp
+RUN mkdir -p /app/web/node_modules && chmod a+rwX /app/web/node_modules
+WORKDIR /app/web

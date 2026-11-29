@@ -4,6 +4,5 @@
 /media
 /web/node_modules
 /web/dist
-/config.toml
 /.env.test
 *.dlc

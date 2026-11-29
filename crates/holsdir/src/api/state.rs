@@ -21,8 +21,7 @@ pub struct AppState {
 impl AppState {
     /// Builds the state and, if no admin password exists yet, generates a setup token.
     pub async fn new(db: SqlitePool, config: Config, engine: Engine) -> sqlx::Result<Self> {
-        let needs_setup =
-            config.auth.is_enabled() && crate::db::auth::admin_password_hash(&db).await?.is_none();
+        let needs_setup = crate::db::auth::admin_password_hash(&db).await?.is_none();
         let setup_token = needs_setup.then(crate::api::auth::random_token);
         if let Some(t) = &setup_token {
             tracing::warn!("no admin password set; open the web UI and enter setup token: {t}");

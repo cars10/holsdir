@@ -641,8 +641,6 @@ export interface components {
             status: components["schemas"]["ArchiveStatus"];
         };
         AuthStatus: {
-            /** @description False when auth is disabled via `HOLSDIR_AUTH=disabled`. */
-            auth_enabled: boolean;
             authenticated: boolean;
             /** @description True until the admin password has been set. */
             setup_required: boolean;
@@ -1134,7 +1132,6 @@ export interface components {
             setup_token: string;
         };
         SystemInfo: {
-            auth_enabled: boolean;
             /** @description Free space where downloads and (if set apart) extracted files go. */
             disks: components["schemas"]["Disk"][];
             /** @description Where finished downloads go (the setting, or its default). */

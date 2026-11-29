@@ -1689,15 +1689,10 @@
       "AuthStatus": {
         "type": "object",
         "required": [
-          "auth_enabled",
           "setup_required",
           "authenticated"
         ],
         "properties": {
-          "auth_enabled": {
-            "type": "boolean",
-            "description": "False when auth is disabled via `HOLSDIR_AUTH=disabled`."
-          },
           "authenticated": {
             "type": "boolean"
           },
@@ -3130,14 +3125,10 @@
           "version",
           "uptime_secs",
           "webui_enabled",
-          "auth_enabled",
           "download_dir",
           "disks"
         ],
         "properties": {
-          "auth_enabled": {
-            "type": "boolean"
-          },
           "disks": {
             "type": "array",
             "items": {

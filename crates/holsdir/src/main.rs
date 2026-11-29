@@ -43,20 +43,13 @@ async fn serve() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::try_new(&config.log).unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
 
-    if !config.auth.is_enabled() {
-        tracing::warn!("authentication is DISABLED; only run this behind an authenticating proxy");
-    }
-
     let db = holsdir::db::connect(&config.data_dir)
         .await
         .map_err(|e| anyhow::anyhow!(e))
         .context("opening database")?;
     let bind = config.bind;
-    let webui = config.webui.is_enabled();
-    let clicknload = config
-        .clicknload
-        .is_enabled()
-        .then_some(config.clicknload_bind);
+    let webui = config.webui_enabled;
+    let clicknload = config.clicknload_enabled.then_some(config.clicknload_bind);
     let vault = holsdir::db::vault::Vault::load_or_create(&config.data_dir)
         .context("loading secret key")?;
     // Used until a download folder is set in the settings.

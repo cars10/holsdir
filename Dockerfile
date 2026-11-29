@@ -30,7 +30,6 @@ USER holsdir
 # Click'n'Load listens on all container interfaces; publish it on the host's loopback only
 # (-p 127.0.0.1:9666:9666), since the protocol has no authentication.
 ENV HOLSDIR_DATA_DIR=/data \
-    HOLSDIR_CONFIG=/data/config.toml \
     HOLSDIR_CLICKNLOAD_BIND=0.0.0.0:9666
 # Downloads go to /data/downloads unless another folder is set under Settings → Downloads.
 VOLUME ["/data"]

@@ -1,12 +1,12 @@
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use holsdir::Config;
 use holsdir::api::AppState;
-use holsdir::{Config, Toggle};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-async fn app(auth: Toggle) -> (Router, AppState) {
+async fn app() -> (Router, AppState) {
     let db = holsdir::db::connect_memory().await;
     let downloads = std::env::temp_dir().join(format!("holsdir-api-test-{}", std::process::id()));
     let vault = holsdir::db::vault::Vault::from_key(&[3; 32]);
@@ -14,12 +14,35 @@ async fn app(auth: Toggle) -> (Router, AppState) {
     let engine = holsdir::engine::Engine::start(db.clone(), Default::default(), engine_cfg)
         .await
         .unwrap();
-    let config = Config {
-        auth,
-        ..Config::default()
-    };
-    let state = AppState::new(db, config, engine).await.unwrap();
+    let state = AppState::new(db, Config::default(), engine).await.unwrap();
     (holsdir::api::router(state.clone()), state)
+}
+
+/// An app whose admin is set up, with every request sent as that logged-in session.
+async fn logged_in_app() -> Router {
+    let (app, state) = app().await;
+    let setup_token = state.setup_token.lock().unwrap().clone().unwrap();
+    let (s, cookie, _) = send(
+        &app,
+        post(
+            "/api/v1/auth/setup",
+            json!({"setup_token": setup_token, "password": "correct horse"}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let cookie = header::HeaderValue::from_str(&cookie.unwrap()).unwrap();
+    app.layer(tower::util::MapRequestLayer::new(
+        move |mut req: Request<Body>| {
+            let h = req.headers_mut();
+            h.insert(header::COOKIE, cookie.clone());
+            h.insert(
+                holsdir::api::auth::CSRF_HEADER,
+                header::HeaderValue::from_static("1"),
+            );
+            req
+        },
+    ))
 }
 
 async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Option<String>, Value) {
@@ -43,7 +66,7 @@ fn post(uri: &str, body: Value) -> Request<Body> {
 
 #[tokio::test]
 async fn setup_session_and_tokens() {
-    let (app, state) = app(Toggle::Enabled).await;
+    let (app, state) = app().await;
     let setup_token = state.setup_token.lock().unwrap().clone().unwrap();
 
     // Protected routes reject anonymous callers.
@@ -97,7 +120,7 @@ async fn setup_session_and_tokens() {
     assert_eq!(s, StatusCode::CONFLICT);
 
     // Session cookie works for reads.
-    let (s, _, body) = send(
+    let (s, _, _) = send(
         &app,
         Request::get("/api/v1/system")
             .header(header::COOKIE, &cookie)
@@ -106,7 +129,6 @@ async fn setup_session_and_tokens() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body["auth_enabled"], true);
 
     // Cookie writes need the CSRF header.
     let mut req = post("/api/v1/tokens", json!({"name": "script"}));
@@ -214,19 +236,6 @@ async fn setup_session_and_tokens() {
 }
 
 #[tokio::test]
-async fn auth_disabled_allows_everything() {
-    let (app, state) = app(Toggle::Disabled).await;
-    assert!(state.setup_token.lock().unwrap().is_none());
-    let (s, _, body) = send(
-        &app,
-        Request::get("/api/v1/system").body(Body::empty()).unwrap(),
-    )
-    .await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(body["auth_enabled"], false);
-}
-
-#[tokio::test]
 async fn openapi_lists_all_routes() {
     let paths: Vec<String> = holsdir::api::openapi().paths.paths.into_keys().collect();
     for p in [
@@ -250,7 +259,7 @@ fn json_req(method: &str, uri: &str, body: Value) -> Request<Body> {
 
 #[tokio::test]
 async fn packages_and_settings() {
-    let (app, _) = app(Toggle::Disabled).await;
+    let app = logged_in_app().await;
 
     // Links without a plugin are rejected, not added.
     let (s, _, body) = send(
@@ -382,7 +391,7 @@ async fn packages_and_settings() {
 
 #[tokio::test]
 async fn services_and_account_validation() {
-    let (app, _) = app(Toggle::Disabled).await;
+    let app = logged_in_app().await;
     let (s, _, body) = send(
         &app,
         Request::get("/api/v1/services")

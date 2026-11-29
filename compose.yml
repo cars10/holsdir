@@ -1,10 +1,10 @@
-# Development stack: `make dev`, then open http://localhost:5173
 services:
   api:
     build:
       context: .
       dockerfile: Dockerfile.dev
-    # A real init as PID 1 passes Ctrl+C on; otherwise Docker waits 10 s and kills.
+      target: api
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     init: true
     command: cargo watch -w crates -w Cargo.toml -x "run -p holsdir"
     environment:
@@ -13,30 +13,29 @@ services:
       HOLSDIR_CLICKNLOAD_BIND: 0.0.0.0:9666
     ports:
       - "8080:8080"
-      # Click'n'Load: loopback only, it has no authentication.
-      - "12345:9666"
+      - "9666:9666"
     volumes:
       - .:/app
       - cargo-registry:/usr/local/cargo/registry
       - target:/target
-      # Bind mounts so you can see the database and downloads; `make reset` wipes them.
       - ./data:/data
-      # The default download folder (downloads in the data folder); change it under Settings.
       - ./downloads:/downloads
       - ./media:/media
 
   web:
-    image: node:24-alpine
-    working_dir: /app/web
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+      target: web
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     init: true
-    command: sh -c "npm ci && exec npm run dev -- --host 0.0.0.0"
+    command: sh -c "[ node_modules/.package-lock.json -nt package-lock.json ] || npm ci; exec npm run dev -- --host 0.0.0.0"
     environment:
       VITE_API_TARGET: http://api:8080
     ports:
       - "5173:5173"
     volumes:
       - .:/app
-      # Linux-musl node_modules stay in the container so they don't clash with the host's.
       - web-node-modules:/app/web/node_modules
 
 volumes:

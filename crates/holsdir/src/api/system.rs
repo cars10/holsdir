@@ -16,7 +16,6 @@ pub struct SystemInfo {
     pub version: String,
     pub uptime_secs: u64,
     pub webui_enabled: bool,
-    pub auth_enabled: bool,
     /// The 7-Zip binary used for extraction; null if none was found.
     pub extractor: Option<String>,
     /// The MediaInfo binary used for quality tags; null if none was found.
@@ -60,8 +59,7 @@ async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
     Json(SystemInfo {
         version: crate::VERSION.into(),
         uptime_secs: state.started.elapsed().as_secs(),
-        webui_enabled: state.config.webui.is_enabled(),
-        auth_enabled: state.config.auth.is_enabled(),
+        webui_enabled: state.config.webui_enabled,
         extractor: state.engine.extractor(),
         mediainfo: state.engine.mediainfo(),
         download_dir: state.engine.download_dir().display().to_string(),

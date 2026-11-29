@@ -65,7 +65,7 @@ async function logout() {
           >
             <Icon :name="theme === 'dark' ? 'moon' : 'sun'" />
           </button>
-          <button v-if="auth.status?.auth_enabled" class="grid size-9 place-items-center rounded-md text-muted hover:bg-panel-2 hover:text-text" aria-label="Log out" title="Log out" @click="logout">
+          <button class="grid size-9 place-items-center rounded-md text-muted hover:bg-panel-2 hover:text-text" aria-label="Log out" title="Log out" @click="logout">
             <Icon name="logout" />
           </button>
         </div>

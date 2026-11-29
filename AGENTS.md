@@ -13,11 +13,14 @@ to run it; this file covers how to change it.
 
 ## Build and check
 
+Everything runs in Docker through make; don't run cargo or npm on the host.
+
 ```sh
-make test    # cargo test --workspace + vue-tsc
-make lint    # cargo fmt --check, clippy -D warnings, vue-tsc
-make api     # after changing any API type or Event: regenerates openapi.json and schema.d.ts
-cd web && npm run build
+make test       # cargo test --workspace + vue-tsc
+make lint       # cargo fmt --check, clippy -D warnings, vue-tsc
+make fmt        # cargo fmt
+make api        # after changing any API type or Event: regenerates openapi.json and schema.d.ts
+make web-build  # production build of the UI
 ```
 
 Run `make api`, then `make lint` and `make test`, before calling a change done.

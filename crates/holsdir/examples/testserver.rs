@@ -1,8 +1,9 @@
-//! Local file server for manual engine testing, e.g. the kill -9 resume check:
+//! Local file server for manual engine testing, e.g. the kill -9 resume check. Runs inside the
+//! dev stack's api container, so the backend reaches it on its own loopback:
 //!
-//!   cargo run -p holsdir-engine --example testserver -- 127.0.0.1:9000
+//!   make testserver
 //!   # then add http://127.0.0.1:9000/file/5368709120/big.bin?rate=50000000
-//!   cargo run -p holsdir-engine --example testserver -- verify <file> 5368709120
+//!   make testserver ARGS="verify /downloads/<file> 5368709120"
 //!
 //! See tests/support/server.rs for the query options.
 

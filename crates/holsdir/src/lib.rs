@@ -6,7 +6,7 @@ pub mod events;
 pub mod model;
 pub mod settings;
 
-pub use config::{Config, Toggle};
+pub use config::Config;
 pub use settings::Settings;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

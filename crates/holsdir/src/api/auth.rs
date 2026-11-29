@@ -94,9 +94,6 @@ pub struct ViaToken;
 
 /// Returns whether the caller used an API token.
 async fn authenticate(state: &AppState, headers: &HeaderMap, method: &Method) -> ApiResult<bool> {
-    if !state.config.auth.is_enabled() {
-        return Ok(false);
-    }
     if let Some(token) = bearer(headers) {
         return match db::use_token(&state.db, &sha256_hex(token)).await? {
             true => Ok(true),
@@ -138,8 +135,6 @@ async fn start_session(state: &AppState) -> ApiResult<impl IntoResponse + use<>>
 
 #[derive(Serialize, ToSchema)]
 pub struct AuthStatus {
-    /// False when auth is disabled via `HOLSDIR_AUTH=disabled`.
-    pub auth_enabled: bool,
     /// True until the admin password has been set.
     pub setup_required: bool,
     pub authenticated: bool,
@@ -152,7 +147,6 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
     let setup_required = state.setup_token.lock().unwrap().is_some();
     let authenticated = authenticate(&state, &headers, &Method::GET).await.is_ok();
     Ok(Json(AuthStatus {
-        auth_enabled: state.config.auth.is_enabled(),
         setup_required,
         authenticated,
     }))
@@ -212,9 +206,6 @@ async fn login(
     State(state): State<AppState>,
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<Response> {
-    if !state.config.auth.is_enabled() {
-        return Err(ApiError::BadRequest("auth is disabled".into()));
-    }
     let Some(hash) = db::admin_password_hash(&state.db).await? else {
         return Err(ApiError::Unauthorized);
     };
