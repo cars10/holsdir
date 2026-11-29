@@ -13,7 +13,7 @@ const hosters = computed(() => byHoster(props.pkg).map((g) => g[0]!))
 </script>
 
 <template>
-  <div class="flex items-center gap-x-5 px-5 py-3">
+  <div class="flex items-center gap-x-3 px-4 py-3 sm:gap-x-5 sm:px-5">
     <div class="flex min-w-0 flex-1 cursor-pointer items-start gap-2" @click="open = !open">
       <button class="mt-[5px] shrink-0 text-faint hover:text-text" :aria-expanded="open" :aria-label="open ? `Collapse ${pkg.name}` : `Expand ${pkg.name}`" @click.stop="open = !open">
         <svg class="size-3.5 transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>

@@ -67,7 +67,7 @@ onMounted(async () => {
 
 <template>
   <div class="grid items-start gap-6 lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-10">
-    <nav class="-mx-4 flex gap-1 overflow-x-auto px-4 lg:sticky lg:top-[104px] lg:mx-0 lg:flex-col lg:px-0" aria-label="Settings sections">
+    <nav class="no-scrollbar -mx-4 flex gap-1 overflow-x-auto px-4 lg:sticky lg:top-[104px] lg:mx-0 lg:flex-col lg:px-0" aria-label="Settings sections">
       <RouterLink
         v-for="x in sections"
         :key="x.key"

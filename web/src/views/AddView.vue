@@ -75,7 +75,7 @@ function onPick(e: Event) {
 <template>
   <section class="grid gap-6 lg:grid-cols-[420px_1fr]">
     <form class="card self-start" @submit.prevent="submit">
-      <div class="card-head border-b border-line">Paste anything <span class="font-normal text-muted">· URLs are extracted</span></div>
+      <div class="card-head border-b border-line">Paste anything <span class="hidden font-normal text-muted sm:inline">· URLs are extracted</span></div>
       <div class="flex flex-col gap-3 p-5">
         <textarea
           v-model="text"

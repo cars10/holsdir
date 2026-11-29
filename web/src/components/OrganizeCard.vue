@@ -128,7 +128,7 @@ const templates = [
         </p>
       </div>
 
-      <div class="flex items-center gap-3 p-5">
+      <div class="flex flex-wrap items-center gap-3 p-5">
         <label class="flex items-center gap-2 text-muted"><input v-model="form.organize" type="checkbox" class="accent-accent" /> Organize finished packages</label>
         <div class="flex-1" />
         <span v-if="saved" class="text-green">Saved</span>

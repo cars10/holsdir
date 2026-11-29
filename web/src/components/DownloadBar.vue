@@ -85,7 +85,7 @@ const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings
     :class="live.paused ? 'border-amber/60 bg-amber/5' : 'border-line-2'"
     aria-label="Download status"
   >
-    <div class="mx-auto flex h-14 max-w-[1400px] items-center gap-5 px-4 md:px-10">
+    <div class="mx-auto flex h-14 max-w-[1400px] items-center gap-3 px-4 sm:gap-5 md:px-10">
       <span class="caps flex shrink-0 items-center gap-2" :class="status.text"><span class="size-1.5 rounded-xs" :class="status.dot" />{{ status.label }}</span>
 
       <template v-if="busy">
@@ -115,13 +115,13 @@ const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings
       <!-- Idle with nothing queued there is nothing to pause; paused it must stay to resume. -->
       <button
         v-if="busy || live.paused"
-        class="btn ml-auto h-9 shrink-0 px-3 font-semibold"
+        class="btn ml-auto h-9 shrink-0 px-2.5 font-semibold sm:px-3"
         :class="live.paused ? 'border-amber! text-amber' : ''"
         :aria-label="live.paused ? 'Resume all downloads' : 'Pause all downloads'"
         :disabled="pending.busy('pause')"
         @click="togglePause"
       >
-        <Icon :name="live.paused ? 'play' : 'pause'" :size="14" />{{ live.paused ? 'Resume' : 'Pause' }}
+        <Icon :name="live.paused ? 'play' : 'pause'" :size="14" /><span class="hidden sm:inline">{{ live.paused ? 'Resume' : 'Pause' }}</span>
       </button>
     </div>
   </footer>

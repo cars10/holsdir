@@ -51,7 +51,7 @@ const savePassword = () => password.value !== (props.pkg.password ?? '') && patc
 </script>
 
 <template>
-  <dl class="grid grid-cols-[88px_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2.5 border-t border-line bg-panel-2 px-5 py-3 pl-10 text-[12.5px]">
+  <dl class="grid grid-cols-1 items-baseline gap-x-4 gap-y-1 sm:grid-cols-[88px_minmax(0,1fr)] sm:gap-y-2.5 border-t border-line bg-panel-2 px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px]">
     <dt class="caps">{{ pkg.download_path ? 'Downloaded' : 'Save to' }}</dt>
     <dd class="min-w-0">
       <div class="num truncate" :class="{ 'text-muted': !pkg.download_path }" :title="saveTo">{{ saveTo }}</div>
@@ -102,6 +102,6 @@ const savePassword = () => password.value !== (props.pkg.password ?? '') && patc
     </template>
 
     <slot />
-    <p v-if="error" class="col-span-2 text-xs text-red" role="alert">{{ error }}</p>
+    <p v-if="error" class="text-xs sm:col-span-2 text-red" role="alert">{{ error }}</p>
   </dl>
 </template>

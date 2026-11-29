@@ -1,5 +1,6 @@
-# Production image: static musl binary with the web UI embedded, on Debian for 7-Zip with
-# RAR support (Alpine's 7zip package is built without the RAR codec).
+# Production image: the binary with the web UI embedded, on Debian for 7-Zip with RAR support
+# (Alpine's 7zip package is built without the RAR codec). The build stage is Debian too, so the
+# binary matches the runtime's glibc; Alpine's musl-built rustc compiles about 2-3x slower.
 
 FROM node:24-alpine AS web
 WORKDIR /web
@@ -8,13 +9,17 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM rust:1.100-alpine AS build
-RUN apk add --no-cache musl-dev
+FROM rust:1.100-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY --from=web /web/dist web/dist
-RUN cargo build --release --locked -p holsdir
+# Cache mounts keep the crate downloads and compiled dependencies between builds, so a code change
+# only recompiles our own crates. The target dir isn't part of the image, hence the copy out.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked -p holsdir \
+    && cp target/release/holsdir /usr/local/bin/holsdir
 
 FROM debian:trixie-slim
 # 7zip-rar lives in Debian's non-free component; mediainfo reads quality tags for organizing.
@@ -26,7 +31,7 @@ RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.li
     && chmod 777 /data /opt/downloads /opt/media
 # No fixed user: run it with `user:` / `--user` so the files belong to the host user. The folders
 # are open to any uid for when they aren't bind-mounted (named volumes copy these permissions).
-COPY --from=build /src/target/release/holsdir /usr/local/bin/holsdir
+COPY --from=build /usr/local/bin/holsdir /usr/local/bin/holsdir
 VOLUME ["/data"]
 EXPOSE 8080 9666
 HEALTHCHECK --interval=30s --timeout=5s CMD ["holsdir", "health"]

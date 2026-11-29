@@ -53,7 +53,7 @@ const tabs = [
 
 <template>
   <div class="flex flex-wrap items-center gap-2">
-    <div class="flex overflow-x-auto rounded-md border border-line bg-panel p-0.5" role="tablist">
+    <div class="no-scrollbar flex max-w-full overflow-x-auto rounded-md border border-line bg-panel p-0.5" role="tablist">
       <button
         v-for="t in tabs"
         :key="t.key"

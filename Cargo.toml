@@ -48,7 +48,16 @@ utoipa = { version = "6", features = ["axum_extras", "uuid"] }
 utoipa-axum = "0.3"
 utoipa-scalar = { version = "0.4", features = ["axum"] }
 
+# Full debuginfo roughly doubles the target dir and slows every link. Line tables keep file:line
+# in panics and backtraces for our crates; nobody steps through dependencies in a debugger here.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
-codegen-units = 1
+# No `codegen-units = 1`: it compiles our crates on one core and roughly doubles every rebuild,
+# for a slightly smaller binary.
 strip = true

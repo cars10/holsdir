@@ -106,7 +106,7 @@ function detail(a: Account) {
       </div>
     </div>
     <p v-if="selected?.secret_help" class="-mt-2 px-5 pb-3 text-xs text-faint">{{ selected.secret_help }}</p>
-    <div class="flex items-center gap-3 px-5 pb-5">
+    <div class="flex flex-wrap items-center gap-3 px-5 pb-5">
       <button class="btn btn-primary" :disabled="busy('add') || !secret">{{ busy('add') ? 'Adding…' : 'Add account' }}</button>
       <span v-if="error" class="text-red" role="alert">{{ error }}</span>
     </div>
@@ -115,10 +115,10 @@ function detail(a: Account) {
   <div class="card">
     <div class="card-head">Accounts</div>
     <template v-for="a in live.accountList" :key="a.id">
-    <div class="flex items-center gap-3 border-t border-line px-5 py-3" :class="a.enabled ? '' : 'opacity-70'">
-      <div class="min-w-0 flex-1">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-5 py-3" :class="a.enabled ? '' : 'opacity-70'">
+      <div class="min-w-0 flex-1 basis-full sm:basis-0">
         <div class="flex items-center gap-2">
-          <span class="font-semibold">{{ nameOf(a.service) }}</span>
+          <span class="shrink-0 font-semibold">{{ nameOf(a.service) }}</span>
           <span class="truncate text-muted">{{ a.login }}</span>
           <span v-if="checking(a.id)" class="inline-flex h-[20px] items-center gap-1 rounded-xs px-2 text-[11px] font-semibold text-muted ring-1 ring-line ring-inset"><Icon name="refresh" :size="11" class="motion-safe:animate-spin" />checking</span>
           <span v-else class="inline-flex h-[20px] items-center rounded-xs px-2 text-[11px] font-semibold" :class="statusTone[a.status]">{{ a.status }}</span>
@@ -141,7 +141,7 @@ function detail(a: Account) {
           <input :id="`secret-${a.id}`" v-model="edit.secret" type="password" class="input num" autocomplete="new-password" placeholder="leave empty to keep" />
         </div>
       </div>
-      <div class="mt-3 flex items-center gap-2">
+      <div class="mt-3 flex flex-wrap items-center gap-2">
         <button class="btn btn-primary h-[30px]" :disabled="busy(`save-${a.id}`) || (!edit.secret && edit.login.trim() === a.login)">{{ busy(`save-${a.id}`) ? 'Saving…' : 'Save' }}</button>
         <button type="button" class="btn h-[30px]" @click="editing = null">Cancel</button>
         <span v-if="editError" class="text-xs text-red" role="alert">{{ editError }}</span>

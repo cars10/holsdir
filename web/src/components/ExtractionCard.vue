@@ -71,7 +71,7 @@ const save = () =>
       <label class="label" for="pws">Archive passwords <span class="font-normal text-faint">· one per line</span></label>
       <textarea id="pws" v-model="passwords" class="num min-h-28 w-full resize-y rounded-md border border-line bg-panel-2 p-3 text-[12px] outline-none focus:border-accent" />
     </div>
-    <div class="flex items-center gap-3 p-5">
+    <div class="flex flex-wrap items-center gap-3 p-5">
       <label class="flex items-center gap-2 text-muted"><input v-model="form.extract" type="checkbox" class="accent-accent" /> Extract automatically</label>
       <div class="flex-1" />
       <span v-if="saved" class="text-green">Saved</span>

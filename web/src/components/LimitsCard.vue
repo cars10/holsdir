@@ -57,7 +57,7 @@ const fields = [
     <div class="flex flex-col gap-2 px-5 pb-5 text-muted">
       <label class="flex items-center gap-2"><input v-model="form.auto_confirm" type="checkbox" class="accent-accent" /> Start added links immediately (skip review)</label>
     </div>
-    <div class="flex items-center gap-3 px-5 pb-5">
+    <div class="flex flex-wrap items-center gap-3 px-5 pb-5">
       <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
       <span v-if="saved" class="text-green">Saved</span>
       <span v-if="error" class="text-red" role="alert">{{ error }}</span>

@@ -149,6 +149,13 @@ function removeClick() {
   setTimeout(() => (removeArmed.value = false), 3000)
 }
 
+// Phones get ↑/↓ in the menu instead: the hover-only buttons can't be reached by touch and
+// would take room from the name.
+function moveClick(by: -1 | 1) {
+  menu.value?.hidePopover()
+  emit('move', by)
+}
+
 // One key for all of them: they all change the whole package, so only one runs at a time.
 function run(key: string, danger: boolean) {
   if (danger && confirming.value !== key) return (confirming.value = key)
@@ -194,10 +201,18 @@ function run(key: string, danger: boolean) {
       <template #actions>
         <template v-if="order">
           <!-- Reordering is occasional: only on hover/focus, so the row stays calm. -->
-          <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)"><Icon name="up" :size="14" /></button>
-          <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)"><Icon name="down" :size="14" /></button>
+          <button class="btn hidden h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100 md:inline-flex" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)"><Icon name="up" :size="14" /></button>
+          <button class="btn hidden h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100 md:inline-flex" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)"><Icon name="down" :size="14" /></button>
         </template>
-        <button v-if="canToggle" class="btn h-[30px] px-2.5" :disabled="busy('toggle') || busy('action')" @click="toggle"><Icon :name="state.active ? 'pause' : 'play'" :size="13" />{{ state.active ? 'Pause' : 'Start' }}</button>
+        <button
+          v-if="canToggle"
+          class="btn h-[30px] w-[30px] px-0 sm:w-auto sm:px-2.5"
+          :disabled="busy('toggle') || busy('action')"
+          :aria-label="`${state.active ? 'Pause' : 'Start'} ${pkg.name}`"
+          @click="toggle"
+        >
+          <Icon :name="state.active ? 'pause' : 'play'" :size="13" /><span class="hidden sm:inline">{{ state.active ? 'Pause' : 'Start' }}</span>
+        </button>
         <button
           class="btn h-[30px] px-0"
           :disabled="busy('action')"
@@ -208,7 +223,14 @@ function run(key: string, danger: boolean) {
         >
           <template v-if="removeArmed">Remove?</template><Icon v-else name="trash" :size="14" />
         </button>
-        <button v-if="actions.some((a) => a.show)" class="btn h-[30px] w-[30px] px-0 text-muted" :disabled="busy('action')" :popovertarget="`menu-${pkg.id}`" :aria-label="`Actions for ${pkg.name}`">
+        <button
+          v-if="actions.some((a) => a.show) || order"
+          class="btn h-[30px] w-[30px] px-0 text-muted"
+          :class="{ 'md:hidden': !actions.some((a) => a.show) }"
+          :disabled="busy('action')"
+          :popovertarget="`menu-${pkg.id}`"
+          :aria-label="`Actions for ${pkg.name}`"
+        >
           <Icon name="more" :size="16" />
         </button>
         <div
@@ -219,6 +241,14 @@ function run(key: string, danger: boolean) {
           :style="{ position: 'fixed', top: `${menuPos.top}px`, right: `${menuPos.right}px`, left: 'auto', bottom: 'auto' }"
           @beforetoggle="placeMenu"
         >
+          <template v-if="order">
+            <button class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 disabled:opacity-50 md:hidden" :disabled="!order.up" @click="moveClick(-1)">
+              <span class="font-medium">Move up</span><span class="text-xs text-muted">Download earlier</span>
+            </button>
+            <button class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 disabled:opacity-50 md:hidden" :disabled="!order.down" @click="moveClick(1)">
+              <span class="font-medium">Move down</span><span class="text-xs text-muted">Download later</span>
+            </button>
+          </template>
           <template v-for="a in actions" :key="a.key">
             <button
               v-if="a.show"
@@ -233,7 +263,7 @@ function run(key: string, danger: boolean) {
         </div>
       </template>
     </PackageHeader>
-    <div v-if="actionError" class="border-t border-line bg-red/5 px-5 py-2 pl-10 text-xs text-red">{{ actionError }}</div>
+    <div v-if="actionError" class="border-t border-line bg-red/5 px-4 sm:px-5 py-2 sm:pl-10 text-xs text-red">{{ actionError }}</div>
     <PackageSettings v-if="open" :pkg="pkg">
       <template v-if="extracted.length">
         <dt class="caps">Extracted</dt>
@@ -259,7 +289,7 @@ function run(key: string, danger: boolean) {
         </dd>
       </template>
     </PackageSettings>
-    <form v-if="blocked.length" class="flex flex-wrap items-center gap-2 border-t border-line bg-red/5 px-5 py-3 pl-10" @submit.prevent="retry">
+    <form v-if="blocked.length" class="flex flex-wrap items-center gap-2 border-t border-line bg-red/5 px-4 sm:px-5 py-3 sm:pl-10" @submit.prevent="retry">
       <span class="text-xs text-red">{{ blocked[0]?.error }}</span>
       <div class="flex-1" />
       <input v-model="password" class="input num h-[30px] w-48" placeholder="archive password" autocomplete="off" />
@@ -267,7 +297,7 @@ function run(key: string, danger: boolean) {
       <span v-if="retryError" class="w-full text-xs text-red">{{ retryError }}</span>
     </form>
     <ul v-if="open" class="bg-panel-2">
-      <li v-for="f in pkg.files" :key="f.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-5 py-3 pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
+      <li v-for="f in pkg.files" :key="f.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-2">
             <HosterIcon :url="f.url" :title="f.hoster" />
@@ -283,7 +313,7 @@ function run(key: string, danger: boolean) {
       </li>
     </ul>
     <ul v-if="open && pkg.archives.length" class="bg-panel-2">
-      <li v-for="a in pkg.archives" :key="a.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-5 py-3 pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
+      <li v-for="a in pkg.archives" :key="a.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-2" :title="a.first_part">
             <Icon name="archive" :size="14" class="shrink-0 text-violet" />

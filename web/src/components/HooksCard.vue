@@ -99,17 +99,17 @@ const save = () =>
         Examples are in <code class="num">examples/hooks</code>.
       </p>
       <div class="flex flex-col gap-2 p-5">
-        <div v-for="(h, i) in hooks" :key="i" class="flex items-center gap-2">
+        <div v-for="(h, i) in hooks" :key="i" class="flex flex-wrap items-center gap-2 sm:flex-nowrap">
           <input v-model="h.enabled" type="checkbox" class="accent-accent" :aria-label="`Enable hook ${i + 1}`" />
-          <select v-model="h.event" class="input w-44 shrink-0">
+          <select v-model="h.event" class="input w-auto flex-1 sm:w-44 sm:flex-none">
             <option v-for="e in events" :key="e" :value="e">{{ e === '*' ? 'every event' : e }}</option>
           </select>
-          <input v-model="h.command" class="input num" placeholder="/scripts/notify.sh" />
+          <input v-model="h.command" class="input num order-last sm:order-none" placeholder="/scripts/notify.sh" />
           <button type="button" class="btn h-[34px] px-2 text-muted" :aria-label="`Remove hook ${i + 1}`" @click="hooks.splice(i, 1)"><Icon name="trash" :size="14" /></button>
         </div>
         <div v-if="!hooks.length" class="text-faint">No hooks.</div>
       </div>
-      <div class="flex items-center gap-3 px-5 pb-5">
+      <div class="flex flex-wrap items-center gap-3 px-5 pb-5">
         <button type="button" class="btn" @click="hooks.push({ event: 'package_finished', command: '', enabled: true })">Add hook</button>
         <label class="flex items-center gap-2 text-muted">Timeout <input v-model.number="timeout" type="number" min="1" class="input num h-[30px] w-20" /> s</label>
         <div class="flex-1" />
@@ -119,7 +119,7 @@ const save = () =>
       </div>
 
       <section class="border-t border-line px-5 py-4 text-xs">
-        <div class="mb-3 flex items-center gap-3">
+        <div class="mb-3 flex flex-wrap items-center gap-3">
           <span class="caps">Example: refresh Jellyfin after organizing</span>
           <div class="flex-1" />
           <button type="button" class="btn h-[28px] px-2.5 text-xs" @click="hooks.push({ event: example.event, command: example.command, enabled: true })">Add this hook</button>
