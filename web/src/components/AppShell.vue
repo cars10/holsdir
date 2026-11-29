@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import Logo from './Logo.vue'
 import DownloadBar from './DownloadBar.vue'
 import { useAuth } from '../stores/auth'
 import { useLive } from '../stores/live'
+import { useDefaults } from '../stores/defaults'
 import { theme, toggleTheme } from '../theme'
 import { dragging, listenGlobally } from '../intake'
 
@@ -25,6 +26,8 @@ const live = useLive()
 const router = useRouter()
 
 onMounted(live.connect)
+const defaults = useDefaults()
+watch(() => route.name, defaults.load, { immediate: true })
 onUnmounted(live.disconnect)
 const stopIntake = listenGlobally(router)
 onUnmounted(stopIntake)
@@ -40,7 +43,7 @@ async function logout() {
   <div class="min-h-dvh pb-[160px] lg:pb-[88px]">
     <header class="sticky top-0 z-30 border-b border-line bg-bg/85 backdrop-blur-md">
       <div class="mx-auto flex h-14 max-w-[1400px] items-center gap-10 px-4 md:px-10">
-        <Logo />
+        <RouterLink :to="{ name: 'dashboard' }" class="rounded-md" aria-label="Dashboard"><Logo /></RouterLink>
         <nav class="hidden h-full items-stretch lg:flex" aria-label="Main">
           <RouterLink
             v-for="item in nav"
@@ -50,6 +53,7 @@ async function logout() {
             :class="{ 'text-text! after:bg-accent!': isActive(item.to) }"
           >
             {{ item.label }}
+            <span v-if="item.to === '/add' && live.staged.length" class="num ml-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-xs bg-accent/15 px-1 text-[11px] font-semibold text-accent" :title="`${live.staged.length} staged`">{{ live.staged.length }}</span>
           </RouterLink>
         </nav>
         <div class="flex-1" />
@@ -97,7 +101,11 @@ async function logout() {
         class="flex flex-col items-center justify-center gap-1 text-[10.5px] font-medium text-faint"
         :class="{ '!text-accent': isActive(item.to) }"
       >
-        <Icon :name="item.icon" :size="22" />{{ item.label }}
+        <span class="relative">
+          <Icon :name="item.icon" :size="22" />
+          <span v-if="item.to === '/add' && live.staged.length" class="num absolute -top-1 -right-2.5 inline-flex h-[15px] min-w-[15px] items-center justify-center rounded-xs bg-accent-fill px-0.5 text-[10px] font-semibold text-accent-ink">{{ live.staged.length }}</span>
+        </span>
+        {{ item.label }}
       </RouterLink>
     </nav>
   </div>

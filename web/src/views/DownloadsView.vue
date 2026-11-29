@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { queueOf, swapInQueue } from '../queue'
@@ -9,13 +9,6 @@ import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
 
 const live = useLive()
-const organizeDefault = ref(false)
-const extractDefault = ref(false)
-onMounted(async () => {
-  const s = (await api.GET('/api/v1/settings')).data
-  organizeDefault.value = s?.organize ?? false
-  extractDefault.value = s?.extract ?? false
-})
 // The tab lives in ?tab= so a reload lands on the same one; replace, so tabs don't fill the history.
 const route = useRoute()
 const router = useRouter()
@@ -83,8 +76,6 @@ const tabs = [
       v-for="(p, i) in shown"
       :key="p.id"
       :pkg="p"
-      :organize-default="organizeDefault"
-      :extract-default="extractDefault"
       :order="filter === 'unfinished' ? { up: i > 0 && !busy('move'), down: i < shown.length - 1 && !busy('move') } : undefined"
       @move="(by) => move(i, by)"
     />

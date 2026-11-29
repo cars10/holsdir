@@ -121,3 +121,14 @@ export const barClass: Record<Tone, string> = {
   violet: 'bg-violet',
   gray: 'bg-faint',
 }
+
+/** A package's files grouped by hoster, biggest group first. */
+export function byHoster(p: Package) {
+  const groups = new Map<string, Schemas['FileView'][]>()
+  for (const f of p.files) groups.set(f.hoster, [...(groups.get(f.hoster) ?? []), f])
+  return [...groups.values()].sort((a, b) => b.length - a.length)
+}
+
+/** The Extract/Organize chips in an expanded package, staged or not. */
+export const chip = 'inline-flex h-[24px] items-center gap-1 rounded-xs px-2.5 text-[11.5px] font-semibold'
+export const chipOff = 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset'

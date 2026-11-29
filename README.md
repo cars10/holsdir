@@ -4,8 +4,17 @@ A fast, lightweight, self-hosted download manager for share hosters.
 
 ## Run
 
+Create the folders first, as the user that should own the files (Docker would create missing ones
+as root, and holsdir could not write to them):
+
+```sh
+mkdir -p data /path/to/downloads /path/to/media
+id -u && id -g   # the ids for --user / user: below
+```
+
 ```sh
 docker run -d \
+           --user 1000:1000 \
            -p 8080:8080 \ # web ui and api
            -p 9666:9666 \ # click'n load
            -v ./data:/data \
@@ -21,6 +30,7 @@ services:
   holsdir:
     image: ghcr.io/cars10/holsdir
     restart: unless-stopped
+    user: "1000:1000"         # your id -u:id -g
     ports:
       - "8080:8080"           # web ui and api
       - "9666:9666"           # click'n load

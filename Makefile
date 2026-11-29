@@ -56,12 +56,10 @@ api: dirs
 web-build:
 	$(WEB) sh -c '$(NPM_DEPS) && npm run build'
 
-# Production image (release binary with the UI embedded).
-image:
-	docker build -t holsdir:dev .
+build_push:
+	docker build -t ghcr.io/cars10/holsdir:latest .
+	docker push ghcr.io/cars10/holsdir:latest
 
-# File server for engine testing inside the running dev stack (`make dev`); see
-# crates/holsdir/examples/testserver.rs. Pass e.g. ARGS="verify /opt/downloads/big.bin 5368709120".
 testserver:
 	docker compose exec api cargo run -p holsdir --example testserver -- $(ARGS)
 

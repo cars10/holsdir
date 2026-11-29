@@ -1,9 +1,13 @@
 <script setup lang="ts">
-// One staged package on the Add links page: review and edit before it starts.
+// One staged package: review and edit before it starts. Same header and settings rows as
+// PackageRow, minus the progress bar.
 import { computed, nextTick, ref, watch } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import { bytes } from '../format'
+import { byHoster } from '../packageState'
 import HosterIcon from './HosterIcon.vue'
+import PackageHeader from './PackageHeader.vue'
+import PackageSettings from './PackageSettings.vue'
 import { useLive } from '../stores/live'
 import Icon from './Icon.vue'
 import { useBusy } from '../busy'
@@ -11,40 +15,25 @@ import { useBusy } from '../busy'
 type Package = Schemas['PackageView']
 
 // selectable: show the merge checkbox (only useful with more than one package).
-const props = defineProps<{
-  pkg: Package
-  downloadDir: string
-  organizeDefault: boolean
-  extractDefault: boolean
-  selected: boolean
-  selectable: boolean
-}>()
+const props = defineProps<{ pkg: Package; selected: boolean; selectable: boolean }>()
 const emit = defineEmits<{ 'update:selected': [value: boolean] }>()
 
 const live = useLive()
 const error = ref<string | null>(null)
 const size = computed(() => props.pkg.files.reduce((s, f) => s + (f.size ?? 0), 0))
-const organizes = computed(() => props.pkg.organize ?? props.organizeDefault)
-const extracts = computed(() => props.pkg.extract ?? props.extractDefault)
 const offline = computed(() => props.pkg.files.filter((f) => f.online === false))
-const hosters = computed(() => [...new Set(props.pkg.files.map((f) => f.hoster))])
+const hosters = computed(() => byHoster(props.pkg))
 // Collapsed by default: the summary below the name says what matters without opening it.
 const open = ref(false)
-const hosterSummary = computed(() =>
-  hosters.value.map((h) => {
-    const files = props.pkg.files.filter((f) => f.hoster === h)
-    return { name: h, url: files[0]!.url, count: files.length }
-  }),
-)
 const online = computed(() => {
   const n = props.pkg.files.length
   const off = offline.value.length
   const pending = props.pkg.files.filter((f) => live.checking.has(f.id)).length
   const unchecked = props.pkg.files.filter((f) => f.online == null).length
-  if (pending) return { text: `checking ${n - pending} of ${n}${off ? ` · ${off} offline` : ''}`, cls: off ? 'text-red' : 'text-muted', dot: 'bg-faint animate-pulse' }
-  if (off) return { text: `${off} of ${n} offline`, cls: 'text-red', dot: 'bg-red' }
-  if (unchecked) return { text: `${n - unchecked} of ${n} online · ${unchecked} not checked`, cls: 'text-muted', dot: 'bg-faint' }
-  return { text: n === 1 ? 'online' : `all ${n} online`, cls: 'text-green', dot: 'bg-green' }
+  if (pending) return { text: `checking ${n - pending}/${n}${off ? ` · ${off} offline` : ''}`, cls: off ? 'text-red' : 'text-muted', dot: 'bg-faint animate-pulse' }
+  if (off) return { text: `${off}/${n} offline`, cls: 'text-red', dot: 'bg-red' }
+  if (unchecked) return { text: `${n - unchecked}/${n} online · ${unchecked} not checked`, cls: 'text-muted', dot: 'bg-faint' }
+  return { text: `${n}/${n} online`, cls: 'text-green', dot: 'bg-green' }
 })
 
 // One key for everything that moves or removes links or the package: they change the same
@@ -55,8 +44,6 @@ const run = (key: string, req: () => Promise<{ error?: unknown }>) =>
     const { error: err } = await req()
     error.value = err ? errorMessage(err) : null
   })
-
-const patch = (body: Schemas['UpdatePackage']) => run(Object.keys(body)[0]!, () => api.PATCH('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id } }, body }))
 
 // --- Rename: click the name or the pencil, Enter saves, Escape cancels.
 const editing = ref(false)
@@ -71,17 +58,7 @@ async function startRename() {
 async function rename() {
   editing.value = false
   const name = nameDraft.value.trim()
-  if (name && name !== props.pkg.name) await patch({ name })
-}
-
-// --- Password: saved when the field loses focus or on Enter.
-const password = ref(props.pkg.password ?? '')
-watch(
-  () => props.pkg.password,
-  (v) => (password.value = v ?? ''),
-)
-async function savePassword() {
-  if (password.value !== (props.pkg.password ?? '')) await patch({ password: password.value })
+  if (name && name !== props.pkg.name) await run('name', () => api.PATCH('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id } }, body: { name } }))
 }
 
 // --- Links: select some to split them off or remove them.
@@ -115,8 +92,7 @@ const splitPicked = () =>
 // each split changes the source package the next one reads from.
 const splitByHoster = () =>
   run('links', async () => {
-    const groups = hosters.value.map((h) => props.pkg.files.filter((f) => f.hoster === h)).sort((a, b) => b.length - a.length)
-    for (const g of groups.slice(1)) {
+    for (const g of hosters.value.slice(1)) {
       const res = await splitOff(g.map((f) => f.id), `${props.pkg.name} (${g[0]!.hoster})`)
       if (res.error) return res
     }
@@ -133,100 +109,62 @@ function onlineDot(online: boolean | null | undefined) {
   return 'bg-faint'
 }
 
-const chip = 'inline-flex h-[24px] items-center gap-1 rounded-xs px-2.5 text-[11.5px] font-semibold'
-const chipOff = 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset'
 const linkBtn = 'text-xs font-medium text-muted hover:text-text disabled:opacity-50'
 </script>
 
 <template>
   <div class="border-t border-line">
-    <div class="flex items-start gap-3 px-5 pt-3">
-      <button class="mt-0.5 grid size-5 shrink-0 place-items-center rounded text-faint hover:text-text" :aria-expanded="open" :aria-label="open ? `Hide links of ${pkg.name}` : `Show links of ${pkg.name}`" @click="open = !open">
-        <svg class="size-3.5 transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
-      </button>
-      <input v-if="selectable" type="checkbox" class="mt-1 accent-accent" :checked="selected" :aria-label="`Select ${pkg.name} for merging`" @change="emit('update:selected', ($event.target as HTMLInputElement).checked)" />
-      <div class="min-w-0 flex-1 cursor-pointer" @click="open = !open">
+    <PackageHeader v-model:open="open" :pkg="pkg">
+      <template #lead>
+        <input v-if="selectable" type="checkbox" class="mt-[5px] accent-accent" :checked="selected" :aria-label="`Select ${pkg.name} for merging`" @click.stop @change="emit('update:selected', ($event.target as HTMLInputElement).checked)" />
+      </template>
+      <template #name>
         <input
           v-if="editing"
           ref="nameInput"
           v-model="nameDraft"
-          class="input h-[30px] font-semibold"
+          class="input h-6 font-semibold"
           :aria-label="`New name for ${pkg.name}`"
           @keydown.enter.prevent="rename"
           @keydown.esc="editing = false"
           @blur="rename"
           @click.stop
         />
-        <div v-else class="flex max-w-full items-center gap-2">
-          <span class="truncate text-[14px] font-semibold">{{ pkg.name }}</span>
-          <button
-            class="grid size-6 shrink-0 place-items-center rounded-md text-muted hover:bg-panel-2 hover:text-accent"
-            title="Rename"
-            :aria-label="`Rename ${pkg.name}`"
-            @click.stop="startRename"
-          >
-            <Icon name="edit" :size="15" />
+        <template v-else>
+          <span class="truncate font-semibold">{{ pkg.name }}</span>
+          <button class="grid size-6 shrink-0 place-items-center rounded-md text-muted hover:bg-panel-2 hover:text-accent" title="Rename" :aria-label="`Rename ${pkg.name}`" @click.stop="startRename">
+            <Icon name="edit" :size="13" />
           </button>
-        </div>
-        <!-- Visible while collapsed: size, where from, are the links alive. One line that never
-             wraps, fixed size width, and the parts that change while links are checked last, so
-             nothing shifts while results come in. -->
-        <div class="mt-1 flex min-w-0 items-center gap-x-3 overflow-hidden text-xs whitespace-nowrap">
-          <span class="num w-[10ch] shrink-0 text-muted">{{ bytes(size) }}</span>
-          <span v-for="h in hosterSummary" :key="h.name" class="inline-flex shrink-0 items-center gap-1.5 text-muted">
-            <HosterIcon :url="h.url" />{{ h.name }}<span v-if="hosterSummary.length > 1" class="num text-faint">×{{ h.count }}</span>
-          </span>
-          <span class="inline-flex min-w-0 items-center gap-1.5 truncate font-medium" :class="online.cls"><span class="size-2 shrink-0 rounded-xs" :class="online.dot" />{{ online.text }}</span>
-          <button
-            v-if="offline.length || pkg.files.some((f) => f.online == null)"
-            class="shrink-0 font-medium text-muted underline decoration-dotted underline-offset-2 hover:text-text disabled:opacity-60"
-            :disabled="checking || busy('check')"
-            @click.stop="recheck"
-          >
+        </template>
+      </template>
+      <!-- Like the status line on Downloads: state first, then the size. One line that never
+           wraps, so nothing shifts while check results come in. -->
+      <div class="num mt-1 flex min-w-0 items-center gap-1 overflow-hidden text-xs whitespace-nowrap text-muted">
+        <span class="inline-flex min-w-0 items-center gap-1.5 truncate font-medium" :class="online.cls"><span class="size-2 shrink-0 rounded-xs" :class="online.dot" />{{ online.text }}</span>
+        <span class="shrink-0">· {{ bytes(size) }}</span>
+        <template v-if="offline.length || pkg.files.some((f) => f.online == null)">
+          <span class="shrink-0">·</span>
+          <button class="shrink-0 font-medium underline decoration-dotted underline-offset-2 hover:text-text disabled:opacity-60" :disabled="checking || busy('check')" @click.stop="recheck">
             {{ checking ? 'Checking…' : 'Check again' }}
           </button>
-        </div>
+        </template>
       </div>
-      <button class="btn h-[30px] px-2.5" title="Add to Downloads paused" :disabled="moving" @click="confirm(false)">Add</button>
-      <button class="btn h-[30px] px-2.5" :disabled="moving" @click="confirm(true)">Start</button>
-      <button class="btn h-[30px] px-2 text-muted" :disabled="moving" :aria-label="`Discard ${pkg.name}`" title="Discard" @click="discard"><Icon name="trash" :size="14" /></button>
-    </div>
+      <template #actions>
+        <button class="btn h-[30px] px-2.5" title="Add to Downloads paused" :disabled="moving" @click="confirm(false)">Add</button>
+        <button class="btn h-[30px] px-2.5" :disabled="moving" @click="confirm(true)"><Icon name="play" :size="13" />Start</button>
+        <button class="btn h-[30px] w-[30px] px-0 text-muted" :disabled="moving" :aria-label="`Discard ${pkg.name}`" title="Discard" @click="discard"><Icon name="trash" :size="14" /></button>
+      </template>
+    </PackageHeader>
 
     <!-- Collapsed: package-wide fixes stay reachable without opening it. -->
-    <div v-if="!open && (hosters.length > 1 || offline.length)" class="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 pt-2 pl-[68px]">
+    <div v-if="!open && (hosters.length > 1 || offline.length)" class="-mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 px-5 pb-3 pl-10">
       <button v-if="hosters.length > 1" :class="linkBtn" :disabled="moving" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
       <button v-if="offline.length" :class="linkBtn" :disabled="moving" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
     </div>
-    <p v-if="error" class="px-5 pt-2 pl-[68px] text-xs text-red" role="alert">{{ error }}</p>
-    <div class="pb-3" />
+    <p v-if="error" class="-mt-1 px-5 pb-3 pl-10 text-xs text-red" role="alert">{{ error }}</p>
 
     <template v-if="open">
-      <!-- Settings, labelled like the expanded rows on Downloads. -->
-      <dl class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4 gap-y-2.5 border-t border-line bg-panel-2 px-5 py-3 pl-10 text-[12.5px]">
-        <dt class="caps">Save to</dt>
-        <dd class="num min-w-0 truncate text-muted" :title="`${downloadDir}/${pkg.dir_name}`">{{ downloadDir ? `${downloadDir}/` : '' }}{{ pkg.dir_name }}</dd>
-        <dt class="caps">When done</dt>
-        <dd class="flex flex-wrap gap-2">
-          <button type="button" :class="[chip, extracts ? 'bg-violet/12 text-violet' : chipOff]" :aria-pressed="extracts" :disabled="busy('extract')" title="Extract archives" @click="patch({ extract: !extracts })">
-            <Icon :name="extracts ? 'check' : 'x'" :size="12" />Extract
-          </button>
-          <button type="button" :class="[chip, organizes ? 'bg-accent/12 text-accent' : chipOff]" :aria-pressed="organizes" :disabled="busy('organize')" title="Organize into the media library when finished" @click="patch({ organize: !organizes })">
-            <Icon :name="organizes ? 'check' : 'x'" :size="12" />Organize
-          </button>
-        </dd>
-        <dt class="caps"><label :for="`pw-${pkg.id}`">Password</label></dt>
-        <dd>
-          <input
-            :id="`pw-${pkg.id}`"
-            v-model="password"
-            class="input num h-[28px] w-56 max-w-full text-xs"
-            placeholder="none"
-            autocomplete="off"
-            @keydown.enter.prevent="savePassword"
-            @blur="savePassword"
-          />
-        </dd>
-      </dl>
+      <PackageSettings :pkg="pkg" />
 
       <!-- List header: select all, and the actions that apply right now. -->
       <div class="flex min-h-[36px] flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-5 pl-10 text-xs">

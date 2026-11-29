@@ -2,15 +2,17 @@
 import { computed, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import { ago, bytes, duration, speed } from '../format'
-import { barClass, packageState, packageSteps, stepNames, stepStyle, type Tone } from '../packageState'
+import { barClass, packageState, type Tone } from '../packageState'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
 import HosterIcon from './HosterIcon.vue'
 import Icon from './Icon.vue'
+import PackageHeader from './PackageHeader.vue'
+import PackageSettings from './PackageSettings.vue'
 
-// organizeDefault/extractDefault: the global settings, for packages without their own choice.
-// order: shows ↑/↓ to move the package in the download queue (the Unfinished tab).
-const props = defineProps<{ pkg: Schemas['PackageView']; organizeDefault?: boolean; extractDefault?: boolean; order?: { up: boolean; down: boolean } }>()
+// One package on Downloads and the dashboard. Same header and settings rows as StagedPackage,
+// plus the progress bar. order: shows ↑/↓ to move it in the download queue.
+const props = defineProps<{ pkg: Schemas['PackageView']; order?: { up: boolean; down: boolean } }>()
 const emit = defineEmits<{ move: [by: -1 | 1] }>()
 const live = useLive()
 // Every button here waits for its request: no second click while the first is on its way.
@@ -23,15 +25,14 @@ const confirming = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 
 const state = computed(() => packageState(props.pkg))
-const steps = computed(() => packageSteps(props.pkg, props.pkg.organize ?? props.organizeDefault ?? false))
+// Organizing that is off in the settings is not set up: no ORG step unless the package was
+// organized anyway (Organize now).
 const total = computed(() => props.pkg.files.reduce((s, f) => s + (f.size ?? 0), 0))
 const done = computed(() => props.pkg.files.reduce((s, f) => s + live.fileDone(f), 0))
 const rate = computed(() => props.pkg.files.reduce((s, f) => s + (live.progress.get(f.id)?.speed ?? 0), 0))
 const pct = computed(() => (total.value ? Math.min(100, (done.value / total.value) * 100) : 0))
 const eta = computed(() => (rate.value ? (total.value - done.value) / rate.value : null))
 const sizeKnown = computed(() => props.pkg.files.every((f) => f.size != null))
-// One icon per hoster next to the name.
-const hosters = computed(() => [...new Map(props.pkg.files.map((f) => [f.hoster, f])).values()])
 // The line under the bar: progress while partly downloaded, otherwise just the size.
 const meta = computed(() => {
   if (!sizeKnown.value) return bytes(done.value)
@@ -73,8 +74,6 @@ const archiveNote: Record<Schemas['ArchiveStatus'], string> = {
 
 // "x.part1.rar" / "x.7z.001" → "x": the set, not its first file.
 const extracted = computed(() => props.pkg.archives.filter((a) => a.extracted_to))
-const doneFiles = computed(() => props.pkg.files.filter((f) => f.status === 'done').length)
-const offlineFiles = computed(() => props.pkg.files.filter((f) => f.status === 'offline').length)
 
 function basename(path: string) {
   return path.split('/').pop() ?? path
@@ -120,18 +119,6 @@ function placeMenu(e: ToggleEvent) {
 
 // Anything on disk to throw away: some bytes in, or a file got past queued.
 const started = computed(() => !props.pkg.staged && props.pkg.files.some((f) => live.fileDone(f) > 0 || !['queued', 'paused', 'offline'].includes(f.status)))
-
-// Extract/Organize are settings until their step begins: the chip toggles them, as on staged packages.
-const extracts = computed(() => props.pkg.extract ?? props.extractDefault ?? false)
-const organizes = computed(() => props.pkg.organize ?? props.organizeDefault ?? false)
-const toggles = computed<Record<string, { on: boolean; flip: () => Promise<unknown> } | undefined>>(() => {
-  if (props.pkg.finished_at) return {}
-  const id = { path: { id: props.pkg.id } }
-  return {
-    EX: props.pkg.archives.length ? undefined : { on: extracts.value, flip: () => act('EX', () => api.PATCH('/api/v1/packages/{id}', { params: id, body: { extract: !extracts.value } })) },
-    ORG: props.pkg.organize_status ? undefined : { on: organizes.value, flip: () => act('ORG', () => api.PATCH('/api/v1/packages/{id}', { params: id, body: { organize: !organizes.value } })) },
-  }
-})
 
 const actions = computed(() => [
   { key: 'redownload', label: 'Redownload', note: 'Delete files, start over', danger: true, show: started.value },
@@ -184,33 +171,27 @@ function run(key: string, danger: boolean) {
 
 <template>
   <div class="group border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
-    <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-5 px-5 py-3 md:grid-cols-[minmax(0,1fr)_96px_auto]">
-      <button class="flex min-w-0 items-start gap-2 text-left" :aria-expanded="open" @click="open = !open">
-        <svg class="mt-1 size-3.5 shrink-0 text-faint transition-transform" :class="{ 'rotate-90': open }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 6l6 6-6 6" /></svg>
-        <span class="min-w-0 flex-1">
-          <span class="flex min-w-0 items-center gap-2">
-            <span class="truncate font-semibold" :class="{ 'text-muted': pkg.finished_at && state.tone === 'green' }">{{ pkg.name }}</span>
-            <HosterIcon v-for="h in hosters" :key="h.hoster" :url="h.url" :title="h.hoster" class="shrink-0" />
-          </span>
-          <!-- Finished packages need no bar: the status says it all. -->
-          <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-xs bg-line">
-            <span class="block h-full rounded-xs transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 }]" :style="{ width: `${pct}%` }" />
-          </span>
-          <span class="num mt-1 block truncate text-xs text-muted">
-            <span class="inline-flex items-center gap-1 font-medium align-bottom" :class="toneText[state.tone]"><Icon v-if="pkg.finished_at && state.tone === 'green'" name="check" :size="12" />{{ state.label }}</span>
-            · {{ meta }}
-          </span>
-        </span>
-      </button>
-      <!-- Speed and time left while bytes are moving; when it finished, once it has. -->
-      <span class="num hidden text-right md:block">
-        <template v-if="rate > 0">
-          <span class="block">{{ speed(rate) }}</span>
-          <span class="block text-xs text-muted">{{ duration(eta) }} left</span>
-        </template>
-        <span v-else-if="pkg.finished_at" class="text-xs text-muted" :title="new Date(pkg.finished_at * 1000).toLocaleString()">{{ ago(pkg.finished_at) }}</span>
+    <PackageHeader v-model:open="open" :pkg="pkg">
+      <template #name><span class="truncate font-semibold" :class="{ 'text-muted': pkg.finished_at && state.tone === 'green' }">{{ pkg.name }}</span></template>
+      <!-- Finished packages need no bar: the status says it all. -->
+      <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-xs bg-line">
+        <span class="block h-full rounded-xs transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 }]" :style="{ width: `${pct}%` }" />
       </span>
-      <div class="flex justify-end gap-1.5">
+      <span class="num mt-1 block truncate text-xs text-muted">
+        <span class="inline-flex items-center gap-1 font-medium align-bottom" :class="toneText[state.tone]"><Icon v-if="pkg.finished_at && state.tone === 'green'" name="check" :size="12" />{{ state.label }}</span>
+        · {{ meta }}
+      </span>
+      <!-- Speed and time left while bytes are moving; when it finished, once it has. -->
+      <template #side>
+        <span class="num hidden w-24 shrink-0 text-right md:block">
+          <template v-if="rate > 0">
+            <span class="block">{{ speed(rate) }}</span>
+            <span class="block text-xs text-muted">{{ duration(eta) }} left</span>
+          </template>
+          <span v-else-if="pkg.finished_at" class="text-xs text-muted" :title="new Date(pkg.finished_at * 1000).toLocaleString()">{{ ago(pkg.finished_at) }}</span>
+        </span>
+      </template>
+      <template #actions>
         <template v-if="order">
           <!-- Reordering is occasional: only on hover/focus, so the row stays calm. -->
           <button class="btn h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)"><Icon name="up" :size="14" /></button>
@@ -250,44 +231,12 @@ function run(key: string, danger: boolean) {
             </button>
           </template>
         </div>
-      </div>
-    </div>
-    <div v-if="actionError" class="border-t border-line bg-red/5 px-5 py-2 pl-10 text-xs text-red">{{ actionError }}</div>
-    <!-- The three steps, spelled out: the row itself only shows the current state. -->
-    <div v-if="open" class="flex flex-wrap gap-x-4 gap-y-1.5 border-t border-line bg-panel-2 px-5 py-3 pl-10 text-xs text-muted">
-      <span v-for="st in steps" :key="st.label" class="inline-flex items-center gap-1.5">
-        <button
-          v-if="toggles[st.label]"
-          type="button"
-          class="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[11px] font-semibold"
-          :class="toggles[st.label]!.on ? (st.label === 'EX' ? 'bg-violet/12 text-violet' : 'bg-accent/12 text-accent') : 'bg-panel text-muted ring-1 ring-line-2 ring-inset'"
-          :aria-pressed="toggles[st.label]!.on"
-          :disabled="busy(st.label)"
-          :title="`Click to turn ${stepNames[st.label]?.toLowerCase()} ${toggles[st.label]!.on ? 'off' : 'on'} for this package`"
-          @click="toggles[st.label]!.flip()"
-        >
-          <Icon :name="toggles[st.label]!.on ? 'check' : 'x'" :size="11" />{{ stepNames[st.label] }}
-        </button>
-        <span v-else class="inline-flex h-[20px] items-center gap-1 rounded px-1.5 text-[11px] font-semibold" :class="stepStyle[st.state].cls">
-          <Icon v-if="stepStyle[st.state].icon" :name="stepStyle[st.state].icon!" :size="11" :class="{ 'motion-safe:animate-spin': st.state === 'running' }" />{{ stepNames[st.label] }}
-        </span>
-        {{ toggles[st.label] ? (toggles[st.label]!.on ? 'when downloaded' : 'off') : st.note }}
-      </span>
-    </div>
-    <!-- What happened to the package: downloaded → extracted → organized. -->
-    <dl v-if="open && (pkg.download_path || extracted.length || pkg.moves.length || pkg.organize_note)" class="grid grid-cols-[88px_minmax(0,1fr)] gap-x-4 gap-y-2 border-t border-line bg-panel-2 px-5 py-3 pl-10 text-[12.5px]">
-      <template v-if="pkg.download_path">
-        <dt class="caps pt-0.5">Downloaded</dt>
-        <dd class="min-w-0">
-          <div class="num truncate" :title="pkg.download_path">{{ pkg.download_path }}</div>
-          <div class="text-xs text-muted">
-            {{ bytes(total) }} · {{ doneFiles }} file{{ doneFiles === 1 ? '' : 's' }}<template v-if="offlineFiles"> · {{ offlineFiles }} offline</template>
-            <span v-if="pkg.folder_removed" class="text-faint"> · folder deleted after organizing</span>
-          </div>
-        </dd>
       </template>
+    </PackageHeader>
+    <div v-if="actionError" class="border-t border-line bg-red/5 px-5 py-2 pl-10 text-xs text-red">{{ actionError }}</div>
+    <PackageSettings v-if="open" :pkg="pkg">
       <template v-if="extracted.length">
-        <dt class="caps pt-0.5">Extracted</dt>
+        <dt class="caps">Extracted</dt>
         <dd class="flex min-w-0 flex-col gap-1.5">
           <div v-for="a in extracted" :key="a.id" class="min-w-0">
             <div class="num truncate" :title="a.extracted_to!">{{ archiveName(a.first_part) }} → {{ a.extracted_to }}</div>
@@ -296,7 +245,7 @@ function run(key: string, danger: boolean) {
         </dd>
       </template>
       <template v-if="pkg.moves.length || pkg.organize_note">
-        <dt class="caps pt-0.5">Organized</dt>
+        <dt class="caps">Organized</dt>
         <dd class="flex min-w-0 flex-col gap-1.5">
           <div v-for="(m, i) in pkg.moves" :key="i" class="min-w-0">
             <div class="num truncate" :title="m.target">{{ m.target }}</div>
@@ -309,7 +258,7 @@ function run(key: string, danger: boolean) {
           </div>
         </dd>
       </template>
-    </dl>
+    </PackageSettings>
     <form v-if="blocked.length" class="flex flex-wrap items-center gap-2 border-t border-line bg-red/5 px-5 py-3 pl-10" @submit.prevent="retry">
       <span class="text-xs text-red">{{ blocked[0]?.error }}</span>
       <div class="flex-1" />

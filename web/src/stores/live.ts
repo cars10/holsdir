@@ -158,6 +158,8 @@ export const useLive = defineStore('live', () => {
   // Same order as GET /accounts: by service, then priority.
   const accountList = computed(() => [...accounts.value.values()].sort((a, b) => a.service.localeCompare(b.service) || b.priority - a.priority))
   const list = computed(() => [...packages.value.values()].sort((a, b) => b.priority - a.priority))
+  // Waiting for review (Add links, dashboard).
+  const staged = computed(() => list.value.filter((p) => p.staged))
 
   /** Bytes done for a file: live progress while running, else the stored value. */
   function fileDone(f: Schemas['FileView']) {
@@ -178,6 +180,7 @@ export const useLive = defineStore('live', () => {
     paused,
     connected,
     list,
+    staged,
     connect,
     disconnect,
     fileDone,

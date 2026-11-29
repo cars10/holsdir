@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import HosterIcon from '../components/HosterIcon.vue'
 import PackageRow from '../components/PackageRow.vue'
+import StagedList from '../components/StagedList.vue'
 import Icon from '../components/Icon.vue'
 import { ago, bytes, duration } from '../format'
 import { barClass, packageState } from '../packageState'
@@ -30,14 +31,6 @@ onUnmounted(() => ticks.forEach(clearInterval))
 
 // --- Up next: unfinished packages in download order (live.list is sorted like the scheduler).
 const queue = computed(() => queueOf(live.list))
-
-const organizeDefault = ref(false)
-const extractDefault = ref(false)
-onMounted(async () => {
-  const s = (await api.GET('/api/v1/settings')).data
-  organizeDefault.value = s?.organize ?? false
-  extractDefault.value = s?.extract ?? false
-})
 
 const { busy, run } = useBusy()
 // One key for all rows: a second move before the first is stored would swap stale priorities.
@@ -148,6 +141,9 @@ function diskTone(d: Schemas['Disk']) {
 <template>
   <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
     <div class="flex min-w-0 flex-col gap-6">
+      <!-- Links that came in while nobody was looking (Click'n'Load, the API). -->
+      <StagedList v-if="live.staged.length || live.intakes.size" />
+
       <!-- Up next -->
       <section class="card overflow-hidden">
         <header class="card-head">
@@ -161,8 +157,6 @@ function diskTone(d: Schemas['Disk']) {
             v-for="(p, i) in queue"
             :key="p.id"
             :pkg="p"
-            :organize-default="organizeDefault"
-            :extract-default="extractDefault"
             :order="{ up: i > 0 && !busy('move'), down: i < queue.length - 1 && !busy('move') }"
             @move="(by) => move(i, by)"
           />

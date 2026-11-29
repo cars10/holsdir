@@ -22,11 +22,11 @@ RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.li
     && apt-get update \
     && apt-get install -y --no-install-recommends 7zip 7zip-rar mediainfo ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 1000 --create-home holsdir \
     && mkdir -p /data /opt/downloads /opt/media \
-    && chown holsdir:holsdir /data /opt/downloads /opt/media
+    && chmod 777 /data /opt/downloads /opt/media
+# No fixed user: run it with `user:` / `--user` so the files belong to the host user. The folders
+# are open to any uid for when they aren't bind-mounted (named volumes copy these permissions).
 COPY --from=build /src/target/release/holsdir /usr/local/bin/holsdir
-USER holsdir
 VOLUME ["/data"]
 EXPOSE 8080 9666
 HEALTHCHECK --interval=30s --timeout=5s CMD ["holsdir", "health"]
