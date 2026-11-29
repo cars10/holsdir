@@ -19,6 +19,10 @@ pub enum DlError {
     /// Anything retrying won't fix (other 4xx, local disk errors, bad data).
     #[error("{0}")]
     Fatal(String),
+    /// The download doesn't match its checksum. Downloaded again from scratch, up to
+    /// `max_retries`.
+    #[error("corrupt: {0}")]
+    Corrupt(String),
     #[error("cancelled")]
     Cancelled,
 }

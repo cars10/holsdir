@@ -2,7 +2,7 @@
 //! stops a transfer goes through it, so there are no races between commands.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,12 +15,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::error::DlError;
 use crate::engine::transfer::{self, Job, Transfer};
-use crate::engine::{Cmd, Inner, exists, hooks, http, package, router};
+use crate::engine::{Cmd, Inner, guard, hooks, http, links, package, router, verify};
 
 /// Running transfers persist their chunk map this often.
 const PERSIST_EVERY: Duration = Duration::from_secs(3);
 
 struct Running {
+    /// Tells this transfer's result from that of an earlier one of the same file.
+    run: u64,
+    /// Set when the download completed, before `Done` is sent: a command that stops the
+    /// transfer in between finds it here instead of throwing a finished file away.
+    completed: Arc<std::sync::Mutex<Option<(String, u64)>>>,
     package_id: String,
     hoster: String,
     cancel: CancellationToken,
@@ -32,6 +37,7 @@ struct Running {
 
 struct Done {
     file_id: String,
+    run: u64,
     result: Result<(String, u64), DlError>,
 }
 
@@ -42,6 +48,7 @@ pub(crate) struct Scheduler {
     /// Whether anything ran since the queue was last empty (for the `queue_empty` hook).
     busy: bool,
     running: HashMap<String, Running>,
+    runs: u64,
     done_tx: mpsc::UnboundedSender<Done>,
     done_rx: mpsc::UnboundedReceiver<Done>,
     last_tick: Instant,
@@ -54,6 +61,7 @@ impl Scheduler {
         Self {
             e,
             running: HashMap::new(),
+            runs: 0,
             started: HashSet::new(),
             busy: false,
             done_tx,
@@ -87,6 +95,10 @@ impl Scheduler {
                     }
                     Some(Cmd::Redownload { id, start, reply }) => {
                         let _ = reply.send(self.redownload(&id, start).await);
+                        fill = true;
+                    }
+                    Some(Cmd::Link { id, action, reply }) => {
+                        let _ = reply.send(self.link(&id, action).await);
                         fill = true;
                     }
                     Some(Cmd::Shutdown(reply)) => {
@@ -194,8 +206,12 @@ impl Scheduler {
             hooks::fire(&self.e, "download_started", Some(&p), &[]);
         }
 
+        self.runs += 1;
+        let run = self.runs;
         let cancel = CancellationToken::new();
         let transfer = Arc::new(Transfer::default());
+        let completed = Arc::new(std::sync::Mutex::new(None));
+        let done_slot = completed.clone();
         let buckets = vec![
             self.e.global_bucket.clone(),
             self.e.hoster_bucket(&file.hoster),
@@ -213,17 +229,27 @@ impl Scheduler {
         );
         let handle = tokio::spawn(async move {
             let result = download(&e, &file, &dir_name, t.clone(), c, buckets, max_conns).await;
-            if result.is_err() {
+            if let Ok(ok) = &result {
+                *done_slot.lock().unwrap() = Some(ok.clone());
+            }
+            // A corrupt file is gone: nothing to resume from.
+            if result
+                .as_ref()
+                .is_err_and(|e| !matches!(e, DlError::Corrupt(_)))
+            {
                 save(&e, &file.id, &t).await;
             }
             let _ = done_tx.send(Done {
                 file_id: file.id,
+                run,
                 result,
             });
         });
         self.running.insert(
             file_id,
             Running {
+                run,
+                completed,
                 package_id,
                 hoster,
                 cancel,
@@ -237,15 +263,25 @@ impl Scheduler {
     }
 
     async fn finished(&mut self, done: Done) {
-        let running = self.running.remove(&done.file_id);
-        let was_running = running.is_some();
+        // A transfer a command stopped: the command already set the file's state, and the file
+        // may be running again by now (redownload) under a new run, which this must not touch.
+        if self
+            .running
+            .get(&done.file_id)
+            .is_none_or(|r| r.run != done.run)
+        {
+            return;
+        }
+        let Some(running) = self.running.remove(&done.file_id) else {
+            return;
+        };
         let db = &self.e.db;
         let Ok(Some(file)) = db::get_file(db, &done.file_id).await else {
             return;
         };
         // An attempt that moved bytes earns a fresh retry budget: a long download may drop
         // many times and still get there.
-        let retries = if running.is_some_and(|r| r.transfer.session_bytes() > 0) {
+        let retries = if running.transfer.session_bytes() > 0 {
             1
         } else {
             file.retries + 1
@@ -253,13 +289,10 @@ impl Scheduler {
         // Some((name, ok)) when the file reached a final state.
         let mut settled: Option<(String, bool)> = None;
         let res = match done.result {
-            Ok((name, size)) => {
-                settled = Some((name.clone(), true));
-                db::set_done(db, &file.id, &name, size as i64).await
-            }
-            // Whoever cancelled already set the status.
-            Err(DlError::Cancelled) => return,
-            Err(_) if !was_running => return,
+            Ok((name, size)) => return self.complete(&file.id, &name, size).await,
+            // Only a stop cancels, and a stop removes the transfer first. Should one get here
+            // anyway, the file goes back to the queue instead of hanging as "downloading".
+            Err(DlError::Cancelled) => db::set_status(db, &file.id, FileStatus::Queued).await,
             Err(DlError::Offline(s)) => {
                 settled = Some((file.name.clone(), false));
                 db::set_failed(
@@ -276,15 +309,10 @@ impl Scheduler {
             }
             Err(DlError::Wait { secs, reason }) => {
                 tracing::info!(file = file.id, "waiting {secs}s: {reason}");
-                db::set_waiting(
-                    db,
-                    &file.id,
-                    file.retries,
-                    crate::db::now() + secs as i64,
-                    &reason,
-                )
-                .await
+                let at = crate::db::now() + secs as i64;
+                db::set_waiting(db, &file.id, file.retries, at, &reason).await
             }
+            // No retry limit: an outage must not fail downloads for good.
             Err(DlError::Network(msg)) => {
                 let wait = backoff_secs(retries);
                 tracing::info!(
@@ -292,27 +320,20 @@ impl Scheduler {
                     retries,
                     "network trouble, retrying in {wait}s: {msg}"
                 );
-                db::set_waiting(
-                    db,
-                    &file.id,
-                    retries,
-                    crate::db::now() + wait,
-                    &format!("network: {msg}"),
-                )
-                .await
+                let at = crate::db::now() + wait;
+                db::set_waiting(db, &file.id, retries, at, &format!("network: {msg}")).await
             }
-            Err(DlError::Temporary(msg)) => {
-                let max = self.e.settings().max_retries as i64;
-                if retries > max {
-                    settled = Some((file.name.clone(), false));
-                    self.give_up(&file, &format!("gave up after {max} retries: {msg}"))
+            Err(DlError::Temporary(msg)) => self.retry(&file, retries, &msg, &mut settled).await,
+            // Not `retries`: the attempt moved bytes, but a file that keeps arriving broken
+            // must run out of retries. Its file is gone, so is its progress.
+            Err(DlError::Corrupt(msg)) => match db::clear_progress(db, &file.id).await {
+                Ok(()) => {
+                    let msg = format!("{msg}, downloading it again");
+                    self.retry(&file, file.retries + 1, &msg, &mut settled)
                         .await
-                } else {
-                    let wait = backoff_secs(retries);
-                    tracing::info!(file = file.id, retries, "retrying in {wait}s: {msg}");
-                    db::set_waiting(db, &file.id, retries, crate::db::now() + wait, &msg).await
                 }
-            }
+                Err(e) => Err(e),
+            },
         };
         if let Err(e) = res {
             tracing::error!(file = file.id, "saving result: {e}");
@@ -321,6 +342,46 @@ impl Scheduler {
         if let Some((name, ok)) = settled {
             package::file_settled(&self.e, &file.package_id, &name, ok).await;
         }
+    }
+
+    /// The file is downloaded.
+    async fn complete(&self, id: &str, name: &str, size: u64) {
+        let Ok(Some(file)) = db::get_file(&self.e.db, id).await else {
+            return;
+        };
+        if let Err(e) = db::set_done(&self.e.db, id, name, size as i64).await {
+            tracing::error!(file = id, "saving result: {e}");
+        }
+        self.e.emit_file(id).await;
+        package::file_settled(&self.e, &file.package_id, name, true).await;
+    }
+
+    /// Records the downloads a stop caught already finished, instead of throwing them away.
+    async fn keep(&self, completed: Vec<(String, String, u64)>) {
+        for (id, name, size) in completed {
+            self.complete(&id, &name, size).await;
+        }
+    }
+
+    /// Waits and tries again, or gives up once `max_retries` is used up.
+    async fn retry(
+        &self,
+        file: &FileView,
+        retries: i64,
+        msg: &str,
+        settled: &mut Option<(String, bool)>,
+    ) -> sqlx::Result<()> {
+        let max = self.e.settings().max_retries as i64;
+        if retries > max {
+            *settled = Some((file.name.clone(), false));
+            return self
+                .give_up(file, &format!("gave up after {max} retries: {msg}"))
+                .await;
+        }
+        let wait = backoff_secs(retries);
+        tracing::info!(file = file.id, retries, "retrying in {wait}s: {msg}");
+        let at = crate::db::now() + wait;
+        db::set_waiting(&self.e.db, &file.id, retries, at, msg).await
     }
 
     /// Marks the file failed for good and logs why.
@@ -357,6 +418,7 @@ impl Scheduler {
                 bytes_done: r.transfer.bytes_done() as i64,
                 speed: r.speed as u64,
                 connections: r.transfer.connections(),
+                verifying: r.transfer.verifying(),
             });
         }
         if files.is_empty() {
@@ -392,30 +454,28 @@ impl Scheduler {
         let ids = db::transition_package_files(&self.e.db, package_id, &from, FileStatus::Paused)
             .await
             .unwrap_or_default();
-        self.stop(|r| r.package_id == package_id).await;
+        let completed = self.stop(|_, r| r.package_id == package_id).await;
         for id in ids {
             self.e.emit_file(&id).await;
         }
+        self.keep(completed).await;
     }
 
     async fn remove(&mut self, id: &str, delete_files: bool) -> bool {
         let Ok(Some(p)) = db::get_package(&self.e.db, id).await else {
             return false;
         };
-        self.stop(|r| r.package_id == id).await;
+        self.stop(|_, r| r.package_id == id).await;
+        // Rows first, so the extraction worker can't take up another of its sets; then running
+        // extractions stop, before the folder goes.
         if let Err(e) = db::delete_package(&self.e.db, id).await {
             tracing::error!(package = id, "{e}");
             return false;
         }
+        crate::engine::extract::cancel_package(&self.e, id).await;
         // An unfinished package's partial files are useless without it, so they always go.
-        let dir = match p.finished_at {
-            Some(_) if !delete_files => None,
-            _ => self.e.own_dir(&p),
-        };
-        if let Some(dir) = dir
-            && let Err(e) = self.e.remove_package_dir(&dir, &p).await
-        {
-            tracing::warn!("removing {}: {e}", dir.display());
+        if p.finished_at.is_none() || delete_files {
+            self.discard(&p).await;
         }
         self.e
             .bus
@@ -427,16 +487,9 @@ impl Scheduler {
         let Ok(Some(p)) = db::get_package(&self.e.db, id).await else {
             return false;
         };
-        self.stop(|r| r.package_id == id).await;
-        // Both: a finished package lives in the download dir, an unfinished one in .incomplete.
-        let mut dirs = vec![self.e.incomplete_dir().join(&p.dir_name)];
-        dirs.extend(self.e.own_dir(&p));
-        dirs.dedup();
-        for dir in dirs {
-            if let Err(e) = self.e.remove_package_dir(&dir, &p).await {
-                tracing::warn!("removing {}: {e}", dir.display());
-            }
-        }
+        self.stop(|_, r| r.package_id == id).await;
+        // Same order as `remove`: its sets are gone from the database before extractions stop
+        // and the folder goes. Nothing starts before this returns: the loop fills afterwards.
         let status = if start {
             FileStatus::Queued
         } else {
@@ -450,11 +503,60 @@ impl Scheduler {
                 return false;
             }
         }
+        crate::engine::extract::cancel_package(&self.e, id).await;
+        self.discard(&p).await;
+        // Starting over: `download_started` fires again.
+        self.started.remove(id);
         self.e
             .log(Some(id), LogLevel::Info, "redownloading from scratch")
             .await;
         self.e.emit_package(id).await;
         true
+    }
+
+    /// The package's folders go in the background: a big delete would hold up this loop.
+    async fn discard(&self, p: &crate::model::PackageView) {
+        for dir in self.e.package_roots(p).await {
+            self.e.discard_package_dir(&dir, p).await;
+        }
+    }
+
+    async fn link(
+        &mut self,
+        id: &str,
+        action: links::LinkAction,
+    ) -> Result<(), crate::engine::EngineError> {
+        use crate::engine::EngineError;
+        let file = db::get_file(&self.e.db, id)
+            .await?
+            .ok_or(EngineError::NotFound)?;
+        if matches!(
+            action,
+            links::LinkAction::Redownload | links::LinkAction::Remove
+        ) {
+            links::release_sets(&self.e, &file).await?;
+        }
+        // Resume only touches paused/failed links: nothing of theirs runs.
+        if !matches!(action, links::LinkAction::Resume) {
+            let completed = self.stop(|k, _| k == id).await;
+            // Pausing a link that just finished: it's done, not paused.
+            if matches!(action, links::LinkAction::Pause) && !completed.is_empty() {
+                self.keep(completed).await;
+                return Ok(());
+            }
+        }
+        // Read again: stopping it may have changed it.
+        let file = db::get_file(&self.e.db, id)
+            .await?
+            .ok_or(EngineError::NotFound)?;
+        links::apply(&self.e, &file, action).await?;
+        // The last link went: so does the package.
+        if let Some(p) = db::get_package(&self.e.db, &file.package_id).await?
+            && p.files.is_empty()
+        {
+            self.remove(&p.id, true).await;
+        }
+        Ok(())
     }
 
     /// Cancels every running transfer and puts its file back to `status`.
@@ -463,30 +565,41 @@ impl Scheduler {
         for id in &ids {
             let _ = db::set_status(&self.e.db, id, status).await;
         }
-        self.stop(|_| true).await;
+        let completed = self.stop(|_, _| true).await;
         for id in &ids {
             self.e.emit_file(id).await;
         }
+        self.keep(completed).await;
     }
 
-    /// Cancels matching transfers and waits until they've saved their progress.
-    async fn stop(&mut self, matches: impl Fn(&Running) -> bool) {
-        let handles: Vec<JoinHandle<()>> = self
-            .running
-            .extract_if(|_, r| matches(r))
-            .map(|(_, r)| {
-                r.cancel.cancel();
-                r.handle
-            })
-            .collect();
-        for h in handles {
-            if tokio::time::timeout(Duration::from_secs(10), h)
+    /// Cancels matching transfers and waits until they've saved their progress. Returns those
+    /// that had completed already (id, name, size): pausing keeps them, redownloading doesn't.
+    async fn stop(
+        &mut self,
+        matches: impl Fn(&str, &Running) -> bool,
+    ) -> Vec<(String, String, u64)> {
+        let stopped: Vec<(String, Running)> =
+            self.running.extract_if(|k, r| matches(k, r)).collect();
+        for (_, r) in &stopped {
+            r.cancel.cancel();
+        }
+        let mut completed = Vec::new();
+        for (id, r) in stopped {
+            let mut handle = r.handle;
+            if tokio::time::timeout(Duration::from_secs(10), &mut handle)
                 .await
                 .is_err()
             {
-                tracing::warn!("a transfer did not stop within 10s");
+                // It must not write anything after the command that stopped it.
+                tracing::warn!(file = id, "a transfer did not stop within 10s; aborting it");
+                handle.abort();
+                let _ = handle.await;
+            }
+            if let Some((name, size)) = r.completed.lock().unwrap().take() {
+                completed.push((id, name, size));
             }
         }
+        completed
     }
 }
 
@@ -537,6 +650,12 @@ async fn download(
         .unwrap_or(1);
     let size = probe.size.map(|s| s as i64);
 
+    // Sanitized when the package was made; joined unchecked it could point anywhere.
+    if !guard::is_plain_name(dir_name) {
+        return Err(DlError::Fatal(format!(
+            "unusable package folder name {dir_name:?}"
+        )));
+    }
     let dir: PathBuf = e.incomplete_dir().join(dir_name);
     tokio::fs::create_dir_all(&dir).await?;
     let part = dir.join(format!("{name}.part"));
@@ -569,22 +688,58 @@ async fn download(
         ranges: probe.ranges,
         max_conns,
         buckets,
-        cancel,
+        cancel: cancel.clone(),
     });
-    let size = transfer::run(job, transfer).await?;
+    let size = transfer::run(job, transfer.clone()).await?;
+    let final_name = finalize(e, file, &part, &dir, &name, &transfer, &cancel).await?;
+    Ok((final_name, size))
+}
 
-    let mut target = dir.join(&name);
-    let mut i = 1;
-    while exists(&target).await {
-        i += 1;
-        target = dir.join(numbered(&name, i));
+/// Gives the finished `.part` its name (never replacing a file) and checks it against the
+/// package's checksums. Returns the name it got.
+async fn finalize(
+    e: &Inner,
+    file: &FileView,
+    part: &Path,
+    dir: &Path,
+    name: &str,
+    transfer: &Transfer,
+    cancel: &CancellationToken,
+) -> Result<String, DlError> {
+    let mut target = dir.join(name);
+    let mut n = 1;
+    loop {
+        match guard::rename_new(part, &target).await {
+            Ok(()) => break,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => {
+                n += 1;
+                target = dir.join(numbered(name, n));
+            }
+            Err(err) => return Err(err.into()),
+        }
     }
-    tokio::fs::rename(&part, &target).await?;
     let final_name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or(name);
-    Ok((final_name, size))
+        .unwrap_or_else(|| name.to_string());
+
+    transfer.set_verifying(true);
+    // Hashing a big file takes a while: a stop must not wait for it.
+    let checked = tokio::select! {
+        _ = cancel.cancelled() => return Err(DlError::Cancelled),
+        // SFVs list the name the uploader gave, not a " (2)" we added.
+        r = verify::after_download(e, &file.package_id, dir, name, &target) => r,
+    };
+    transfer.set_verifying(false);
+    if let Err(msg) = checked {
+        if let Ok(Some(p)) = db::get_package(&e.db, &file.package_id).await
+            && let Err(err) = e.remove_package_file(&p, &target).await
+        {
+            tracing::warn!("removing {}: {err}", target.display());
+        }
+        return Err(DlError::Corrupt(msg));
+    }
+    Ok(final_name)
 }
 
 /// "a.rar", 2 -> "a (2).rar"

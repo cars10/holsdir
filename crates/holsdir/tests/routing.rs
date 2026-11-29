@@ -163,6 +163,8 @@ impl Env {
         let mut cfg = EngineConfig::new(dir.join("downloads"), Vault::from_key(&[2; 32]));
         cfg.registry = registry;
         cfg.dlc_service = dlc_service.into();
+        // Fake bytes named like archives: nothing to extract.
+        cfg.sevenzip = None;
         let engine = Engine::start(db, Bus::new(), cfg).await.unwrap();
         (Self { dir, engine }, base)
     }

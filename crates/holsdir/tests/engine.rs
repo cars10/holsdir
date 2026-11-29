@@ -42,6 +42,8 @@ impl Env {
         let mut cfg = EngineConfig::new(self.downloads(), Vault::from_key(&[1; 32]));
         cfg.registry = registry;
         cfg.dlc_service = dlc_service.into();
+        // Download tests serve made-up bytes; archive names among them aren't real archives.
+        cfg.sevenzip = None;
         Engine::start(self.db.clone(), Bus::new(), cfg)
             .await
             .unwrap()
@@ -449,6 +451,11 @@ async fn deleting_never_escapes_the_package_folder() {
         ("downloads", downloads.clone()),
         ("library", lib.clone()),
         ("Movie", format!("{lib}/Movie/..")),
+        // A folder in the library named like the package: was deletable once.
+        ("Movie", format!("{lib}/Movie")),
+        ("..", format!("{downloads}/.incomplete/..")),
+        ("../../", format!("{downloads}/../../")),
+        ("_etc_passwd", format!("{lib}/../library")),
         ("x", "/".into()),
         ("x", String::new()),
     ];
@@ -471,6 +478,7 @@ async fn deleting_never_escapes_the_package_folder() {
                 engine.redownload_package(&p.id, false).await.unwrap();
             }
             engine.remove_package(&p.id, true).await.unwrap();
+            settle_deletes().await;
             let case = format!("dir_name {dir_name:?}, path {path:?}, redownload {redownload}");
             assert!(kept.is_file(), "{case}: another package's files");
             assert!(library.join("Movie/movie.mkv").is_file(), "{case}: library");
@@ -498,8 +506,58 @@ async fn deleting_never_escapes_the_package_folder() {
         .await
         .unwrap();
     engine.remove_package(&p.id, true).await.unwrap();
+    settle_deletes().await;
     assert!(incomplete.join("other/x.part").is_file());
     assert!(kept.is_file());
+
+    // Single links: hostile names, and a link in the package folder that leads into the library.
+    for name in [
+        "../../../library/Movie/movie.mkv",
+        "..",
+        "",
+        "/etc/passwd",
+        "evil",
+    ] {
+        let p = add(
+            &engine,
+            format!("http://{addr}/file/100000000/slow.bin?rate=100000"),
+        )
+        .await;
+        wait_for(&engine, &p.id, 30, |p| {
+            p.files[0].bytes_done > 0 || p.files[0].status == FileStatus::Downloading
+        })
+        .await;
+        engine.pause_package(&p.id).await.unwrap();
+        let dir = incomplete.join(&p.dir_name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = std::os::unix::fs::symlink(library.join("Movie"), dir.join("evil"));
+        let _ = std::os::unix::fs::symlink(library.join("Movie/movie.mkv"), dir.join("evil.part"));
+        sqlx::query("UPDATE files SET name = ? WHERE package_id = ?")
+            .bind(name)
+            .bind(&p.id)
+            .execute(&env.db)
+            .await
+            .unwrap();
+        let f = &engine.package(&p.id).await.unwrap().files[0];
+        let _ = engine.redownload_link(&f.id).await;
+        engine.pause_link(&f.id).await.unwrap();
+        engine.remove_link(&f.id).await.unwrap();
+        settle_deletes().await;
+        assert!(
+            library.join("Movie/movie.mkv").is_file(),
+            "link {name:?}: library"
+        );
+        assert!(kept.is_file(), "link {name:?}: another package's files");
+        assert!(
+            incomplete.join("other/x.part").is_file(),
+            "link {name:?}: .incomplete"
+        );
+    }
+}
+
+/// Package folders are deleted in the background.
+async fn settle_deletes() {
+    tokio::time::sleep(Duration::from_millis(200)).await;
 }
 
 /// A background intake is announced, its packages arrive, then it ends with the rejected links;
@@ -552,4 +610,114 @@ async fn intake_runs_in_background_with_events() {
         engine.start_links(Intake::default()).is_err(),
         "no links: refused up front"
     );
+}
+
+#[tokio::test]
+async fn single_link_actions() {
+    let env = Env::new("links").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let mut rx = engine.bus().subscribe();
+    let size = 16 * MB;
+    let res = engine
+        .add_links(Intake {
+            urls: vec![
+                format!("http://{addr}/file/{size}/movie.part1.rar?rate=2000000"),
+                format!("http://{addr}/file/{size}/movie.part2.rar?rate=2000000"),
+            ],
+            autostart: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.packages.len(), 1, "{:?}", res.packages);
+    let p = &res.packages[0];
+    assert_eq!(p.files.len(), 2);
+    let (a, b) = (p.files[0].id.clone(), p.files[1].id.clone());
+    wait_progress(&mut rx, MB).await;
+
+    // Pausing one link leaves the other running.
+    engine.pause_link(&a).await.unwrap();
+    let p = engine.package(&p.id).await.unwrap();
+    let status = |p: &PackageView, id: &str| p.files.iter().find(|f| f.id == id).unwrap().status;
+    assert_eq!(status(&p, &a), FileStatus::Paused);
+    assert_ne!(status(&p, &b), FileStatus::Paused);
+
+    // Redownload throws away what was there, and queues it.
+    engine.redownload_link(&a).await.unwrap();
+    let p = engine.package(&p.id).await.unwrap();
+    let f = p.files.iter().find(|f| f.id == a).unwrap();
+    assert_eq!(f.bytes_done, 0);
+    assert!(
+        !env.downloads()
+            .join(".incomplete")
+            .join(&p.dir_name)
+            .join(format!("{}.part", f.name))
+            .exists()
+    );
+    engine.pause_link(&a).await.unwrap();
+    engine.resume_link(&a).await.unwrap();
+    assert_ne!(
+        status(&engine.package(&p.id).await.unwrap(), &a),
+        FileStatus::Paused
+    );
+
+    // Removing links; the last one takes the package with it.
+    engine.remove_link(&b).await.unwrap();
+    assert_eq!(engine.package(&p.id).await.unwrap().files.len(), 1);
+    engine.remove_link(&a).await.unwrap();
+    assert!(engine.package(&p.id).await.is_err());
+    assert!(
+        !env.downloads()
+            .join(".incomplete")
+            .join(&p.dir_name)
+            .exists()
+    );
+}
+
+/// Redownloading a link while it runs starts it over, and it finishes: the stopped transfer's
+/// late "cancelled" must not be taken for the new one's.
+#[tokio::test]
+async fn redownload_running_link_restarts() {
+    let env = Env::new("relink").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let mut rx = engine.bus().subscribe();
+    let size = 3 * MB;
+    let p = add(
+        &engine,
+        format!("http://{addr}/file/{size}/r.bin?rate=1500000"),
+    )
+    .await;
+    wait_progress(&mut rx, MB / 2).await;
+
+    let id = p.files[0].id.clone();
+    engine.redownload_link(&id).await.unwrap();
+    // Live progress again: the new transfer is tracked.
+    wait_progress(&mut rx, 1).await;
+    let p = wait_for(&engine, &p.id, 30, finished).await;
+    assert_eq!(p.files[0].status, FileStatus::Done);
+    assert_content(env.downloads().join(&p.dir_name).join("r.bin"), size);
+}
+
+/// The same for a whole package redownloaded while it runs.
+#[tokio::test]
+async fn redownload_running_package_restarts() {
+    let env = Env::new("repkg").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let mut rx = engine.bus().subscribe();
+    let size = 3 * MB;
+    let p = add(
+        &engine,
+        format!("http://{addr}/file/{size}/r.bin?rate=1500000"),
+    )
+    .await;
+    wait_progress(&mut rx, MB / 2).await;
+
+    engine.redownload_package(&p.id, true).await.unwrap();
+    wait_progress(&mut rx, 1).await;
+    let p = wait_for(&engine, &p.id, 30, finished).await;
+    assert_eq!(p.files[0].status, FileStatus::Done);
+    assert_content(env.downloads().join(&p.dir_name).join("r.bin"), size);
 }

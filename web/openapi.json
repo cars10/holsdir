@@ -433,6 +433,170 @@
         }
       }
     },
+    "/api/v1/links/{id}": {
+      "delete": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Removes one link of a started package and deletes its partial or downloaded file. A\npackage left without links is removed too.",
+        "operationId": "remove_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/links/{id}/pause": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Stops one link of a started package; its progress is kept.",
+        "operationId": "pause_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/links/{id}/redownload": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Deletes what was downloaded of one link and downloads it again from scratch.",
+        "operationId": "redownload_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/links/{id}/resume": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Queues a paused or failed link again.",
+        "operationId": "resume_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/log": {
       "get": {
         "tags": [
@@ -826,6 +990,47 @@
           },
           "required": true
         },
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/packages/{id}/finish": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Finishes a package whose extraction failed, without extracting: moves its files out of\nthe incomplete folder as they are.",
+        "operationId": "finish_package",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "204": {},
           "400": {
@@ -2113,7 +2318,8 @@
           "id",
           "bytes_done",
           "speed",
-          "connections"
+          "connections",
+          "verifying"
         ],
         "properties": {
           "bytes_done": {
@@ -2134,6 +2340,10 @@
             "format": "int64",
             "description": "Bytes/s.",
             "minimum": 0
+          },
+          "verifying": {
+            "type": "boolean",
+            "description": "Downloaded; being checked against its checksum."
           }
         }
       },
@@ -2501,6 +2711,13 @@
               "null"
             ],
             "description": "Extract archives; null = follow the `extract` setting."
+          },
+          "extract_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The separate extraction folder holsdir created for the package, once it has one."
           },
           "files": {
             "type": "array",

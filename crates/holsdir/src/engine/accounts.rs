@@ -272,8 +272,8 @@ async fn retry_account_failures(e: &Inner, service: &str, debrid: bool) -> sqlx:
             && f.error
                 .as_deref()
                 .is_some_and(crate::engine::router::account_error)
+            && crate::db::packages::requeue_file(&e.db, &f.id).await?
         {
-            crate::db::packages::requeue_file(&e.db, &f.id).await?;
             e.emit_file(&f.id).await;
             n += 1;
         }

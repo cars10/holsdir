@@ -3,8 +3,9 @@
 
 pub mod sets;
 pub mod sevenzip;
+pub mod volume;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -15,13 +16,45 @@ use crate::model::{ArchiveStatus, ArchiveView, FileStatus, LogLevel, PackageView
 use crate::settings::Cleanup;
 use sevenzip::{Entry, Error, NO_PASSWORD, SevenZip};
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 use crate::engine::{Inner, guard, hooks, package};
 
 #[derive(Default)]
 pub(crate) struct ExtractState {
     pub notify: Arc<Notify>,
-    running: Mutex<HashSet<String>>,
+    /// Running sets: id -> (package id, stop signal).
+    running: Mutex<HashMap<String, (String, CancellationToken)>>,
+}
+
+/// Stops the package's running extractions (7-Zip is killed) and waits until they ended, so
+/// its folder can be deleted without 7-Zip writing into it again.
+pub(crate) async fn cancel_package(e: &Inner, package_id: &str) {
+    let ids: Vec<String> = {
+        let running = e.extract.running.lock().unwrap();
+        running
+            .iter()
+            .filter(|(_, (pkg, _))| pkg == package_id)
+            .map(|(id, (_, cancel))| {
+                cancel.cancel();
+                id.clone()
+            })
+            .collect()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while ids
+        .iter()
+        .any(|id| e.extract.running.lock().unwrap().contains_key(id))
+    {
+        if std::time::Instant::now() > deadline {
+            tracing::warn!(
+                package = package_id,
+                "an extraction did not stop within 10s"
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Registers sets whose parts are all downloaded; flags sets that can't complete anymore.
@@ -109,19 +142,21 @@ async fn schedule(e: &Arc<Inner>) {
         return;
     };
     for set in pending {
+        let cancel = CancellationToken::new();
         {
             let mut running = e.extract.running.lock().unwrap();
             if running.len() >= max {
                 return;
             }
-            if !running.insert(set.id.clone()) {
+            if running.contains_key(&set.id) {
                 continue;
             }
+            running.insert(set.id.clone(), (set.package_id.clone(), cancel.clone()));
         }
-        let (e, tool) = (e.clone(), tool.clone());
+        let (e, tool, cancel) = (e.clone(), tool.clone(), cancel.clone());
         tokio::spawn(async move {
             let id = set.id.clone();
-            run_set(&e, &tool, set).await;
+            run_set(&e, &tool, set, &cancel).await;
             e.extract.running.lock().unwrap().remove(&id);
             e.extract.notify.notify_one();
         });
@@ -137,11 +172,14 @@ enum Outcome {
     Failed(String),
 }
 
-async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
+async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &CancellationToken) {
     let Ok(Some(p)) = db::get_package(&e.db, &set.package_id).await else {
         return;
     };
-    let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Extracting, None).await;
+    // Listed as pending a moment ago; a link redownload may have forgotten it since.
+    if !archives::claim(&e.db, &set.id).await.unwrap_or(false) {
+        return;
+    }
     emit(e, &set.id).await;
     e.log(
         Some(&p.id),
@@ -165,10 +203,21 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView) {
     } else if !guard::is_plain_name(&p.dir_name) {
         Err(std::io::Error::other("package has no usable folder name"))
     } else {
-        guard::claim_dir(&out, &p.id).await
+        match guard::claim_dir(&out, &p.id).await {
+            Ok(()) => db::set_extract_path(&e.db, &p.id, &out.display().to_string())
+                .await
+                .map_err(std::io::Error::other),
+            Err(err) => Err(err),
+        }
     };
+    // Only 7-Zip's part can be cancelled: what follows (cleanup, organizing) must not stop
+    // halfway. A cancel comes from removing or redownloading the package, which takes care of
+    // the set and the folder.
     let outcome = match ready {
-        Ok(()) => extract(e, tool, &p, &set, &first, &out).await,
+        Ok(()) => tokio::select! {
+            _ = cancel.cancelled() => return,
+            o = extract(e, tool, &p, &set, &first, &out) => o,
+        },
         Err(err) => Outcome::Failed(format!("extract dir {}: {err}", out.display())),
     };
 
@@ -346,15 +395,32 @@ async fn extract(
             percent,
         });
     };
-    match tool
+    // What isn't there yet goes again if the run fails: a retry would otherwise put renamed
+    // copies (-aou) next to half-written files.
+    let fresh: Vec<std::path::PathBuf> = entries
+        .iter()
+        .filter(|x| !x.is_dir)
+        .map(|x| x.path.replace('\\', "/"))
+        .filter(|x| guard::is_plain_relative(x))
+        .map(|x| out.join(x))
+        .filter(|x| !x.exists())
+        .collect();
+    let res = tool
         .extract(
             first,
             password.as_deref().unwrap_or(NO_PASSWORD),
             out,
             progress,
         )
-        .await
-    {
+        .await;
+    if res.is_err() {
+        for path in &fresh {
+            if let Err(err) = e.remove_package_file(p, path).await {
+                tracing::warn!("removing {}: {err}", path.display());
+            }
+        }
+    }
+    match res {
         Ok(()) => Outcome::Done { entries, password },
         Err(Error::WrongPassword) => Outcome::NeedsPassword,
         Err(Error::Failed(msg)) => Outcome::Failed(msg),
@@ -373,7 +439,15 @@ async fn cleanup(e: &Inner, p: &PackageView, set: &ArchiveView, dir: &Path) {
         }
         let path = dir.join(&part);
         let res = match mode {
-            Cleanup::Delete => tokio::fs::remove_file(&path).await,
+            Cleanup::Delete => e.remove_package_file(p, &path).await,
+            Cleanup::Trash if !e.owns_file(p, &path).await => {
+                tracing::error!(
+                    package = p.id,
+                    "refusing to move {} to the trash",
+                    path.display()
+                );
+                continue;
+            }
             Cleanup::Trash => {
                 let target = e
                     .download_dir()

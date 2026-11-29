@@ -18,31 +18,78 @@ pub(crate) fn is_plain_relative(s: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(n) if n.to_str().is_some_and(is_plain_name)))
 }
 
-/// Whether `dir` may be deleted as the folder of the package whose folder name is `dir_name`:
-/// absolute, without `.`/`..`, named exactly `dir_name`, and neither one of the `protected`
-/// folders nor above one.
-pub(crate) fn may_remove(dir: &Path, dir_name: &str, protected: &[PathBuf]) -> bool {
-    let lexically_ok = is_plain_name(dir_name)
-        && dir.is_absolute()
-        && dir
-            .components()
+/// What deletes must stay out of.
+pub(crate) struct Fence<'a> {
+    /// Folders that hold all packages or the user's things: never deleted, nor anything
+    /// above them. Deleting a package folder inside one is fine.
+    pub protected: &'a [PathBuf],
+    /// The media library: nothing in it is ever deleted.
+    pub untouchable: &'a [PathBuf],
+}
+
+/// A path as given and, if it exists, with symlinks resolved: two spellings can name the same
+/// thing, so checks compare both.
+fn forms(p: &Path) -> Vec<PathBuf> {
+    let mut v = vec![p.to_path_buf()];
+    v.extend(std::fs::canonicalize(p).ok());
+    v
+}
+
+/// Whether `path` is one of `dirs` or inside one, in any spelling.
+fn within(path: &Path, dirs: &[PathBuf]) -> bool {
+    let paths = forms(path);
+    dirs.iter()
+        .flat_map(|d| forms(d))
+        .any(|d| paths.iter().any(|p| p.starts_with(&d)))
+}
+
+/// Absolute, and only plain segments: no `.`, no `..`.
+fn is_clean_absolute(p: &Path) -> bool {
+    p.is_absolute()
+        && p.components()
             .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+}
+
+/// Whether `dir` may be deleted as the folder of the package whose folder name is `dir_name`:
+/// clean and absolute, named exactly `dir_name`, neither a protected folder nor above one, and
+/// not in the media library.
+pub(crate) fn may_remove(dir: &Path, dir_name: &str, fence: &Fence) -> bool {
+    let lexically_ok = is_plain_name(dir_name)
+        && is_clean_absolute(dir)
         && dir.file_name().is_some_and(|n| n == dir_name)
         && dir.parent().is_some_and(|p| p.parent().is_some());
-    if !lexically_ok {
+    if !lexically_ok || within(dir, fence.untouchable) {
         return false;
     }
-    // Symlinks can make two spellings name the same folder: compare both forms.
-    let forms = |p: &Path| {
-        let mut v = vec![p.to_path_buf()];
-        v.extend(std::fs::canonicalize(p).ok());
-        v
-    };
+    // Nor anything a protected folder or the library is in.
     let dirs = forms(dir);
-    !protected
+    !fence
+        .protected
         .iter()
+        .chain(fence.untouchable)
         .flat_map(|p| forms(p))
         .any(|p| dirs.iter().any(|d| p.starts_with(d)))
+}
+
+/// Whether the file at `path` may be deleted: clean and absolute, strictly inside one of the
+/// package's `roots` (each already passed `may_remove`), still inside it with symlinks resolved
+/// (a linked folder in between can't lead out), and not in the media library.
+pub(crate) fn may_remove_file(path: &Path, roots: &[PathBuf], fence: &Fence) -> bool {
+    if !is_clean_absolute(path) || within(path, fence.untouchable) {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    roots.iter().any(|root| {
+        path.starts_with(root)
+            && path != root
+            && match (std::fs::canonicalize(parent), std::fs::canonicalize(root)) {
+                (Ok(parent), Ok(root)) => parent.starts_with(root),
+                // Nothing there to delete.
+                _ => false,
+            }
+    })
 }
 
 /// Marks a folder holsdir created outside the download folder (the extraction folder); holds
@@ -146,42 +193,135 @@ mod tests {
         }
     }
 
+    fn fence<'a>(protected: &'a [PathBuf], untouchable: &'a [PathBuf]) -> Fence<'a> {
+        Fence {
+            protected,
+            untouchable,
+        }
+    }
+
+    /// `may_remove` with only protected folders.
+    fn may_go(dir: &Path, name: &str, protected: &[PathBuf]) -> bool {
+        may_remove(dir, name, &fence(protected, &[]))
+    }
+
     #[test]
     fn package_folder_may_go() {
-        let protected = [p("/media/movies"), p("/dl"), p("/dl/.incomplete")];
-        assert!(may_remove(&p("/media/movies/Pkg"), "Pkg", &protected));
-        assert!(may_remove(&p("/dl/Pkg"), "Pkg", &protected));
-        assert!(may_remove(&p("/dl/.incomplete/Pkg"), "Pkg", &protected));
+        let protected = [p("/extract"), p("/dl"), p("/dl/.incomplete")];
+        assert!(may_go(&p("/extract/Pkg"), "Pkg", &protected));
+        assert!(may_go(&p("/dl/Pkg"), "Pkg", &protected));
+        assert!(may_go(&p("/dl/.incomplete/Pkg"), "Pkg", &protected));
+    }
+
+    #[test]
+    fn nothing_in_the_media_library_goes() {
+        let media = [p("/media")];
+        let f = fence(&[], &media);
+        assert!(!may_remove(&p("/media/movies/Pkg"), "Pkg", &f));
+        assert!(!may_remove(&p("/media/Pkg"), "Pkg", &f));
+        assert!(!may_remove(&p("/media"), "media", &f));
+        assert!(may_remove(&p("/dl/Pkg"), "Pkg", &f));
+        // A package folder the library was put into.
+        let inner = [p("/dl/Pkg/library")];
+        assert!(!may_remove(&p("/dl/Pkg"), "Pkg", &fence(&[], &inner)));
+    }
+
+    #[test]
+    fn package_names_from_the_usual_suspects_never_escape() {
+        let protected = [p("/dl"), p("/dl/.incomplete")];
+        let base = p("/dl/.incomplete");
+        for name in [
+            "",
+            " ",
+            ".",
+            "..",
+            "../..",
+            "../../",
+            "/etc/passwd",
+            "/",
+            "a/../..",
+            "\\..",
+        ] {
+            #[allow(clippy::join_absolute_paths)] // exactly the trap being tested
+            let dir = base.join(name);
+            assert!(
+                !may_go(&dir, name, &protected),
+                "{name:?} -> {}",
+                dir.display()
+            );
+        }
+        // What `http::sanitize` makes of them is harmless.
+        for name in ["", "..", "../../", "/etc/passwd", " . "] {
+            let clean = crate::engine::http::sanitize(name);
+            assert!(is_plain_name(&clean), "{name:?} -> {clean:?}");
+            assert!(may_go(&base.join(&clean), &clean, &protected), "{clean:?}");
+        }
+    }
+
+    #[test]
+    fn files_only_inside_the_package() {
+        let dir = std::env::temp_dir().join(format!("holsdir-guard-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pkg = dir.join("dl/Pkg");
+        std::fs::create_dir_all(pkg.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join("media/Show")).unwrap();
+        std::fs::write(pkg.join("a.rar"), "x").unwrap();
+        std::fs::write(dir.join("media/Show/ep.mkv"), "users").unwrap();
+        // A folder inside the package that is a link into the library.
+        std::os::unix::fs::symlink(dir.join("media/Show"), pkg.join("link")).unwrap();
+        let roots = [pkg.clone()];
+        let media = [dir.join("media")];
+        let f = fence(&[], &media);
+
+        assert!(may_remove_file(&pkg.join("a.rar"), &roots, &f));
+        assert!(!may_remove_file(&pkg, &roots, &f), "the root itself");
+        assert!(
+            !may_remove_file(&pkg.join("link/ep.mkv"), &roots, &f),
+            "through a link"
+        );
+        assert!(!may_remove_file(&pkg.join("../Other/a.rar"), &roots, &f));
+        assert!(!may_remove_file(&pkg.join("sub/../a.rar"), &roots, &f));
+        assert!(!may_remove_file(&dir.join("media/Show/ep.mkv"), &roots, &f));
+        assert!(!may_remove_file(&p("relative/a.rar"), &roots, &f));
+        // The library inside the package folder (odd settings): still off limits.
+        let inner = [pkg.join("sub")];
+        std::fs::write(pkg.join("sub/x"), "users").unwrap();
+        assert!(!may_remove_file(
+            &pkg.join("sub/x"),
+            &roots,
+            &fence(&[], &inner)
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn empty_or_odd_names_never_reach_the_parent() {
         let protected = [p("/media/movies"), p("/dl")];
         // `"/media/movies".join("")` is `/media/movies/`: the library itself.
-        assert!(!may_remove(&p("/media/movies").join(""), "", &protected));
-        assert!(!may_remove(&p("/media/movies/"), "", &protected));
-        assert!(!may_remove(&p("/media/movies/.."), "..", &protected));
-        assert!(!may_remove(&p("/media/movies/."), ".", &protected));
-        assert!(!may_remove(&p("/media/movies/Pkg/.."), "..", &protected));
+        assert!(!may_go(&p("/media/movies").join(""), "", &protected));
+        assert!(!may_go(&p("/media/movies/"), "", &protected));
+        assert!(!may_go(&p("/media/movies/.."), "..", &protected));
+        assert!(!may_go(&p("/media/movies/."), ".", &protected));
+        assert!(!may_go(&p("/media/movies/Pkg/.."), "..", &protected));
         #[allow(clippy::join_absolute_paths)] // exactly the trap being tested
         let root = p("/media/movies").join("/");
-        assert!(!may_remove(&root, "/", &protected));
-        assert!(!may_remove(&p("/"), "", &protected));
-        assert!(!may_remove(&p("/media"), "media", &protected));
-        assert!(!may_remove(&p("relative/Pkg"), "Pkg", &protected));
+        assert!(!may_go(&root, "/", &protected));
+        assert!(!may_go(&p("/"), "", &protected));
+        assert!(!may_go(&p("/media"), "media", &protected));
+        assert!(!may_go(&p("relative/Pkg"), "Pkg", &protected));
     }
 
     #[test]
     fn protected_folders_and_their_parents_never_go() {
         let protected = [p("/media/movies"), p("/dl")];
         // A package named like the library folder, sitting right above it.
-        assert!(!may_remove(&p("/media/movies"), "movies", &protected));
-        assert!(!may_remove(&p("/dl"), "dl", &protected));
+        assert!(!may_go(&p("/media/movies"), "movies", &protected));
+        assert!(!may_go(&p("/dl"), "dl", &protected));
         // Media folder configured inside a package's folder.
         let inside = [p("/dl/Pkg/library")];
-        assert!(!may_remove(&p("/dl/Pkg"), "Pkg", &inside));
+        assert!(!may_go(&p("/dl/Pkg"), "Pkg", &inside));
         // The folder must carry the package's name.
-        assert!(!may_remove(&p("/media/movies/Other"), "Pkg", &protected));
+        assert!(!may_go(&p("/media/movies/Other"), "Pkg", &protected));
     }
 
     #[test]
@@ -191,11 +331,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("real/movies")).unwrap();
         std::os::unix::fs::symlink(dir.join("real/movies"), dir.join("Pkg")).unwrap();
         // `Pkg` is the library under another name.
-        assert!(!may_remove(
-            &dir.join("Pkg"),
-            "Pkg",
-            &[dir.join("real/movies")]
-        ));
+        assert!(!may_go(&dir.join("Pkg"), "Pkg", &[dir.join("real/movies")]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

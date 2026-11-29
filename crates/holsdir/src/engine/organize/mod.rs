@@ -138,12 +138,8 @@ async fn run(e: &Inner, id: &str) {
 /// The package folder, and the extraction folder if that is elsewhere and ours; those that exist
 /// and pass the guard. Only these are searched, and deleted afterwards.
 async fn roots(e: &Inner, p: &PackageView) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = e.own_dir(p).into_iter().collect();
-    let extracted = e.extract_dir(p);
-    if !roots.contains(&extracted) && guard::owns(&extracted, &p.id).await {
-        roots.push(extracted);
-    }
-    roots.retain(|r| r.is_dir() && e.may_remove(r, p));
+    let mut roots = e.package_roots(p).await;
+    roots.retain(|r| r.is_dir());
     roots
 }
 

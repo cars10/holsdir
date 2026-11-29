@@ -27,6 +27,11 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(remove_links))
         .routes(routes!(move_links))
         .routes(routes!(recheck_links))
+        .routes(routes!(finish_package))
+        .routes(routes!(remove_link))
+        .routes(routes!(pause_link))
+        .routes(routes!(resume_link))
+        .routes(routes!(redownload_link))
 }
 
 /// All packages with their files.
@@ -326,4 +331,52 @@ async fn recheck_links(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<PackageView>> {
     Ok(Json(state.engine.recheck_links(&id.to_string()).await?))
+}
+
+/// Removes one link of a started package and deletes its partial or downloaded file. A
+/// package left without links is removed too.
+#[utoipa::path(delete, path = "/links/{id}", tag = "packages", params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
+async fn remove_link(State(state): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
+    state.engine.remove_link(&id.to_string()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Stops one link of a started package; its progress is kept.
+#[utoipa::path(post, path = "/links/{id}/pause", tag = "packages", params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
+async fn pause_link(State(state): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
+    state.engine.pause_link(&id.to_string()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Queues a paused or failed link again.
+#[utoipa::path(post, path = "/links/{id}/resume", tag = "packages", params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
+async fn resume_link(State(state): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {
+    state.engine.resume_link(&id.to_string()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Deletes what was downloaded of one link and downloads it again from scratch.
+#[utoipa::path(post, path = "/links/{id}/redownload", tag = "packages", params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
+async fn redownload_link(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    state.engine.redownload_link(&id.to_string()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Finishes a package whose extraction failed, without extracting: moves its files out of
+/// the incomplete folder as they are.
+#[utoipa::path(post, path = "/packages/{id}/finish", tag = "packages", params(("id" = Uuid, Path)),
+    responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
+async fn finish_package(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    state.engine.finish_package(&id.to_string()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

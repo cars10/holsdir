@@ -30,13 +30,27 @@ const state = computed(() => packageState(props.pkg))
 const total = computed(() => props.pkg.files.reduce((s, f) => s + (f.size ?? 0), 0))
 const done = computed(() => props.pkg.files.reduce((s, f) => s + live.fileDone(f), 0))
 const rate = computed(() => props.pkg.files.reduce((s, f) => s + (live.progress.get(f.id)?.speed ?? 0), 0))
-const pct = computed(() => (total.value ? Math.min(100, (done.value / total.value) * 100) : 0))
+const dlPct = computed(() => (total.value ? Math.min(100, (done.value / total.value) * 100) : 0))
+// While sets extract (nested ones included), the bar follows them instead of the finished download.
+const extracting = computed(() => props.pkg.archives.filter((a) => a.status === 'extracting'))
+const exPct = computed(() => {
+  const a = extracting.value
+  return a.length ? a.reduce((s, x) => s + (live.archiveProgress.get(x.id) ?? 0), 0) / a.length : null
+})
+const pct = computed(() => exPct.value ?? dlPct.value)
 const eta = computed(() => (rate.value ? (total.value - done.value) / rate.value : null))
 const sizeKnown = computed(() => props.pkg.files.every((f) => f.size != null))
-// The line under the bar: progress while partly downloaded, otherwise just the size.
+// The line under the bar: the running archive while extracting, progress while partly
+// downloaded, otherwise just the size.
 const meta = computed(() => {
+  const ex = extracting.value[0]
+  if (ex) {
+    const all = props.pkg.archives
+    const n = all.length > 1 ? ` (${all.indexOf(ex) + 1}/${all.length})` : ''
+    return `${exPct.value!.toFixed(0)}% · ${ex.depth ? 'nested ' : ''}${archiveName(basename(ex.first_part))}${n}`
+  }
   if (!sizeKnown.value) return bytes(done.value)
-  if (!props.pkg.finished_at && done.value > 0) return `${pct.value.toFixed(0)}% · ${bytes(done.value)} / ${bytes(total.value)}`
+  if (!props.pkg.finished_at && done.value > 0) return `${dlPct.value.toFixed(0)}% · ${bytes(done.value)} / ${bytes(total.value)}`
   return bytes(total.value)
 })
 const toneText: Record<Tone, string> = { green: 'text-green', blue: 'text-blue', amber: 'text-amber', red: 'text-red', violet: 'text-violet', gray: 'text-muted' }
@@ -44,6 +58,14 @@ const canToggle = computed(() => !props.pkg.finished_at && props.pkg.files.some(
 const blocked = computed(() => props.pkg.archives.filter((a) => a.status === 'failed' || a.status === 'needs_password'))
 const password = ref('')
 const retryError = ref<string | null>(null)
+
+// A failed extraction holds the package in the incomplete folder; this gives up on it.
+const finishAnyway = () =>
+  act('retry', async () => {
+    retryError.value = null
+    const { error } = await api.POST('/api/v1/packages/{id}/finish', { params: { path: { id: props.pkg.id } } })
+    if (error) retryError.value = errorMessage(error)
+  })
 
 const retry = () =>
   act('retry', async () => {
@@ -100,10 +122,60 @@ function filePct(f: Schemas['FileView']) {
 function fileNote(f: Schemas['FileView']) {
   const p = live.progress.get(f.id)
   const via = f.route ? ` · via ${f.route}` : ''
+  if (f.status === 'downloading' && p?.verifying) return 'verifying checksum'
   if (f.status === 'downloading' && p) return `${p.connections} conn · ${speed(p.speed)}${via}`
   if (f.status === 'waiting' && f.retry_at) return `retry in ${duration(f.retry_at - Date.now() / 1000)} · ${f.error ?? ''}`
   if (f.error) return f.error
   return f.status
+}
+
+// Per-link actions, only while downloading: a finished package is already extracted and moved.
+const linkActions = computed(() => !props.pkg.finished_at)
+// The link action awaiting its second click, as `${file id}:${action}`.
+const linkArmed = ref<string | null>(null)
+type LinkAction = 'pause' | 'resume' | 'redownload' | 'remove'
+
+function linkClick(f: Schemas['FileView'], action: LinkAction) {
+  const key = `${f.id}:${action}`
+  if ((action === 'redownload' || action === 'remove') && linkArmed.value !== key) {
+    linkArmed.value = key
+    setTimeout(() => linkArmed.value === key && (linkArmed.value = null), 3000)
+    return
+  }
+  linkArmed.value = null
+  // One key per link: its actions all change the same file.
+  return act(`link:${f.id}`, async () => {
+    actionError.value = null
+    const params = { path: { id: f.id } }
+    const { error } =
+      action === 'remove'
+        ? await api.DELETE('/api/v1/links/{id}', { params })
+        : action === 'pause'
+          ? await api.POST('/api/v1/links/{id}/pause', { params })
+          : action === 'resume'
+            ? await api.POST('/api/v1/links/{id}/resume', { params })
+            : await api.POST('/api/v1/links/{id}/redownload', { params })
+    if (error) actionError.value = errorMessage(error)
+  })
+}
+
+const linkTitle: Record<LinkAction, string> = { pause: 'Pause link', resume: 'Start link', redownload: 'Redownload link', remove: 'Remove link' }
+const linkIcon: Record<LinkAction, 'pause' | 'play' | 'refresh' | 'trash'> = { pause: 'pause', resume: 'play', redownload: 'refresh', remove: 'trash' }
+// Files and archives share the columns; the actions column only while links can change.
+const rowGrid = computed(() =>
+  linkActions.value ? 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_200px_110px_90px]' : 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_200px_110px]',
+)
+const canPause = (f: Schemas['FileView']) => ['queued', 'waiting', 'downloading'].includes(f.status)
+const canResume = (f: Schemas['FileView']) => ['paused', 'failed'].includes(f.status)
+// Anything to throw away or fetch again: some bytes in, or past queued.
+const canRedownload = (f: Schemas['FileView']) => live.fileDone(f) > 0 || !['queued', 'paused'].includes(f.status)
+
+// While one asks for its second click, it's the only one: the confirm text needs the room.
+function linkButtons(f: Schemas['FileView']): LinkAction[] {
+  const armed = linkArmed.value?.startsWith(`${f.id}:`) ? (linkArmed.value.split(':')[1] as LinkAction) : null
+  if (armed) return [armed]
+  const all: [boolean, LinkAction][] = [[canPause(f), 'pause'], [canResume(f), 'resume'], [canRedownload(f), 'redownload'], [true, 'remove']]
+  return all.filter(([show]) => show).map(([, a]) => a)
 }
 
 const toggle = () =>
@@ -182,7 +254,7 @@ function run(key: string, danger: boolean) {
       <template #name><span class="truncate font-semibold" :class="{ 'text-muted': pkg.finished_at && state.tone === 'green' }">{{ pkg.name }}</span></template>
       <!-- Finished packages need no bar: the status says it all. -->
       <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-xs bg-line">
-        <span class="block h-full rounded-xs transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 }]" :style="{ width: `${pct}%` }" />
+        <span class="block h-full rounded-xs transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 || extracting.length }]" :style="{ width: `${pct}%` }" />
       </span>
       <span class="num mt-1 block truncate text-xs text-muted">
         <span class="inline-flex items-center gap-1 font-medium align-bottom" :class="toneText[state.tone]"><Icon v-if="pkg.finished_at && state.tone === 'green'" name="check" :size="12" />{{ state.label }}</span>
@@ -294,10 +366,20 @@ function run(key: string, danger: boolean) {
       <div class="flex-1" />
       <input v-model="password" class="input num h-[30px] w-48" placeholder="archive password" autocomplete="off" />
       <button class="btn h-[30px] px-2.5" :disabled="busy('retry')">{{ busy('retry') ? 'Retrying…' : 'Retry extraction' }}</button>
+      <button
+        v-if="!pkg.finished_at && !pkg.archives.some((a) => a.status === 'extracting' || a.status === 'pending')"
+        type="button"
+        class="btn h-[30px] px-2.5"
+        :disabled="busy('retry')"
+        title="Move the files out as they are; redownload a broken part first to fix it instead"
+        @click="finishAnyway"
+      >
+        Finish without extracting
+      </button>
       <span v-if="retryError" class="w-full text-xs text-red">{{ retryError }}</span>
     </form>
     <ul v-if="open" class="bg-panel-2">
-      <li v-for="f in pkg.files" :key="f.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
+      <li v-for="f in pkg.files" :key="f.id" class="group/link grid items-center gap-x-4 gap-y-1 border-t border-line px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px]" :class="rowGrid">
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-2">
             <HosterIcon :url="f.url" :title="f.hoster" />
@@ -306,25 +388,42 @@ function run(key: string, danger: boolean) {
           </div>
           <div class="truncate pl-[22px] text-xs" :class="f.error && f.status !== 'downloading' ? 'text-red' : 'text-muted'">{{ fileNote(f) }}</div>
         </div>
-        <div class="col-span-2 h-1.5 overflow-hidden rounded-xs bg-line md:col-span-1">
+        <div class="order-2 col-span-2 h-1.5 overflow-hidden rounded-xs bg-line md:order-none md:col-span-1">
           <div class="h-full rounded-xs" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
         </div>
         <span class="num hidden text-right text-muted md:block">{{ f.size != null ? bytes(f.size) : '–' }}</span>
+        <!-- Occasional actions: shown on hover/focus so the list stays calm; always on touch. -->
+        <div v-if="linkActions" class="order-1 flex justify-end gap-1 md:order-none">
+          <button
+            v-for="la in linkButtons(f)"
+            :key="la"
+            class="btn h-[26px] px-0 text-muted"
+            :class="linkArmed === `${f.id}:${la}` ? 'w-auto px-2 text-xs text-red' : 'w-[26px] opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100'"
+            :disabled="busy(`link:${f.id}`)"
+            :title="linkTitle[la]"
+            :aria-label="`${linkTitle[la]}: ${f.name}`"
+            @click="linkClick(f, la)"
+          >
+            <template v-if="linkArmed === `${f.id}:${la}`">{{ la === 'remove' ? 'Remove?' : 'Redownload?' }}</template>
+            <Icon v-else :name="linkIcon[la]" :size="13" />
+          </button>
+        </div>
       </li>
     </ul>
     <ul v-if="open && pkg.archives.length" class="bg-panel-2">
-      <li v-for="a in pkg.archives" :key="a.id" class="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 border-t border-line px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px] md:grid-cols-[minmax(0,1fr)_200px_110px]">
+      <li v-for="a in pkg.archives" :key="a.id" class="grid items-center gap-x-4 gap-y-1 border-t border-line px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px]" :class="rowGrid">
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-2" :title="a.first_part">
             <Icon name="archive" :size="14" class="shrink-0 text-violet" />
             <span class="num truncate">{{ '↳ '.repeat(a.depth) }}{{ archiveName(a.first_part) }}</span>
           </div>
-          <div class="truncate pl-[22px] text-xs" :class="a.error ? 'text-red' : 'text-muted'">{{ a.error ?? archiveNote[a.status] }}</div>
+          <div class="truncate pl-[22px] text-xs" :class="a.error ? 'text-red' : 'text-muted'">{{ a.error ?? archiveNote[a.status] }}<template v-if="a.status === 'extracting'"> · {{ (live.archiveProgress.get(a.id) ?? 0).toFixed(0) }}%</template><template v-if="a.depth && !a.error"> · nested</template></div>
         </div>
         <div class="col-span-2 h-1.5 overflow-hidden rounded-xs bg-line md:col-span-1">
           <div class="h-full rounded-xs" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
         </div>
-        <span class="hidden text-right text-xs text-muted md:block">archive</span>
+        <span class="num hidden text-right text-xs text-muted md:block">{{ a.status === 'extracting' ? `${(live.archiveProgress.get(a.id) ?? 0).toFixed(0)}%` : 'archive' }}</span>
+        <span v-if="linkActions" class="hidden md:block" />
       </li>
     </ul>
   </div>

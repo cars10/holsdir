@@ -8,7 +8,7 @@
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -68,9 +68,19 @@ pub struct Transfer {
     /// Bytes written since this transfer started; the scheduler derives speed from it.
     session: AtomicU64,
     connections: AtomicU32,
+    /// The bytes are in; the file is being checked against its checksum.
+    verifying: AtomicBool,
 }
 
 impl Transfer {
+    pub fn set_verifying(&self, on: bool) {
+        self.verifying.store(on, Ordering::Relaxed);
+    }
+
+    pub fn verifying(&self) -> bool {
+        self.verifying.load(Ordering::Relaxed)
+    }
+
     /// Loads a saved chunk map `(start, pos, end)` to resume from.
     pub fn restore(&self, chunks: &[(i64, i64, i64)]) {
         *self.chunks.lock().unwrap() = chunks

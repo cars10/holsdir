@@ -76,6 +76,31 @@ pub async fn pending(db: &SqlitePool) -> sqlx::Result<Vec<ArchiveView>> {
     .await
 }
 
+/// Forgets a set that isn't extracting or extracted. One statement, so the extraction worker
+/// can't claim it in between. Returns whether it was forgotten.
+pub async fn forget(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+    let res = sqlx::query(
+        "DELETE FROM archive_sets WHERE id = ? AND status IN ('pending', 'failed', 'needs_password')",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Takes a pending set for extraction; false if it changed since it was listed (forgotten,
+/// taken already).
+pub async fn claim(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+    let res = sqlx::query(
+        "UPDATE archive_sets SET status = 'extracting', error = NULL, finished_at = NULL
+         WHERE id = ? AND status = 'pending'",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 pub async fn set_status(
     db: &SqlitePool,
     id: &str,
@@ -233,5 +258,54 @@ mod tests {
         let list = passwords(&db).await.unwrap();
         assert_eq!(list[0], "two", "stats survive a list edit");
         assert_eq!(list.len(), 2);
+    }
+
+    /// The extraction worker claims a set, a link redownload forgets it: whichever comes first
+    /// wins, the other sees it and backs off.
+    #[tokio::test]
+    async fn claim_and_forget_exclude_each_other() {
+        let db = crate::db::connect_memory().await;
+        let pkg = crate::db::packages::create_package(&db, "p", "p", None, false, &[])
+            .await
+            .unwrap();
+        let parts = ["a.part1.rar".to_string(), "a.part2.rar".to_string()];
+        let id = create(&db, &pkg, &parts[0], &parts, 0)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(claim(&db, &id).await.unwrap());
+        assert!(!claim(&db, &id).await.unwrap(), "taken already");
+        assert!(!forget(&db, &id).await.unwrap(), "extracting: kept");
+        assert!(get(&db, &id).await.unwrap().is_some());
+
+        set_status(&db, &id, ArchiveStatus::Failed, Some("x"))
+            .await
+            .unwrap();
+        assert!(
+            !claim(&db, &id).await.unwrap(),
+            "only pending sets are claimed"
+        );
+        assert!(forget(&db, &id).await.unwrap());
+        assert!(get(&db, &id).await.unwrap().is_none());
+
+        let id = create(&db, &pkg, &parts[0], &parts, 0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(forget(&db, &id).await.unwrap(), "pending: forgotten");
+        assert!(
+            !claim(&db, &id).await.unwrap(),
+            "forgotten: nothing to claim"
+        );
+
+        let id = create(&db, &pkg, &parts[0], &parts, 0)
+            .await
+            .unwrap()
+            .unwrap();
+        set_status(&db, &id, ArchiveStatus::Done, None)
+            .await
+            .unwrap();
+        assert!(!forget(&db, &id).await.unwrap(), "done: kept");
     }
 }

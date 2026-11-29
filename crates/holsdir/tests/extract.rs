@@ -156,8 +156,15 @@ impl Drop for Env {
     }
 }
 
+/// Finished, or held back in `.incomplete` by a failed extraction.
 fn settled(p: &PackageView) -> bool {
-    p.finished_at.is_some() && p.archives.iter().all(|a| !a.status.is_active())
+    let failed = p.archives.iter().any(|a| {
+        matches!(
+            a.status,
+            ArchiveStatus::Failed | ArchiveStatus::NeedsPassword
+        )
+    });
+    (p.finished_at.is_some() || failed) && p.archives.iter().all(|a| !a.status.is_active())
 }
 
 fn files_in(dir: &Path) -> Vec<String> {
@@ -266,10 +273,13 @@ async fn unknown_password_then_retry() {
     let p = env.add(urls, "Locked").await;
     let p = env.wait(&p.id, "needs password", settled).await;
     assert_eq!(p.archives[0].status, ArchiveStatus::NeedsPassword);
-    let dir = env.served("Locked");
     assert!(
-        dir.join("locked.7z").exists(),
-        "files are moved out even if extraction failed"
+        p.finished_at.is_none(),
+        "a failed extraction holds the package back"
+    );
+    assert!(
+        env.served(".incomplete/Locked/locked.7z").exists(),
+        "files stay in .incomplete"
     );
 
     env.engine
@@ -277,9 +287,10 @@ async fn unknown_password_then_retry() {
         .await
         .unwrap();
     env.wait(&p.id, "retry", |p| {
-        p.archives[0].status == ArchiveStatus::Done
+        p.archives[0].status == ArchiveStatus::Done && p.finished_at.is_some()
     })
     .await;
+    let dir = env.served("Locked");
     assert_eq!(
         std::fs::read_to_string(dir.join("doc.txt")).unwrap(),
         "secret doc"
@@ -320,9 +331,15 @@ async fn refuses_path_traversal() {
     );
     assert!(!env.dir.join("downloads/evil.txt").exists());
     assert!(
-        !env.served("Evil").join("ok.txt").exists(),
+        !env.served(".incomplete/Evil/ok.txt").exists(),
         "nothing is extracted from a refused archive"
     );
+
+    // Given up on: finishing moves it out as it is.
+    env.engine.finish_package(&p.id).await.unwrap();
+    let p = env.engine.package(&p.id).await.unwrap();
+    assert!(p.finished_at.is_some());
+    assert!(env.served("Evil").join("evil.zip").exists());
 }
 
 #[tokio::test]
@@ -549,4 +566,321 @@ async fn each_archive_is_organized_while_the_rest_downloads() {
     );
     assert!(p.folder_removed);
     assert!(!env.served("Movies").exists());
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC).checksum(data)
+}
+
+fn file<'a>(p: &'a PackageView, name: &str) -> &'a holsdir::model::FileView {
+    p.files.iter().find(|f| f.name == name).unwrap()
+}
+
+/// The SFV downloads first; a file that doesn't match it is thrown away and fetched again.
+#[tokio::test]
+async fn sfv_mismatch_downloads_again() {
+    let Some(env) = Env::new("sfv").await else {
+        return;
+    };
+    let settings = Settings {
+        max_parallel_downloads: 1,
+        ..env.engine.settings()
+    };
+    env.engine.update_settings(settings).await.unwrap();
+    env.write_src("good.bin", b"good data");
+    env.write_src("bad.bin", b"arrived broken");
+    let sfv = format!(
+        "; test\r\ngood.bin {:08x}\r\nbad.bin {:08X}\r\n",
+        crc32(b"good data"),
+        crc32(b"what was uploaded")
+    );
+    env.write_src("check.sfv", sfv.as_bytes());
+    let urls = env.publish(&["good.bin", "bad.bin", "check.sfv"]);
+
+    let p = env.add(urls, "Sfv").await;
+    let p = env
+        .wait(&p.id, "mismatch", |p| {
+            file(p, "bad.bin")
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("CRC mismatch"))
+        })
+        .await;
+    let bad = file(&p, "bad.bin");
+    assert_eq!(bad.status, holsdir::model::FileStatus::Waiting);
+    assert_eq!(bad.bytes_done, 0);
+    assert!(!env.served(".incomplete/Sfv/bad.bin").exists());
+    let p = env
+        .wait(&p.id, "good file", |p| {
+            file(p, "good.bin").status == holsdir::model::FileStatus::Done
+        })
+        .await;
+    assert!(p.finished_at.is_none());
+}
+
+/// An SFV that arrives last still checks what came before it.
+#[tokio::test]
+async fn late_sfv_checks_earlier_files() {
+    let Some(env) = Env::new("latesfv").await else {
+        return;
+    };
+    env.write_src("bad.bin", b"arrived broken");
+    env.write_src(
+        "late.sfv",
+        format!("bad.bin {:08X}\n", crc32(b"x")).as_bytes(),
+    );
+    let mut urls = env.publish(&["bad.bin", "late.sfv"]);
+    urls[1].push_str("?slow");
+
+    let p = env.add(urls, "Late").await;
+    env.wait(&p.id, "late check", |p| {
+        file(p, "bad.bin")
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("CRC mismatch"))
+    })
+    .await;
+    let p = env.engine.package(&p.id).await.unwrap();
+    assert!(p.finished_at.is_none());
+}
+
+/// Checks pass but extraction fails: the package waits in .incomplete, the broken part is
+/// downloaded again, and extraction runs again.
+#[tokio::test]
+async fn broken_part_redownloaded_after_failed_extraction() {
+    let Some(env) = Env::new("brokenpart").await else {
+        return;
+    };
+    let data: Vec<u8> = (0..2_500_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    env.write_src("big.bin", &data);
+    env.sevenzip(&["a", "-v1m", "-mx=0", "Set.7z", "big.bin"]);
+    let good = std::fs::read(env.dir.join("src/Set.7z.002")).unwrap();
+    let mut broken = good.clone();
+    broken[1000] ^= 0xff;
+    std::fs::write(env.dir.join("src/Set.7z.002"), &broken).unwrap();
+    let urls = env.publish(&["Set.7z.001", "Set.7z.002", "Set.7z.003"]);
+
+    let p = env.add(urls, "Broken").await;
+    let p = env.wait(&p.id, "failed extraction", settled).await;
+    assert_eq!(
+        p.archives[0].status,
+        ArchiveStatus::Failed,
+        "{:?}",
+        p.archives
+    );
+    assert!(p.finished_at.is_none());
+    assert!(
+        !env.served(".incomplete/Broken/big.bin").exists(),
+        "a failed run leaves no half-written files"
+    );
+
+    // The hoster has a good copy now.
+    std::fs::write(env.dir.join("serve/Set.7z.002"), &good).unwrap();
+    env.engine
+        .redownload_link(&file(&p, "Set.7z.002").id)
+        .await
+        .unwrap();
+    let p = env
+        .wait(&p.id, "extracted and finished", |p| {
+            p.finished_at.is_some()
+                && p.archives.len() == 1
+                && p.archives[0].status == ArchiveStatus::Done
+        })
+        .await;
+    let out = std::path::PathBuf::from(p.download_path.unwrap()).join("big.bin");
+    assert_eq!(std::fs::read(out).unwrap(), data);
+}
+
+/// Finishing renames the package folder when its name got taken meanwhile; the separate
+/// extraction folder stays the package's and is still found (and deleted with it).
+#[tokio::test]
+async fn extraction_folder_survives_a_renamed_package() {
+    let Some(env) = Env::new("renamed").await else {
+        return;
+    };
+    let out = env.dir.join("extracted");
+    let settings = Settings {
+        extract_dir: Some(out.display().to_string()),
+        ..env.engine.settings()
+    };
+    env.engine.update_settings(settings).await.unwrap();
+    env.write_src("movie.bin", b"movie");
+    env.sevenzip(&["a", "Show.7z", "movie.bin"]);
+    let mut urls = env.publish(&["Show.7z"]);
+    urls[0].push_str("?slow");
+
+    let p = env.add(urls, "Show").await;
+    assert_eq!(p.dir_name, "Show");
+    // Someone else's folder by that name appears while it downloads.
+    std::fs::create_dir_all(env.served("Show")).unwrap();
+    std::fs::write(env.served("Show/users.txt"), b"users").unwrap();
+
+    let p = env.wait(&p.id, "finish", settled).await;
+    assert_eq!(p.dir_name, "Show (2)");
+    assert_eq!(
+        p.extract_path.as_deref(),
+        Some(out.join("Show").display().to_string().as_str())
+    );
+    assert_eq!(files_in(&out.join("Show")), [".holsdir", "movie.bin"]);
+
+    env.engine.remove_package(&p.id, true).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !out.join("Show").exists(),
+        "its extraction folder goes with it"
+    );
+    assert!(!env.served("Show (2)").exists());
+    assert_eq!(files_in(&env.served("Show")), ["users.txt"]);
+}
+
+/// A RAR part is checked against the checksums it carries as soon as it's downloaded: a broken
+/// one is fetched again before the set is complete.
+#[tokio::test]
+async fn broken_rar_part_is_caught_on_download() {
+    let Some(env) = Env::new("rarpart").await else {
+        return;
+    };
+    let fixture = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/rar5-volume.part1.rar"
+    ))
+    .unwrap();
+    let mut broken = fixture.clone();
+    broken[744 + 159 + 500] ^= 0x01; // packed data of the file continuing in part 2
+    env.write_src("Good.part1.rar", &fixture);
+    env.write_src("Bad.part1.rar", &broken);
+    let urls = env.publish(&["Good.part1.rar", "Bad.part1.rar"]);
+
+    let p = env.add(urls, "Parts").await;
+    let p = env
+        .wait(&p.id, "check", |p| {
+            file(p, "Bad.part1.rar")
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("broken RAR part"))
+                && file(p, "Good.part1.rar").status == holsdir::model::FileStatus::Done
+        })
+        .await;
+    let bad = file(&p, "Bad.part1.rar");
+    assert_eq!(bad.status, holsdir::model::FileStatus::Waiting);
+    assert_eq!(bad.bytes_done, 0);
+    assert!(!env.served(".incomplete/Parts/Bad.part1.rar").exists());
+}
+
+/// Real RAR volumes (see `engine::extract::volume` for how they were made): downloaded,
+/// checked, extracted by 7-Zip; a part broken on the way is caught and fetched again before
+/// anything is extracted.
+async fn download_check_extract(env_name: &str, format: &str, parts: &[&str], broken: &str) {
+    let Some(env) = Env::new(env_name).await else {
+        return;
+    };
+    let dir = format!("{}/tests/fixtures/{format}", env!("CARGO_MANIFEST_DIR"));
+    for name in parts {
+        std::fs::copy(format!("{dir}/{name}"), env.dir.join("src").join(name)).unwrap();
+    }
+    // It arrives broken first; the hoster has the good one once it's asked again. The byte is
+    // well inside the packed data that continues in the next part.
+    let good = std::fs::read(env.dir.join("src").join(broken)).unwrap();
+    let mut bad = good.clone();
+    bad[good.len() / 3] ^= 0x20;
+    std::fs::write(env.dir.join("src").join(broken), &bad).unwrap();
+    let urls = env.publish(parts);
+
+    let p = env.add(urls, "Set").await;
+    env.wait(&p.id, "broken part caught", |p| {
+        file(p, broken)
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("broken RAR part"))
+    })
+    .await;
+    assert!(
+        env.engine.package(&p.id).await.unwrap().archives.is_empty(),
+        "no extraction with a broken part"
+    );
+    std::fs::write(env.dir.join("serve").join(broken), &good).unwrap();
+    // Instead of waiting out the backoff.
+    let id = file(&env.engine.package(&p.id).await.unwrap(), broken)
+        .id
+        .clone();
+    env.engine.redownload_link(&id).await.unwrap();
+
+    let p = env.wait(&p.id, "extraction", settled).await;
+    assert_eq!(p.archives.len(), 1, "{:?}", p.archives);
+    assert_eq!(
+        p.archives[0].status,
+        ArchiveStatus::Done,
+        "{:?}",
+        p.archives
+    );
+    let out = std::path::PathBuf::from(p.download_path.unwrap());
+    let sha = |n: &str| {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(std::fs::read(out.join(n)).unwrap()))
+    };
+    assert_eq!(
+        sha("movie.mkv"),
+        "3ba3301ad7d5a00023d4d6ec9a2f7d39613506d8922804d2cae937d988f9a83c"
+    );
+    assert_eq!(
+        sha("notes.txt"),
+        "246909a9753e517b2846ef65f320168f7fbf86e2cd414d70301b46c11d528b6b"
+    );
+    // Cleanup took the parts (the default): only what was extracted is left.
+    let mut left = files_in(&out);
+    left.retain(|n| !n.starts_with('.'));
+    assert_eq!(left, ["movie.mkv", "notes.txt"]);
+}
+
+#[tokio::test]
+async fn real_rar5_volumes() {
+    let parts = ["comp.part1.rar", "comp.part2.rar", "comp.part3.rar"];
+    download_check_extract("rar5", "rar5", &parts, "comp.part2.rar").await;
+}
+
+#[tokio::test]
+async fn real_rar4_volumes_old_names() {
+    let parts = ["old.rar", "old.r00", "old.r01", "old.r02"];
+    download_check_extract("rar4", "rar4", &parts, "old.r00").await;
+}
+
+/// Removing a package while it extracts stops 7-Zip first. Left running, it went on into the
+/// deleted folder, failed there, and reported `extraction_failed` for a package that was gone.
+#[tokio::test]
+async fn removing_stops_a_running_extraction() {
+    let Some(env) = Env::new("cancelx").await else {
+        return;
+    };
+    // Big enough that extracting takes a moment.
+    let names: Vec<String> = (0..40).map(|i| format!("f{i:02}.bin")).collect();
+    for (i, n) in names.iter().enumerate() {
+        let data: Vec<u8> = (0..8_000_000u32)
+            .map(|x| (x.wrapping_mul(i as u32 + 7) % 251) as u8)
+            .collect();
+        env.write_src(n, &data);
+    }
+    let mut args = vec!["a", "-mx=1", "Big.7z"];
+    args.extend(names.iter().map(String::as_str));
+    env.sevenzip(&args);
+    let urls = env.publish(&["Big.7z"]);
+
+    let p = env.add(urls, "Big").await;
+    env.wait(&p.id, "extracting", |p| {
+        p.archives
+            .iter()
+            .any(|a| a.status == ArchiveStatus::Extracting)
+    })
+    .await;
+    env.engine.remove_package(&p.id, true).await.unwrap();
+
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let incomplete = env.served(".incomplete");
+    let left: Vec<String> = files_in(&incomplete)
+        .into_iter()
+        .filter(|n| !n.starts_with(".holsdir-discard-"))
+        .collect();
+    assert!(left.is_empty(), "left in .incomplete: {left:?}");
+    assert!(!env.served("Big").exists());
+    let events = env.hook_events();
+    assert!(!events.contains("extraction_"), "{events}");
 }

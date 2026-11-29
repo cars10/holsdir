@@ -11,11 +11,13 @@ mod guard;
 mod hooks;
 pub mod http;
 mod intake;
+mod links;
 pub mod organize;
 mod package;
 mod router;
 mod scheduler;
 mod transfer;
+mod verify;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -34,6 +36,30 @@ pub use accounts::{AccountInput, AccountPatch};
 pub use bucket::Bucket;
 pub use error::DlError;
 pub use intake::{Intake, IntakeResult, IntakeView, Rejected, Started};
+
+/// Package folders on their way out (see `discard_package_dir`); leftovers of a crash are
+/// deleted at startup.
+const DISCARD_PREFIX: &str = ".holsdir-discard-";
+
+/// Deletes what a crash left of `discard_package_dir`: only our own prefixed folders, only
+/// directly in the download folders.
+async fn sweep_discarded(dirs: Vec<PathBuf>) {
+    for dir in dirs {
+        let Ok(mut rd) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let ours = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(DISCARD_PREFIX));
+            let is_dir = entry.file_type().await.is_ok_and(|t| t.is_dir());
+            if ours && is_dir {
+                let _ = tokio::fs::remove_dir_all(entry.path()).await;
+            }
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -92,6 +118,11 @@ enum Cmd {
         id: String,
         start: bool,
         reply: oneshot::Sender<bool>,
+    },
+    Link {
+        id: String,
+        action: links::LinkAction,
+        reply: oneshot::Sender<Result<(), EngineError>>,
     },
     Shutdown(oneshot::Sender<()>),
 }
@@ -193,8 +224,12 @@ impl Inner {
         }
     }
 
-    /// Where the package's archives are extracted to.
+    /// Where the package's archives are extracted to. A separate folder, once claimed, is the
+    /// recorded one: finishing may rename the package folder, and settings may change.
     fn extract_dir(&self, p: &PackageView) -> PathBuf {
+        if let Some(path) = &p.extract_path {
+            return PathBuf::from(path);
+        }
         match self.settings().extract_dir {
             Some(d) => PathBuf::from(d).join(&p.dir_name),
             None => self.package_dir(p),
@@ -210,7 +245,7 @@ impl Inner {
         }
     }
 
-    /// Folders that hold the user's things, or all packages: never deleted, nor anything above.
+    /// Folders that hold all packages or the user's things: never deleted, nor anything above.
     fn protected_dirs(&self) -> Vec<PathBuf> {
         let s = self.settings();
         let mut v = vec![
@@ -220,34 +255,117 @@ impl Inner {
             self.default_download_dir.clone(),
         ];
         v.extend(s.extract_dir.map(PathBuf::from));
-        v.extend(s.media_dir.map(PathBuf::from));
         v.extend(std::env::var_os("HOME").map(PathBuf::from));
         v
     }
 
-    /// Whether `dir` passes the guard as a folder of package `p`.
+    /// The media library: nothing in it is ever deleted, whatever else the settings say.
+    fn untouchable_dirs(&self) -> Vec<PathBuf> {
+        self.settings()
+            .media_dir
+            .map(PathBuf::from)
+            .into_iter()
+            .collect()
+    }
+
+    /// Whether `dir` passes the guard as a folder of package `p`: named like the package, or
+    /// its recorded extraction folder (which keeps its name when the package folder is renamed;
+    /// `package_roots` checks it carries our marker).
     fn may_remove(&self, dir: &Path, p: &PackageView) -> bool {
-        guard::may_remove(dir, &p.dir_name, &self.protected_dirs())
+        let (protected, untouchable) = (self.protected_dirs(), self.untouchable_dirs());
+        let fence = guard::Fence {
+            protected: &protected,
+            untouchable: &untouchable,
+        };
+        let name = if p.extract_path.as_deref().map(Path::new) == Some(dir) {
+            dir.file_name().and_then(|n| n.to_str()).unwrap_or("")
+        } else {
+            p.dir_name.as_str()
+        };
+        guard::may_remove(dir, name, &fence)
+    }
+
+    /// The folders whose contents are package `p`'s: its download folder and its extraction
+    /// folder if that is a separate one we created. Only those that pass the guard.
+    async fn package_roots(&self, p: &PackageView) -> Vec<PathBuf> {
+        // Not `.incomplete/<dir_name>` once finished: that name may be another package's now.
+        let mut roots: Vec<PathBuf> = self.own_dir(p).into_iter().collect();
+        let extracted = self.extract_dir(p);
+        if guard::owns(&extracted, &p.id).await {
+            roots.push(extracted);
+        }
+        roots.dedup();
+        roots.retain(|r| self.may_remove(r, p));
+        roots
+    }
+
+    /// Whether the file at `path` is package `p`'s to delete or move away.
+    async fn owns_file(&self, p: &PackageView, path: &Path) -> bool {
+        let roots = self.package_roots(p).await;
+        let (protected, untouchable) = (self.protected_dirs(), self.untouchable_dirs());
+        let fence = guard::Fence {
+            protected: &protected,
+            untouchable: &untouchable,
+        };
+        guard::may_remove_file(path, &roots, &fence)
+    }
+
+    /// Deletes one file of package `p`; refused (and logged) unless it is inside one of the
+    /// package's folders. A file that is gone already is fine.
+    async fn remove_package_file(&self, p: &PackageView, path: &Path) -> std::io::Result<()> {
+        if tokio::fs::symlink_metadata(path).await.is_err() {
+            return Ok(());
+        }
+        if !self.owns_file(p, path).await {
+            return Err(self.refused(p, path).await);
+        }
+        match tokio::fs::remove_file(path).await {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        }
+    }
+
+    async fn refused(&self, p: &PackageView, path: &Path) -> std::io::Error {
+        tracing::error!(package = p.id, "refusing to delete {}", path.display());
+        self.log(
+            Some(&p.id),
+            LogLevel::Error,
+            &format!("refused to delete {}: not this package's", path.display()),
+        )
+        .await;
+        std::io::Error::other("not this package's")
     }
 
     /// `remove_dir_all`, but only for a folder of package `p`; anything else is refused and logged.
     async fn remove_package_dir(&self, dir: &Path, p: &PackageView) -> std::io::Result<()> {
         if !self.may_remove(dir, p) {
-            tracing::error!(package = p.id, "refusing to delete {}", dir.display());
-            self.log(
-                Some(&p.id),
-                LogLevel::Error,
-                &format!(
-                    "refused to delete {}: not this package's folder",
-                    dir.display()
-                ),
-            )
-            .await;
-            return Err(std::io::Error::other("not this package's folder"));
+            return Err(self.refused(p, dir).await);
         }
         match tokio::fs::remove_dir_all(dir).await {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             r => r,
+        }
+    }
+
+    /// Like `remove_package_dir`, but the slow part runs in the background: the folder is
+    /// renamed out of the way first, so the package can start over in its place. For the
+    /// scheduler loop, which a big delete would hold up.
+    async fn discard_package_dir(&self, dir: &Path, p: &PackageView) {
+        if !self.may_remove(dir, p) {
+            self.refused(p, dir).await;
+            return;
+        }
+        let trash = dir.with_file_name(format!("{DISCARD_PREFIX}{}", crate::new_id()));
+        match guard::rename_new(dir, &trash).await {
+            Ok(()) => {
+                tokio::spawn(async move {
+                    if let Err(e) = tokio::fs::remove_dir_all(&trash).await {
+                        tracing::warn!("removing {}: {e}", trash.display());
+                    }
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!("removing {}: {e}", dir.display()),
         }
     }
 
@@ -283,6 +401,10 @@ impl Engine {
         if let Err(e) = tokio::fs::create_dir_all(download_dir.join(".incomplete")).await {
             tracing::error!("download folder {}: {e}", download_dir.display());
         }
+        tokio::spawn(sweep_discarded(vec![
+            download_dir.clone(),
+            download_dir.join(".incomplete"),
+        ]));
         let (tx, rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             db,
@@ -355,6 +477,7 @@ impl Engine {
         let _write = self.inner.settings_write.lock().await;
         let settings = change(self.inner.settings())?;
         settings.validate().map_err(EngineError::Invalid)?;
+        self.check_library_apart(&settings)?;
         if settings.download_dir != self.inner.settings().download_dir {
             self.check_download_dir(&settings).await?;
         }
@@ -365,6 +488,29 @@ impl Engine {
             .send(Cmd::SettingsChanged)
             .map_err(|_| EngineError::Stopped)?;
         Ok(settings)
+    }
+
+    /// Downloads and extractions get deleted; the media library never is. So neither may be
+    /// the library, inside it, or around it.
+    fn check_library_apart(&self, s: &Settings) -> Result<(), EngineError> {
+        let Some(media) = s.media_dir.as_deref().map(Path::new) else {
+            return Ok(());
+        };
+        let download = download_dir(s, &self.inner.default_download_dir);
+        let dirs = [
+            Some(("download folder", download.as_path())),
+            s.extract_dir
+                .as_deref()
+                .map(|d| ("extraction folder", Path::new(d))),
+        ];
+        for (what, dir) in dirs.into_iter().flatten() {
+            if dir.starts_with(media) || media.starts_with(dir) {
+                return Err(EngineError::Invalid(format!(
+                    "the {what} and the media folder must be separate folders (one may not contain the other)"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// A new download folder must be usable, and no partial download may be left behind in the
@@ -528,15 +674,6 @@ impl Engine {
         if p.staged {
             return Err(EngineError::Invalid("package is not confirmed yet".into()));
         }
-        // shortcut: an extraction starting right after this check isn't stopped; add an extractor cancel if that bites.
-        if p.archives
-            .iter()
-            .any(|a| a.status == crate::model::ArchiveStatus::Extracting)
-        {
-            return Err(EngineError::Invalid(
-                "wait for the extraction to finish".into(),
-            ));
-        }
         let reset = self
             .request(|reply| Cmd::Redownload {
                 id: id.to_string(),
@@ -578,6 +715,20 @@ impl Engine {
         db::clear_empty_organize(&self.inner.db, id).await?;
         self.inner.emit_package(id).await;
         self.inner.extract.notify.notify_one();
+        Ok(())
+    }
+
+    /// Finishes a package whose extraction failed: moves it out of `.incomplete` as it is.
+    pub async fn finish_package(&self, id: &str) -> Result<(), EngineError> {
+        let p = self.package(id).await?;
+        if p.finished_at.is_some() {
+            return Err(EngineError::Invalid("package is finished already".into()));
+        }
+        if !package::finish(&self.inner, id, true).await {
+            return Err(EngineError::Invalid(
+                "still downloading or extracting".into(),
+            ));
+        }
         Ok(())
     }
 

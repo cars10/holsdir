@@ -96,6 +96,8 @@ pub struct FileProgress {
     /// Bytes/s.
     pub speed: u64,
     pub connections: u32,
+    /// Downloaded; being checked against its checksum.
+    pub verifying: bool,
 }
 
 /// Sends never fail: no subscribers simply means nobody is listening.

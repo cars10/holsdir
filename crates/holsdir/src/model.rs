@@ -75,6 +75,8 @@ pub struct PackageView {
     pub organize_note: Option<String>,
     /// Absolute folder the finished download was moved to.
     pub download_path: Option<String>,
+    /// The separate extraction folder holsdir created for the package, once it has one.
+    pub extract_path: Option<String>,
     /// The package folder was deleted after organizing.
     pub folder_removed: bool,
     /// Files moved by organizing, oldest first.

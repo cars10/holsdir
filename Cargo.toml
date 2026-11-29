@@ -14,6 +14,7 @@ holsdir-hosters = { path = "crates/holsdir-hosters" }
 aes = "0.9"
 anyhow = "1"
 argon2 = "0.6"
+crc = "3"
 async-trait = "0.1"
 base64 = "0.23"
 axum = { version = "0.8", features = ["ws"] }

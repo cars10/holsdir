@@ -5,9 +5,10 @@
 # Backend: cargo-watch rebuilds and restarts on change.
 FROM rust:1.100-trixie AS api
 
-# 7-Zip with RAR support for extraction, MediaInfo for organizing.
+# 7-Zip with RAR support for extraction, MediaInfo for organizing; curl, wget and jq for user
+# hooks, same as the production image.
 RUN sed -i "s/^Components: main$/Components: main non-free/" /etc/apt/sources.list.d/debian.sources \
-    && apt-get update && apt-get install -y --no-install-recommends 7zip 7zip-rar mediainfo \
+    && apt-get update && apt-get install -y --no-install-recommends 7zip 7zip-rar mediainfo curl wget jq \
     && rm -rf /var/lib/apt/lists/*
 
 RUN cargo install cargo-watch --locked \

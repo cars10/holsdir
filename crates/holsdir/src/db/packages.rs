@@ -9,7 +9,7 @@ use crate::new_id;
 const FILE_COLS: &str = "id, package_id, url, hoster, name, size, bytes_done, status, resumable, retries, \
                          retry_at, error, online, route";
 const PACKAGE_COLS: &str = "id, name, dir_name, password, priority, created_at, finished_at, staged, extract, organize, \
-                            organize_status, organize_note, download_path, folder_removed";
+                            organize_status, organize_note, download_path, extract_path, folder_removed";
 const MOVE_COLS: &str = "package_id, source, target, size, unsorted, created_at";
 
 pub struct NewFile {
@@ -176,7 +176,7 @@ pub async fn reset_package(db: &SqlitePool, id: &str, status: FileStatus) -> sql
     let mut tx = db.begin().await?;
     let res = sqlx::query(
         "UPDATE packages SET finished_at = NULL, organize_status = NULL, organize_note = NULL,
-             download_path = NULL, folder_removed = 0
+             download_path = NULL, extract_path = NULL, folder_removed = 0
          WHERE id = ?",
     )
     .bind(id)
@@ -348,6 +348,16 @@ pub async fn delete_files(db: &SqlitePool, ids: &[String]) -> sqlx::Result<()> {
     tx.commit().await
 }
 
+/// Records the extraction folder claimed for the package (the first one sticks).
+pub async fn set_extract_path(db: &SqlitePool, id: &str, path: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE packages SET extract_path = ? WHERE id = ? AND extract_path IS NULL")
+        .bind(path)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn set_dir_name(db: &SqlitePool, id: &str, dir_name: &str) -> sqlx::Result<()> {
     sqlx::query("UPDATE packages SET dir_name = ? WHERE id = ?")
         .bind(dir_name)
@@ -499,7 +509,7 @@ pub async fn runnable_files(db: &SqlitePool) -> sqlx::Result<Vec<FileView>> {
     sqlx::query_as(
         "SELECT f.* FROM files f JOIN packages p ON p.id = f.package_id
          WHERE p.staged = 0 AND (f.status = 'queued' OR (f.status = 'waiting' AND f.retry_at <= ?))
-         ORDER BY p.priority DESC, p.rowid, f.rowid",
+         ORDER BY p.priority DESC, p.rowid, lower(f.name) LIKE '%.sfv' DESC, f.rowid",
     )
     .bind(now())
     .fetch_all(db)
@@ -523,15 +533,17 @@ pub async fn failed_or_waiting_files(db: &SqlitePool) -> sqlx::Result<Vec<FileVi
     .await
 }
 
-/// Queues a file again with a fresh retry budget.
-pub async fn requeue_file(db: &SqlitePool, id: &str) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE files SET status = 'queued', retry_at = NULL, error = NULL, retries = 0 WHERE id = ?",
+/// Queues a failed or waiting file again with a fresh retry budget. A file that changed since
+/// it was read (paused, started) is left alone; returns whether it was queued.
+pub async fn requeue_file(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+    let res = sqlx::query(
+        "UPDATE files SET status = 'queued', retry_at = NULL, error = NULL, retries = 0
+         WHERE id = ? AND status IN ('failed', 'waiting')",
     )
     .bind(id)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(res.rows_affected() > 0)
 }
 
 /// After a crash or restart nothing is running.
@@ -562,6 +574,74 @@ pub async fn set_status(db: &SqlitePool, id: &str, status: FileStatus) -> sqlx::
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// Sets one file's status with a fresh retry budget.
+pub async fn reset_file_status(db: &SqlitePool, id: &str, status: FileStatus) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE files SET status = ?, retry_at = NULL, error = NULL, retries = 0 WHERE id = ?",
+    )
+    .bind(status)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Forgets a file's progress (its file on disk is gone); status stays.
+pub async fn clear_progress(db: &SqlitePool, id: &str) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("DELETE FROM chunks WHERE file_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE files SET bytes_done = 0 WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+/// `reset_file` for a downloaded file, only if it is still done: something may have changed it
+/// while it was being checked. Returns whether it was reset.
+pub async fn reset_done_file(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
+    let res = sqlx::query(
+        "UPDATE files SET status = 'queued', bytes_done = 0, retries = 0, retry_at = NULL,
+             error = NULL, route = NULL
+         WHERE id = ? AND status = 'done'",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Ok(false);
+    }
+    sqlx::query("DELETE FROM chunks WHERE file_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Puts one file back to zero bytes; the caller deletes it on disk.
+pub async fn reset_file(db: &SqlitePool, id: &str, status: FileStatus) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    sqlx::query("DELETE FROM chunks WHERE file_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "UPDATE files SET status = ?, bytes_done = 0, retries = 0, retry_at = NULL,
+             error = NULL, route = NULL
+         WHERE id = ?",
+    )
+    .bind(status)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 /// Moves the package's files from one of `from` to `to`. Returns affected file ids.
@@ -719,6 +799,49 @@ mod tests {
             FileStatus::Queued,
             "online again"
         );
+    }
+
+    /// Updates made from what was read a while ago only apply if the file is still in that
+    /// state: a pause or start in between wins.
+    #[tokio::test]
+    async fn late_updates_leave_changed_files_alone() {
+        let db = crate::db::connect_memory().await;
+        let id = create_package(&db, "a", "a", None, false, &[file("http://x/a")])
+            .await
+            .unwrap();
+        let f = package_files(&db, &id).await.unwrap()[0].id.clone();
+        let status = || async { package_files(&db, &id).await.unwrap()[0].status };
+
+        for s in [
+            FileStatus::Paused,
+            FileStatus::Downloading,
+            FileStatus::Done,
+            FileStatus::Queued,
+        ] {
+            set_status(&db, &f, s).await.unwrap();
+            assert!(!requeue_file(&db, &f).await.unwrap(), "{s:?}");
+            assert_eq!(status().await, s);
+        }
+        for s in [FileStatus::Failed, FileStatus::Waiting] {
+            set_status(&db, &f, s).await.unwrap();
+            assert!(requeue_file(&db, &f).await.unwrap(), "{s:?}");
+            assert_eq!(status().await, FileStatus::Queued);
+        }
+
+        for s in [
+            FileStatus::Queued,
+            FileStatus::Downloading,
+            FileStatus::Paused,
+        ] {
+            set_status(&db, &f, s).await.unwrap();
+            assert!(!reset_done_file(&db, &f).await.unwrap(), "{s:?}");
+            assert_eq!(status().await, s);
+        }
+        set_done(&db, &f, "a", 10).await.unwrap();
+        save_progress(&db, &f, 10, &[(0, 10, 10)]).await.unwrap();
+        assert!(reset_done_file(&db, &f).await.unwrap());
+        assert_eq!(status().await, FileStatus::Queued);
+        assert!(load_chunks(&db, &f).await.unwrap().is_empty());
     }
 
     #[tokio::test]
