@@ -15,8 +15,8 @@ RUN cargo install cargo-watch --locked \
 
 # Named volumes copy permissions from the image when first created.
 ENV CARGO_TARGET_DIR=/target
-RUN mkdir -p /target /data /downloads /media \
-    && chmod -R a+rwX /usr/local/cargo /target /data /downloads /media
+RUN mkdir -p /target /data /opt/downloads /opt/media \
+    && chmod -R a+rwX /usr/local/cargo /target /data /opt/downloads /opt/media
 
 WORKDIR /app
 

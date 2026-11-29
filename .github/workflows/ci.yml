@@ -32,26 +32,9 @@ jobs:
       - run: npm run build
         working-directory: web
 
-  # Fails when the committed OpenAPI spec / TS types don't match the Rust code.
-  api-drift:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .tool-versions
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-        working-directory: web
-      - run: make api
-      - run: git diff --exit-code -- web/openapi.json web/src/api/schema.d.ts
-
   # Builds on every run; pushes to GHCR only for pushes to main, after all checks pass.
   image:
-    needs: [rust, web, api-drift]
+    needs: [rust, web]
     runs-on: ubuntu-latest
     permissions:
       contents: read

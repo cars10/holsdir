@@ -52,8 +52,8 @@ async fn serve() -> anyhow::Result<()> {
     let clicknload = config.clicknload_enabled.then_some(config.clicknload_bind);
     let vault = holsdir::db::vault::Vault::load_or_create(&config.data_dir)
         .context("loading secret key")?;
-    // Used until a download folder is set in the settings.
-    let default_downloads = config.data_dir.join("downloads");
+    // Used until a download folder is set in the settings; the image creates it.
+    let default_downloads = std::path::PathBuf::from("/opt/downloads");
     let engine_cfg = holsdir::engine::EngineConfig::new(default_downloads, vault);
     let engine = holsdir::engine::Engine::start(db.clone(), Default::default(), engine_cfg)
         .await

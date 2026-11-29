@@ -98,7 +98,7 @@ const templates = [
       <div class="grid gap-6 p-5 sm:grid-cols-[1fr_200px]">
         <div>
           <label class="label" for="media-dir">Media folder</label>
-          <input id="media-dir" v-model="form.media_dir" class="input num" placeholder="/media" autocomplete="off" spellcheck="false" />
+          <input id="media-dir" v-model="form.media_dir" class="input num" placeholder="/opt/media" autocomplete="off" spellcheck="false" />
         </div>
         <div>
           <label class="label" for="org-lang">Name language</label>

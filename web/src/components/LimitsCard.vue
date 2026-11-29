@@ -44,8 +44,8 @@ const fields = [
     <div class="px-5 pt-5 font-semibold">Downloads</div>
     <p class="px-5 pt-1 text-muted">Changes apply immediately, also to running downloads.</p>
     <div class="px-5 pt-5">
-      <label class="label" for="download-dir">Download folder <span class="font-normal text-faint">· empty = downloads in the data folder</span></label>
-      <input id="download-dir" v-model="form.download_dir" class="input num" placeholder="/data/downloads" autocomplete="off" spellcheck="false" />
+      <label class="label" for="download-dir">Download folder <span class="font-normal text-faint">· empty = /opt/downloads</span></label>
+      <input id="download-dir" v-model="form.download_dir" class="input num" placeholder="/opt/downloads" autocomplete="off" spellcheck="false" />
     </div>
     <div class="grid gap-6 p-5 sm:grid-cols-2 xl:grid-cols-4">
       <div v-for="f in fields" :key="f.key">

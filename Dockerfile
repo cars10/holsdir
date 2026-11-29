@@ -23,15 +23,10 @@ RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.li
     && apt-get install -y --no-install-recommends 7zip 7zip-rar mediainfo ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home holsdir \
-    && mkdir -p /data \
-    && chown holsdir:holsdir /data
+    && mkdir -p /data /opt/downloads /opt/media \
+    && chown holsdir:holsdir /data /opt/downloads /opt/media
 COPY --from=build /src/target/release/holsdir /usr/local/bin/holsdir
 USER holsdir
-# Click'n'Load listens on all container interfaces; publish it on the host's loopback only
-# (-p 127.0.0.1:9666:9666), since the protocol has no authentication.
-ENV HOLSDIR_DATA_DIR=/data \
-    HOLSDIR_CLICKNLOAD_BIND=0.0.0.0:9666
-# Downloads go to /data/downloads unless another folder is set under Settings → Downloads.
 VOLUME ["/data"]
 EXPOSE 8080 9666
 HEALTHCHECK --interval=30s --timeout=5s CMD ["holsdir", "health"]

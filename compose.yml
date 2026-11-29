@@ -8,9 +8,7 @@ services:
     init: true
     command: cargo watch -w crates -w Cargo.toml -x "run -p holsdir"
     environment:
-      HOLSDIR_DATA_DIR: /data
       HOLSDIR_LOG: info,holsdir=debug
-      HOLSDIR_CLICKNLOAD_BIND: 0.0.0.0:9666
     ports:
       - "8080:8080"
       - "9666:9666"
@@ -19,8 +17,8 @@ services:
       - cargo-registry:/usr/local/cargo/registry
       - target:/target
       - ./data:/data
-      - ./downloads:/downloads
-      - ./media:/media
+      - ./downloads:/opt/downloads
+      - ./media:/opt/media
 
   web:
     build:

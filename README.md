@@ -9,11 +9,29 @@ docker run -d \
            -p 8080:8080 \ # web ui and api
            -p 9666:9666 \ # click'n load
            -v ./data:/data \
-           -v /path/to/downloads:/data/downloads \
+           -v /path/to/downloads:/opt/downloads \
+           -v /path/to/media:/opt/media \
            ghcr.io/cars10/holsdir
 ```
 
-Open http://localhost:8080, enter the setup token and choose the admin password.
+Or with Docker Compose:
+
+```yaml
+services:
+  holsdir:
+    image: ghcr.io/cars10/holsdir
+    restart: unless-stopped
+    ports:
+      - "8080:8080"           # web ui and api
+      - "9666:9666"           # click'n load
+    volumes:
+      - ./data:/data
+      - /path/to/downloads:/opt/downloads
+      - /path/to/media:/opt/media
+```
+
+Open http://localhost:8080, enter the setup token and choose the admin password. To organize finished
+downloads into a media library, set the media folder to `/opt/media` under Settings → Organize.
 
 ## Configuration
 
@@ -22,11 +40,10 @@ Bootstrap settings come from environment variables. Everything else, including t
 | Variable | Default | Info |
 | --- | --- | --- |
 | `HOLSDIR_BIND` | `0.0.0.0:8080` | Listen address |
-| `HOLSDIR_DATA_DIR` | `./data` (`/data` in Docker) | Database and state |
 | `HOLSDIR_WEBUI_ENABLED` | `true` | `false` serves only the API |
 | `HOLSDIR_LOG` | `info` | Log filter, e.g. `info,holsdir=debug` |
 | `HOLSDIR_CLICKNLOAD_ENABLED` | `true` | Click'n'Load listener (see below) |
-| `HOLSDIR_CLICKNLOAD_BIND` | `127.0.0.1:9666` (`0.0.0.0:9666` in Docker) | Click'n'Load listen address |
+| `HOLSDIR_CLICKNLOAD_BIND` | `0.0.0.0:9666` | Click'n'Load listen address |
 
 ## Hosters and accounts
 

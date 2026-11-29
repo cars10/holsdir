@@ -61,7 +61,7 @@ image:
 	docker build -t holsdir:dev .
 
 # File server for engine testing inside the running dev stack (`make dev`); see
-# crates/holsdir/examples/testserver.rs. Pass e.g. ARGS="verify /downloads/big.bin 5368709120".
+# crates/holsdir/examples/testserver.rs. Pass e.g. ARGS="verify /opt/downloads/big.bin 5368709120".
 testserver:
 	docker compose exec api cargo run -p holsdir --example testserver -- $(ARGS)
 
