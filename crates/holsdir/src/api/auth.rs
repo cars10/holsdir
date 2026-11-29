@@ -4,7 +4,8 @@
 //! Browsers can't add custom headers cross-site without a CORS preflight, which we never allow.
 
 use argon2::Argon2;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE};
@@ -44,10 +45,9 @@ pub fn sha256_hex(s: &str) -> String {
 
 async fn hash_password(password: String) -> ApiResult<String> {
     tokio::task::spawn_blocking(move || {
-        let salt = SaltString::encode_b64(&rand::random::<[u8; 16]>()).expect("16-byte salt");
         Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
-            .map(|h| h.to_string())
+            .hash_password(password.as_bytes())
+            .map(|h: PasswordHash| h.to_string())
     })
     .await
     .map_err(|_| ApiError::Internal)?

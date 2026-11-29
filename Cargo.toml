@@ -6,35 +6,35 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
-rust-version = "1.88"
+rust-version = "1.100"
 
 [workspace.dependencies]
 holsdir-hosters = { path = "crates/holsdir-hosters" }
 
-aes = "0.8"
+aes = "0.9"
 anyhow = "1"
-argon2 = "0.5"
+argon2 = "0.6"
 async-trait = "0.1"
-base64 = "0.22"
+base64 = "0.23"
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive"] }
 bytes = "1"
-cbc = "0.1"
-chacha20poly1305 = "0.10"
+cbc = "0.2"
+chacha20poly1305 = "0.11"
 figment = { version = "0.10", features = ["toml", "env"] }
 futures-util = "0.3"
 hex = "0.4"
 mime_guess = "2"
 percent-encoding = "2"
-rand = "0.9"
+rand = "0.10"
 regex = "1"
-roxmltree = "0.20"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+roxmltree = "0.21"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "json", "form", "query"] }
 rust-embed = "8"
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync", "time", "fs", "process", "io-util"] }
@@ -44,9 +44,9 @@ tracing = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v7", "serde"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-utoipa = { version = "5", features = ["axum_extras", "uuid"] }
-utoipa-axum = "0.2"
-utoipa-scalar = { version = "0.3", features = ["axum"] }
+utoipa = { version = "6", features = ["axum_extras", "uuid"] }
+utoipa-axum = "0.3"
+utoipa-scalar = { version = "0.4", features = ["axum"] }
 
 [profile.release]
 lto = "thin"

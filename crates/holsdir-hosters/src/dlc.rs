@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use base64::engine::{DecodePaddingMode, general_purpose};
 use cbc::cipher::block_padding::NoPadding;
-use cbc::cipher::{BlockDecryptMut, KeyIvInit};
+use cbc::cipher::{BlockModeDecrypt, KeyIvInit};
 
 use crate::Ctx;
 
@@ -94,12 +94,13 @@ pub fn decrypt_with_rc(data: &[u8], rc: &str) -> Result<Vec<DlcPackage>, DlcErro
         .map_err(|_| DlcError::Rejected)?;
     let mut key = rc.get(..16).ok_or(DlcError::Rejected)?.to_vec();
     cbc::Decryptor::<Aes128>::new(CLIENT_KEY.into(), CLIENT_IV.into())
-        .decrypt_padded_mut::<NoPadding>(&mut key)
+        .decrypt_padded::<NoPadding>(&mut key)
         .map_err(|_| DlcError::Rejected)?;
 
     let mut buf = data.to_vec();
-    let plain = cbc::Decryptor::<Aes128>::new(key.as_slice().into(), key.as_slice().into())
-        .decrypt_padded_mut::<NoPadding>(&mut buf)
+    let plain = cbc::Decryptor::<Aes128>::new_from_slices(&key, &key)
+        .map_err(|_| DlcError::Rejected)?
+        .decrypt_padded::<NoPadding>(&mut buf)
         .map_err(|_| DlcError::Invalid)?;
     // The plaintext is base64 of the XML, padded with zeros to the block size.
     let text: String = String::from_utf8_lossy(plain)
@@ -161,7 +162,7 @@ pub mod testing {
 #[cfg(any(test, feature = "testing"))]
 pub(crate) mod tests {
     use super::*;
-    use cbc::cipher::BlockEncryptMut;
+    use cbc::cipher::BlockModeEncrypt;
 
     fn b64(s: &str) -> String {
         general_purpose::STANDARD.encode(s)
@@ -173,7 +174,7 @@ pub(crate) mod tests {
         buf.resize(len.div_ceil(16) * 16, 0);
         let n = buf.len();
         cbc::Encryptor::<Aes128>::new(key.into(), iv.into())
-            .encrypt_padded_mut::<NoPadding>(&mut buf, n)
+            .encrypt_padded::<NoPadding>(&mut buf, n)
             .unwrap()
             .to_vec()
     }

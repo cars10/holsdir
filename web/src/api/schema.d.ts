@@ -901,7 +901,7 @@ export interface components {
             organize?: boolean | null;
             /** @description What organizing did, or why it failed. */
             organize_note?: string | null;
-            organize_status?: null | components["schemas"]["OrganizeStatus"];
+            organize_status?: components["schemas"]["OrganizeStatus"] | null;
             /** @description Archive password tried first when extracting. */
             password?: string | null;
             /** Format: int64 */
@@ -980,7 +980,10 @@ export interface components {
              * @default true
              */
             extract: boolean;
-            /** @default delete */
+            /**
+             * @description What happens to archive parts after a successful extraction.
+             * @default delete
+             */
             extract_cleanup: components["schemas"]["Cleanup"];
             /**
              * @description Absolute path; archives are extracted to `<extract_dir>/<package dir>`.
@@ -1093,7 +1096,7 @@ export interface components {
             /** @description Null resets to `downloads` in the data folder. */
             download_dir?: string | null;
             extract?: boolean | null;
-            extract_cleanup?: null | components["schemas"]["Cleanup"];
+            extract_cleanup?: components["schemas"]["Cleanup"] | null;
             /** @description Null resets to extracting next to the downloads. */
             extract_dir?: string | null;
             /** Format: int32 */

@@ -10,7 +10,7 @@ use aes::Aes128;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use cbc::cipher::block_padding::NoPadding;
-use cbc::cipher::{BlockDecryptMut, KeyIvInit};
+use cbc::cipher::{BlockModeDecrypt, KeyIvInit};
 use regex::Regex;
 
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"['"]([0-9a-fA-F]{32})['"]"#).unwrap());
@@ -38,7 +38,7 @@ pub fn decrypt(jk: &str, crypted: &str) -> Result<Vec<String>, CnlError> {
         return Err(CnlError::Invalid);
     }
     let plain = cbc::Decryptor::<Aes128>::new(&key.into(), &key.into())
-        .decrypt_padded_mut::<NoPadding>(&mut data)
+        .decrypt_padded::<NoPadding>(&mut data)
         .map_err(|_| CnlError::Invalid)?;
     let text = String::from_utf8_lossy(plain);
     // Padding bytes are control characters; a URL never contains them.
@@ -58,7 +58,7 @@ pub fn decrypt(jk: &str, crypted: &str) -> Result<Vec<String>, CnlError> {
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use super::*;
-    use cbc::cipher::BlockEncryptMut;
+    use cbc::cipher::BlockModeEncrypt;
 
     /// The `crypted` field for `text` and the `jk` function that returns `key`.
     pub fn encrypt(key: &[u8; 16], text: &str) -> (String, String) {
@@ -66,7 +66,7 @@ pub mod testing {
         let len = buf.len().div_ceil(16) * 16;
         buf.resize(len, 0);
         let out = cbc::Encryptor::<Aes128>::new(key.into(), key.into())
-            .encrypt_padded_mut::<NoPadding>(&mut buf, len)
+            .encrypt_padded::<NoPadding>(&mut buf, len)
             .unwrap();
         let jk = format!("function f(){{ return '{}';}}", hex::encode(key));
         (STANDARD.encode(out), jk)

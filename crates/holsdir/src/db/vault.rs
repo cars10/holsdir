@@ -61,7 +61,7 @@ impl Vault {
         let mut out = nonce.to_vec();
         out.extend(
             self.cipher
-                .encrypt(XNonce::from_slice(&nonce), plain.as_bytes())
+                .encrypt(&XNonce::from(nonce), plain.as_bytes())
                 .expect("encrypt"),
         );
         out
@@ -72,9 +72,10 @@ impl Vault {
             return Err(VaultError::Decrypt);
         }
         let (nonce, ct) = data.split_at(24);
+        let nonce = XNonce::try_from(nonce).map_err(|_| VaultError::Decrypt)?;
         let plain = self
             .cipher
-            .decrypt(XNonce::from_slice(nonce), ct)
+            .decrypt(&nonce, ct)
             .map_err(|_| VaultError::Decrypt)?;
         String::from_utf8(plain).map_err(|_| VaultError::Decrypt)
     }
