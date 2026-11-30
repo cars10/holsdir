@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useBusy } from '../busy'
 import { api, errorMessage, type Schemas } from '../api/client'
 import Switch from './Switch.vue'
@@ -11,7 +11,7 @@ const emit = defineEmits<{ saved: [warn: boolean] }>()
 const { busy, run } = useBusy()
 const form = ref<Schemas['Settings'] | null>(null)
 const mediainfo = ref<string | null | undefined>(undefined)
-const disk = ref<Schemas['Disk'] | undefined>()
+const disks = ref<Schemas['Disk'][]>([])
 const preview = ref<Schemas['Preview'] | null>(null)
 const saved = ref(false)
 const error = ref<string | null>(null)
@@ -32,19 +32,28 @@ onMounted(async () => {
   const [s, sys] = await Promise.all([api.GET('/api/v1/settings'), api.GET('/api/v1/system')])
   form.value = s.data ?? null
   mediainfo.value = sys.data?.mediainfo ?? null
-  disk.value = sys.data?.disks.find((d) => d.role === 'media')
+  disks.value = sys.data?.disks ?? []
 })
+
+const templates = [
+  { key: 'movie_template', dir: 'movies_dir', role: 'movies', placeholder: '/holsdir/media/Movies', label: 'Movies', folder: 'Movies folder', example: 'movie' },
+  { key: 'series_template', dir: 'series_dir', role: 'series', placeholder: '/holsdir/media/Series', label: 'Episodes', folder: 'Series folder', example: 'series' },
+  { key: 'unsorted_template', dir: 'unsorted_dir', role: 'unsorted', placeholder: '/holsdir/media/Unsorted', label: 'Other', folder: 'Unsorted folder', example: 'unsorted' },
+] as const
+
+const diskOf = (t: (typeof templates)[number]) => disks.value.find((d) => d.role === t.role && d.path === form.value?.[t.dir])
 
 // Re-render the examples a moment after typing stops.
 let timer: ReturnType<typeof setTimeout> | undefined
 watch(
-  () => form.value && [form.value.media_dir, form.value.movie_template, form.value.series_template, form.value.unsorted_template],
+  () => form.value && templates.flatMap((t) => [form.value![t.dir], form.value![t.key]]),
   () => {
     clearTimeout(timer)
     timer = setTimeout(async () => {
       if (!form.value) return
-      const { media_dir, movie_template, series_template, unsorted_template } = form.value
-      preview.value = (await api.POST('/api/v1/organize/preview', { body: { media_dir, movie_template, series_template, unsorted_template } })).data ?? null
+      const { movies_dir, series_dir, unsorted_dir, movie_template, series_template, unsorted_template } = form.value
+      const body = { movies_dir, series_dir, unsorted_dir, movie_template, series_template, unsorted_template }
+      preview.value = (await api.POST('/api/v1/organize/preview', { body })).data ?? null
     }, 250)
   },
   { immediate: true },
@@ -58,7 +67,9 @@ const save = () =>
     const { data, error: err } = await api.PATCH('/api/v1/settings', {
       body: {
         organize: f.organize,
-        media_dir: f.media_dir?.trim() || null,
+        movies_dir: f.movies_dir?.trim() || null,
+        series_dir: f.series_dir?.trim() || null,
+        unsorted_dir: f.unsorted_dir?.trim() || null,
         movie_template: f.movie_template,
         series_template: f.series_template,
         unsorted_template: f.unsorted_template,
@@ -71,10 +82,10 @@ const save = () =>
       return
     }
     form.value = data
-    disk.value = (await api.GET('/api/v1/system')).data?.disks.find((d) => d.role === 'media')
+    disks.value = (await api.GET('/api/v1/system')).data?.disks ?? []
     saved.value = true
     setTimeout(() => (saved.value = false), 1500)
-    emit('saved', form.value.organize && disk.value?.mounted === false)
+    emit('saved', form.value.organize && templates.some((t) => diskOf(t)?.mounted === false))
   })
 
 // Shown below the templates; examples use the title Nosferatu: A Symphony of Horror.
@@ -85,17 +96,8 @@ const modifiers = [
   { syntax: '{title.upper}', does: 'upper case', example: 'NOSFERATU - A SYMPHONY OF HORROR' },
   { syntax: '{season:02}', does: 'pad with zeros', example: '02' },
   { syntax: '{.hdr}', does: 'text before the name only if there is a value', example: '.HDR10 or nothing' },
-  { syntax: '/path/…', does: 'leading / ignores the media folder', example: '' },
+  { syntax: '/path/…', does: 'leading / ignores the folder', example: '' },
 ]
-
-const templates = [
-  { key: 'movie_template', label: 'Movies', example: 'movie' },
-  { key: 'series_template', label: 'Episodes', example: 'series' },
-  { key: 'unsorted_template', label: 'Other', example: 'unsorted' },
-] as const
-
-// Same rule as the server: templates starting with / don't need the media folder.
-const needsMediaDir = computed(() => !!form.value && templates.some((t) => !form.value![t.key].startsWith('/')))
 </script>
 
 <template>
@@ -111,10 +113,11 @@ const needsMediaDir = computed(() => !!form.value && templates.some((t) => !form
     </div>
     <template v-if="form.organize">
       <div class="flex flex-col gap-5 px-5 pb-5">
-        <div>
-          <label class="label" for="media-dir">Media folder</label>
-          <input id="media-dir" v-model="form.media_dir" class="input num" placeholder="/holsdir/media" autocomplete="off" spellcheck="false" :required="needsMediaDir" />
-          <FolderStatus v-if="disk && form.media_dir === disk.path" :disk="disk" />
+        <div v-for="t in templates" :key="t.dir">
+          <label class="label" :for="t.dir">{{ t.folder }}</label>
+          <!-- Same rule as the server: a template starting with / doesn't need its folder. -->
+          <input :id="t.dir" v-model="form[t.dir]" class="input num" :placeholder="t.placeholder" autocomplete="off" spellcheck="false" :required="!form[t.key].startsWith('/')" />
+          <FolderStatus v-if="diskOf(t)" :disk="diskOf(t)!" />
         </div>
         <div class="grid gap-5 sm:grid-cols-[1fr_220px]">
           <div>
@@ -138,7 +141,7 @@ const needsMediaDir = computed(() => !!form.value && templates.some((t) => !form
       <div class="border-t border-line p-5">
         <div class="flex flex-wrap items-baseline justify-between gap-x-4">
           <div class="font-medium">File names</div>
-          <p class="text-[13px] text-muted">Relative to the media folder, extension is added</p>
+          <p class="text-[13px] text-muted">Relative to their folder, extension is added</p>
         </div>
         <div class="mt-4 flex flex-col gap-3">
           <div v-for="t in templates" :key="t.key" class="grid items-baseline gap-x-3 gap-y-1 sm:grid-cols-[72px_minmax(0,1fr)]">

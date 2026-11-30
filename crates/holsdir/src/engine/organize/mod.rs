@@ -277,12 +277,15 @@ async fn place(
             .clone()
             .or(release.language.map(String::from))
             .unwrap_or_else(|| "en".into());
-        let (vars, template) = names(&mut lookup, s, p, video, &release, &info, &lang).await;
+        let (vars, (name, dir, template)) =
+            names(&mut lookup, s, p, video, &release, &info, &lang).await;
         let base = template::render(template, &vars)?;
-        let base = match (base.is_absolute(), &s.media_dir) {
+        let base = match (base.is_absolute(), dir) {
             (true, _) => base,
-            (false, Some(media)) => Path::new(media).join(base),
-            (false, None) => return Err("set the media folder in Settings → Organize".into()),
+            (false, Some(dir)) => Path::new(dir).join(base),
+            (false, None) => {
+                return Err(format!("set the {name} folder in Settings → Organize"));
+            }
         };
         // The package folder is deleted afterwards: nothing may be organized into it.
         if let Some(root) = roots.iter().find(|r| base.starts_with(r)) {
@@ -350,7 +353,7 @@ fn recognise(video: &Path, root: &Path, p: &PackageView) -> Release {
     release::best(&refs)
 }
 
-/// Template values for one video, and the template that applies.
+/// Template values for one video, and the library (name, folder, template) it goes to.
 async fn names<'s>(
     lookup: &mut Lookup<'_>,
     s: &'s Settings,
@@ -359,11 +362,11 @@ async fn names<'s>(
     r: &Release,
     info: &MediaInfo,
     lang: &str,
-) -> (Vars, &'s str) {
+) -> (Vars, (&'static str, Option<&'s str>, &'s str)) {
     let mut v = Vars::new();
     let mut title = r.title.clone();
     let mut year = r.year;
-    let template = match r.kind {
+    let library = match r.kind {
         Kind::Episode => {
             if let Some(show) = lookup.show(&r.title, r.year, lang).await {
                 title = show.name;
@@ -394,17 +397,18 @@ async fn names<'s>(
                     .unwrap_or_default(),
             );
             v.insert("show", title.clone());
-            s.series_template.as_str()
+            1
         }
         Kind::Movie => {
             if let Some(m) = lookup.movie(&r.title, r.year, lang).await {
                 title = m.name;
                 year = m.year;
             }
-            s.movie_template.as_str()
+            0
         }
-        Kind::Unknown => s.unsorted_template.as_str(),
+        Kind::Unknown => 2,
     };
+    let library = s.libraries()[library];
     let resolution = info
         .resolution
         .clone()
@@ -454,11 +458,12 @@ async fn names<'s>(
     );
     v.insert("filename", file_stem(video));
     v.insert("package", p.name.clone());
-    (v, template)
+    (v, library)
 }
 
 /// Example paths for the three templates, for the settings page.
-pub fn preview(media_dir: Option<&str>, templates: [&str; 3]) -> [Result<String, String>; 3] {
+/// Takes the (folder, template) of movies, series and unsorted.
+pub fn preview(libraries: [(Option<&str>, &str); 3]) -> [Result<String, String>; 3] {
     let sample = |pairs: &[(&'static str, &str)]| -> Vars {
         pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()
     };
@@ -509,19 +514,16 @@ pub fn preview(media_dir: Option<&str>, templates: [&str; 3]) -> [Result<String,
         .concat(),
     );
     let unsorted = sample(&[("filename", "file"), ("package", "holiday clips")]);
-    let render = |t: &str, v: &Vars| -> Result<String, String> {
+    let render = |(dir, t): (Option<&str>, &str), v: &Vars| -> Result<String, String> {
         let p = template::render(t, v)?;
-        let p = match (p.is_absolute(), media_dir) {
-            (false, Some(m)) => Path::new(m).join(p),
+        let p = match (p.is_absolute(), dir) {
+            (false, Some(d)) => Path::new(d).join(p),
             _ => p,
         };
         Ok(format!("{}.mkv", p.display()))
     };
-    [
-        render(templates[0], &movie),
-        render(templates[1], &episode),
-        render(templates[2], &unsorted),
-    ]
+    let [m, s, u] = libraries;
+    [render(m, &movie), render(s, &episode), render(u, &unsorted)]
 }
 
 /// For A–Z folders: "The Kid" → "K", "2012" → "#".
@@ -636,10 +638,7 @@ mod tests {
     #[test]
     fn default_templates_read_like_release_names() {
         let s = crate::Settings::default();
-        let [movie, series, _] = preview(
-            Some("/holsdir/media"),
-            [&s.movie_template, &s.series_template, &s.unsorted_template],
-        );
+        let [movie, series, unsorted] = preview(s.libraries().map(|(_, d, t)| (d, t)));
         assert_eq!(
             movie.unwrap(),
             "/holsdir/media/Movies/Nosferatu.1922.1080p.WEB.AVC.EAC3.5.1.mkv"
@@ -648,6 +647,7 @@ mod tests {
             series.unwrap(),
             "/holsdir/media/Series/Bonanza/S01/Bonanza.S01E01.A.Rose.for.Lotta.1080p.WEB.AVC.EAC3.5.1.mkv"
         );
+        assert_eq!(unsorted.unwrap(), "/holsdir/media/Unsorted/file.mkv");
     }
 
     #[test]

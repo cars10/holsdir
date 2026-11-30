@@ -259,12 +259,12 @@ impl Inner {
         v
     }
 
-    /// The media library: nothing in it is ever deleted, whatever else the settings say.
+    /// The media libraries: nothing in them is ever deleted, whatever else the settings say.
     fn untouchable_dirs(&self) -> Vec<PathBuf> {
-        self.settings()
-            .media_dir
-            .map(PathBuf::from)
+        let s = self.settings();
+        s.libraries()
             .into_iter()
+            .filter_map(|(_, d, _)| d.map(PathBuf::from))
             .collect()
     }
 
@@ -489,11 +489,15 @@ impl Engine {
         {
             check_writable("extraction folder", Path::new(d)).await?;
         }
-        if let Some(d) = &settings.media_dir
-            && settings.organize
-            && (settings.media_dir != old.media_dir || !old.organize)
+        for ((name, dir, _), (_, old_dir, _)) in
+            settings.libraries().into_iter().zip(old.libraries())
         {
-            check_writable("media folder", Path::new(d)).await?;
+            if let Some(d) = dir
+                && settings.organize
+                && (dir != old_dir || !old.organize)
+            {
+                check_writable(&format!("{name} folder"), Path::new(d)).await?;
+            }
         }
         crate::db::settings::save(&self.inner.db, &settings).await?;
         *self.inner.settings.write().unwrap() = settings.clone();
@@ -504,12 +508,9 @@ impl Engine {
         Ok(settings)
     }
 
-    /// Downloads and extractions get deleted; the media library never is. So neither may be
-    /// the library, inside it, or around it.
+    /// Downloads and extractions get deleted; the media libraries never are. So neither may be
+    /// a library, inside one, or around one.
     fn check_library_apart(&self, s: &Settings) -> Result<(), EngineError> {
-        let Some(media) = s.media_dir.as_deref().map(Path::new) else {
-            return Ok(());
-        };
         let download = download_dir(s, &self.inner.default_download_dir);
         let dirs = [
             Some(("download folder", download.as_path())),
@@ -517,11 +518,16 @@ impl Engine {
                 .as_deref()
                 .map(|d| ("extraction folder", Path::new(d))),
         ];
-        for (what, dir) in dirs.into_iter().flatten() {
-            if dir.starts_with(media) || media.starts_with(dir) {
-                return Err(EngineError::Invalid(format!(
-                    "the {what} and the media folder must be separate folders (one may not contain the other)"
-                )));
+        for (name, media, _) in s.libraries() {
+            let Some(media) = media.map(Path::new) else {
+                continue;
+            };
+            for (what, dir) in dirs.iter().flatten() {
+                if dir.starts_with(media) || media.starts_with(dir) {
+                    return Err(EngineError::Invalid(format!(
+                        "the {what} and the {name} folder must be separate folders (one may not contain the other)"
+                    )));
+                }
             }
         }
         Ok(())

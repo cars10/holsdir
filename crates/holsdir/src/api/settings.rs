@@ -62,7 +62,9 @@ pub struct SettingsPatch {
     download_dir: Option<String>,
     extract_cleanup: Option<crate::settings::Cleanup>,
     organize: Option<bool>,
-    media_dir: Option<String>,
+    movies_dir: Option<String>,
+    series_dir: Option<String>,
+    unsorted_dir: Option<String>,
     movie_template: Option<String>,
     series_template: Option<String>,
     unsorted_template: Option<String>,
@@ -114,7 +116,9 @@ async fn patch_settings(
 
 #[derive(serde::Deserialize, ToSchema)]
 pub struct PreviewRequest {
-    media_dir: Option<String>,
+    movies_dir: Option<String>,
+    series_dir: Option<String>,
+    unsorted_dir: Option<String>,
     movie_template: String,
     series_template: String,
     unsorted_template: String,
@@ -145,14 +149,14 @@ pub struct Preview {
 #[utoipa::path(post, path = "/organize/preview", tag = "settings", request_body = PreviewRequest,
     responses((status = 200, body = Preview)))]
 async fn organize_preview(Json(req): Json<PreviewRequest>) -> Json<Preview> {
-    let [movie, series, unsorted] = crate::engine::organize::preview(
-        req.media_dir.as_deref().filter(|d| !d.trim().is_empty()),
-        [
-            &req.movie_template,
-            &req.series_template,
-            &req.unsorted_template,
-        ],
-    )
+    fn dir(d: &Option<String>) -> Option<&str> {
+        d.as_deref().filter(|d| !d.trim().is_empty())
+    }
+    let [movie, series, unsorted] = crate::engine::organize::preview([
+        (dir(&req.movies_dir), &req.movie_template),
+        (dir(&req.series_dir), &req.series_template),
+        (dir(&req.unsorted_dir), &req.unsorted_template),
+    ])
     .map(|r| match r {
         Ok(path) => Rendered {
             path: Some(path),

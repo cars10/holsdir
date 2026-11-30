@@ -2914,17 +2914,29 @@
           "unsorted_template"
         ],
         "properties": {
-          "media_dir": {
+          "movie_template": {
+            "type": "string"
+          },
+          "movies_dir": {
             "type": [
               "string",
               "null"
             ]
           },
-          "movie_template": {
-            "type": "string"
+          "series_dir": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "series_template": {
             "type": "string"
+          },
+          "unsorted_dir": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "unsorted_template": {
             "type": "string"
@@ -3171,18 +3183,18 @@
             "default": 5,
             "minimum": 0
           },
-          "media_dir": {
+          "movie_template": {
+            "type": "string",
+            "description": "Naming templates (see `engine::organize::template`); relative to the folder of their\nkind unless they start with `/`. The file extension is appended.",
+            "default": "{title.dots}.{year}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}"
+          },
+          "movies_dir": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Absolute path the templates are relative to; the image creates `/holsdir/media`.",
-            "default": "/holsdir/media"
-          },
-          "movie_template": {
-            "type": "string",
-            "description": "Naming templates (see `engine::organize::template`); relative to `media_dir`\nunless they start with `/`. The file extension is appended.",
-            "default": "Movies/{title.dots}.{year}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}"
+            "description": "Absolute library folders the templates of their kind are relative to.",
+            "default": "/holsdir/media/Movies"
           },
           "organize": {
             "type": "boolean",
@@ -3209,9 +3221,16 @@
             "default": 1000,
             "minimum": 0
           },
+          "series_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": "/holsdir/media/Series"
+          },
           "series_template": {
             "type": "string",
-            "default": "Series/{show}/S{season:02}/{show.dots}.{sxe}{.episode_title.dots}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}"
+            "default": "{show}/S{season:02}/{show.dots}.{sxe}{.episode_title.dots}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}"
           },
           "speed_limit_kib": {
             "type": "integer",
@@ -3228,9 +3247,16 @@
             "description": "TMDB API key (v3 key or v4 read token): movie names and names in any language.\nWithout one, series are looked up on TVmaze (English) and movies keep the release name.",
             "default": null
           },
+          "unsorted_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": "/holsdir/media/Unsorted"
+          },
           "unsorted_template": {
             "type": "string",
-            "default": "Unsorted/{filename}"
+            "default": "{filename}"
           }
         }
       },
@@ -3362,13 +3388,13 @@
             "format": "int32",
             "minimum": 0
           },
-          "media_dir": {
+          "movie_template": {
             "type": [
               "string",
               "null"
             ]
           },
-          "movie_template": {
+          "movies_dir": {
             "type": [
               "string",
               "null"
@@ -3400,6 +3426,12 @@
             "format": "int64",
             "minimum": 0
           },
+          "series_dir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "series_template": {
             "type": [
               "string",
@@ -3415,6 +3447,12 @@
             "minimum": 0
           },
           "tmdb_api_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unsorted_dir": {
             "type": [
               "string",
               "null"

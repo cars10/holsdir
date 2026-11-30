@@ -132,7 +132,7 @@ function accountNote(a: Schemas['Account']) {
   return parts.join(' · ')
 }
 
-const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Extract to', media: 'Media library' }
+const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Extract to', movies: 'Movies', series: 'Series', unsorted: 'Unsorted' }
 </script>
 
 <template>

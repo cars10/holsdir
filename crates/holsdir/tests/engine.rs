@@ -430,7 +430,7 @@ async fn deleting_never_escapes_the_package_folder() {
     std::fs::create_dir_all(library.join("Movie")).unwrap();
     std::fs::write(library.join("Movie/movie.mkv"), b"users").unwrap();
     let settings = Settings {
-        media_dir: Some(library.display().to_string()),
+        movies_dir: Some(library.display().to_string()),
         ..engine.settings()
     };
     engine.update_settings(settings).await.unwrap();

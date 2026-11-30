@@ -1049,9 +1049,11 @@ export interface components {
             unsorted: components["schemas"]["Rendered"];
         };
         PreviewRequest: {
-            media_dir?: string | null;
             movie_template: string;
+            movies_dir?: string | null;
+            series_dir?: string | null;
             series_template: string;
+            unsorted_dir?: string | null;
             unsorted_template: string;
         };
         /** @enum {string} */
@@ -1181,16 +1183,16 @@ export interface components {
              */
             max_retries: number;
             /**
-             * @description Absolute path the templates are relative to; the image creates `/holsdir/media`.
-             * @default /holsdir/media
-             */
-            media_dir: string | null;
-            /**
-             * @description Naming templates (see `engine::organize::template`); relative to `media_dir`
-             *     unless they start with `/`. The file extension is appended.
-             * @default Movies/{title.dots}.{year}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}
+             * @description Naming templates (see `engine::organize::template`); relative to the folder of their
+             *     kind unless they start with `/`. The file extension is appended.
+             * @default {title.dots}.{year}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}
              */
             movie_template: string;
+            /**
+             * @description Absolute library folders the templates of their kind are relative to.
+             * @default /holsdir/media/Movies
+             */
+            movies_dir: string | null;
             /**
              * @description Move finished downloads into the media library (per package overridable).
              * @default false
@@ -1212,7 +1214,9 @@ export interface components {
              * @default 1000
              */
             progress_interval_ms: number;
-            /** @default Series/{show}/S{season:02}/{show.dots}.{sxe}{.episode_title.dots}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots} */
+            /** @default /holsdir/media/Series */
+            series_dir: string | null;
+            /** @default {show}/S{season:02}/{show.dots}.{sxe}{.episode_title.dots}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots} */
             series_template: string;
             /**
              * Format: int64
@@ -1226,7 +1230,9 @@ export interface components {
              * @default null
              */
             tmdb_api_key: string | null;
-            /** @default Unsorted/{filename} */
+            /** @default /holsdir/media/Unsorted */
+            unsorted_dir: string | null;
+            /** @default {filename} */
             unsorted_template: string;
         };
         /**
@@ -1263,17 +1269,19 @@ export interface components {
             max_parallel_extractions?: number | null;
             /** Format: int32 */
             max_retries?: number | null;
-            media_dir?: string | null;
             movie_template?: string | null;
+            movies_dir?: string | null;
             organize?: boolean | null;
             organize_language?: string | null;
             paused?: boolean | null;
             /** Format: int64 */
             progress_interval_ms?: number | null;
+            series_dir?: string | null;
             series_template?: string | null;
             /** Format: int64 */
             speed_limit_kib?: number | null;
             tmdb_api_key?: string | null;
+            unsorted_dir?: string | null;
             unsorted_template?: string | null;
         };
         SetupRequest: {

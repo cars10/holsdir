@@ -31,10 +31,12 @@ pub struct Settings {
     pub extract_dir: Option<String>,
     /// Move finished downloads into the media library (per package overridable).
     pub organize: bool,
-    /// Absolute path the templates are relative to; the image creates `/holsdir/media`.
-    pub media_dir: Option<String>,
-    /// Naming templates (see `engine::organize::template`); relative to `media_dir`
-    /// unless they start with `/`. The file extension is appended.
+    /// Absolute library folders the templates of their kind are relative to.
+    pub movies_dir: Option<String>,
+    pub series_dir: Option<String>,
+    pub unsorted_dir: Option<String>,
+    /// Naming templates (see `engine::organize::template`); relative to the folder of their
+    /// kind unless they start with `/`. The file extension is appended.
     pub movie_template: String,
     pub series_template: String,
     pub unsorted_template: String,
@@ -132,18 +134,20 @@ impl Default for Settings {
             download_dir: None,
             extract_dir: None,
             organize: false,
-            media_dir: Some("/holsdir/media".into()),
+            // The image creates `/holsdir/media`.
+            movies_dir: Some("/holsdir/media/Movies".into()),
+            series_dir: Some("/holsdir/media/Series".into()),
+            unsorted_dir: Some("/holsdir/media/Unsorted".into()),
             // Release-style file names with the quality, so different versions can sit side by
             // side; empty values leave no trace. Movies have no folder of their own.
             movie_template:
-                "Movies/{title.dots}.{year}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}"
-                    .into(),
+                "{title.dots}.{year}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}".into(),
             series_template: concat!(
-                "Series/{show}/S{season:02}/",
+                "{show}/S{season:02}/",
                 "{show.dots}.{sxe}{.episode_title.dots}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}"
             )
             .into(),
-            unsorted_template: "Unsorted/{filename}".into(),
+            unsorted_template: "{filename}".into(),
             organize_language: None,
             tmdb_api_key: None,
             extract_cleanup: Cleanup::Delete,
@@ -199,24 +203,19 @@ impl Settings {
         {
             return Err("extract_dir must be an absolute path".into());
         }
-        if let Some(d) = &self.media_dir
-            && !std::path::Path::new(d).is_absolute()
-        {
-            return Err("media_dir must be an absolute path".into());
-        }
-        let templates = [
-            ("movie_template", &self.movie_template),
-            ("series_template", &self.series_template),
-            ("unsorted_template", &self.unsorted_template),
-        ];
-        for (name, t) in templates {
-            crate::engine::organize::template::validate(t).map_err(|e| format!("{name}: {e}"))?;
-        }
-        if self.organize
-            && self.media_dir.is_none()
-            && templates.iter().any(|(_, t)| !t.starts_with('/'))
-        {
-            return Err("organizing needs a media_dir, or templates starting with /".into());
+        for (name, dir, template) in self.libraries() {
+            if let Some(d) = dir
+                && !std::path::Path::new(d).is_absolute()
+            {
+                return Err(format!("{name}_dir must be an absolute path"));
+            }
+            crate::engine::organize::template::validate(template)
+                .map_err(|e| format!("{name} template: {e}"))?;
+            if self.organize && dir.is_none() && !template.starts_with('/') {
+                return Err(format!(
+                    "organizing needs a {name}_dir, or a {name} template starting with /"
+                ));
+            }
         }
         if let Some(l) = &self.organize_language
             && !(l.len() == 2 && l.chars().all(|c| c.is_ascii_lowercase()))
@@ -227,6 +226,19 @@ impl Settings {
             return Err("max_retries must be at most 100".into());
         }
         Ok(())
+    }
+
+    /// Name, folder and template of each library: movies, series, unsorted.
+    pub fn libraries(&self) -> [(&'static str, Option<&str>, &str); 3] {
+        [
+            ("movies", self.movies_dir.as_deref(), &self.movie_template),
+            ("series", self.series_dir.as_deref(), &self.series_template),
+            (
+                "unsorted",
+                self.unsorted_dir.as_deref(),
+                &self.unsorted_template,
+            ),
+        ]
     }
 
     pub fn hoster(&self, id: &str) -> HosterLimits {

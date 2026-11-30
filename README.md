@@ -44,8 +44,8 @@ Open http://localhost:8080, enter the setup token from the log and choose the ad
 setup then walks through accounts, downloads, extraction and organizing.
 
 Inside the container everything lives under `/holsdir`: `data` (database and secret key), `downloads`
-and `media` (the library for organized movies and episodes). Mount a volume on each, or files are lost
-when the container is recreated.
+and `media` (the library: `Movies`, `Series` and `Unsorted` by default, each folder can be changed in the
+settings). Mount a volume on each, or files are lost when the container is recreated.
 
 ## Configuration
 

@@ -31,7 +31,7 @@ const tools = computed(() => [
   { label: 'MediaInfo', path: system.value?.mediainfo, missing: 'not found, quality tags come from release names' },
 ])
 
-const roleLabel: Record<string, string> = { data: 'Data', downloads: 'Downloads', extract: 'Extraction', media: 'Media library' }
+const roleLabel: Record<string, string> = { data: 'Data', downloads: 'Downloads', extract: 'Extraction', movies: 'Movies', series: 'Series', unsorted: 'Unsorted' }
 </script>
 
 <template>

@@ -79,7 +79,7 @@ mod tests {
         let db = crate::db::connect_memory().await;
         let s = Settings {
             max_parallel_downloads: 7,
-            media_dir: Some("/media".into()),
+            movies_dir: Some("/media".into()),
             ..Settings::default()
         };
         save(&db, &s).await.unwrap();
@@ -98,7 +98,7 @@ mod tests {
         }
         let loaded = load(&db).await.unwrap();
         assert_eq!(loaded.max_parallel_downloads, 7);
-        assert_eq!(loaded.media_dir.as_deref(), Some("/media"));
+        assert_eq!(loaded.movies_dir.as_deref(), Some("/media"));
         assert_eq!(loaded.extract_cleanup, Settings::default().extract_cleanup);
         assert_eq!(loaded.max_retries, Settings::default().max_retries);
         assert_eq!(loaded.hooks, Settings::default().hooks);

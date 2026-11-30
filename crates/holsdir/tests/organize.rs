@@ -116,13 +116,14 @@ impl Env {
         let engine = Engine::start(db, Bus::new(), cfg).await.unwrap();
         let settings = Settings {
             organize: true,
-            media_dir: Some(dir.join("media").display().to_string()),
+            movies_dir: Some(dir.join("media/Movies").display().to_string()),
+            series_dir: Some(dir.join("media/Series").display().to_string()),
+            unsorted_dir: Some(dir.join("media/Unsorted").display().to_string()),
             organize_language: language.map(String::from),
             tmdb_api_key: tmdb_key.map(String::from),
             // Readable paths for the assertions; the defaults are covered by organize::tests.
-            movie_template: "Movies/{title} ({year})/{title} ({year})".into(),
-            series_template: "Series/{show}/Season {season:02}/{show} - {sxe}{ - episode_title}"
-                .into(),
+            movie_template: "{title} ({year})/{title} ({year})".into(),
+            series_template: "{show}/Season {season:02}/{show} - {sxe}{ - episode_title}".into(),
             ..engine.settings()
         };
         engine.update_settings(settings).await.unwrap();

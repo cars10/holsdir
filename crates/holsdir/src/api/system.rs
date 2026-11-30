@@ -118,7 +118,9 @@ async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
             Some(("data", state.config.data_dir.clone())),
             Some(("downloads", state.engine.download_dir())),
             settings.extract_dir.map(|d| ("extract", d.into())),
-            settings.media_dir.map(|d| ("media", d.into())),
+            settings.movies_dir.map(|d| ("movies", d.into())),
+            settings.series_dir.map(|d| ("series", d.into())),
+            settings.unsorted_dir.map(|d| ("unsorted", d.into())),
         ]
         .into_iter()
         .flatten()
