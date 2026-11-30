@@ -1,0 +1,66 @@
+name: Extension
+
+on:
+  push:
+    branches: [main]
+    paths: [extension/**, .github/workflows/extension.yml]
+  pull_request:
+    paths: [extension/**, .github/workflows/extension.yml]
+  workflow_dispatch:
+
+jobs:
+  # Lints every change; signs and publishes only for main (or a manual run), since each
+  # signing uses up a version number on AMO.
+  firefox:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      # API credentials from addons.mozilla.org/developers/addon/api/key; read by web-ext.
+      WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+      WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .tool-versions
+      - run: npx --yes web-ext@8 lint --source-dir extension
+
+      # AMO refuses to sign a version twice, so the run number becomes the patch version.
+      - if: env.PUBLISH == 'true'
+        run: |
+          base=$(jq -r '.version | split(".")[:2] | join(".")' extension/manifest.json)
+          jq --arg v "$base.$GITHUB_RUN_NUMBER" '.version = $v' extension/manifest.json > manifest.tmp
+          mv manifest.tmp extension/manifest.json
+
+      # Unlisted: signed for installing from file, never shown on AMO.
+      - if: env.PUBLISH == 'true' && env.WEB_EXT_API_KEY != ''
+        run: |
+          npx --yes web-ext@8 sign --source-dir extension --artifacts-dir dist \
+            --channel unlisted --approval-timeout 900000
+          mv dist/*.xpi dist/holsdir-clicknload.xpi
+      - if: env.PUBLISH == 'true' && env.WEB_EXT_API_KEY == ''
+        run: echo "::warning::AMO_JWT_ISSUER/AMO_JWT_SECRET not set, extension not signed"
+
+      - if: env.PUBLISH == 'true' && env.WEB_EXT_API_KEY != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: holsdir-clicknload
+          path: dist/holsdir-clicknload.xpi
+
+      # One rolling release keeps a fixed download URL, which is what the phone needs:
+      # releases/download/extension/holsdir-clicknload.xpi
+      - if: env.PUBLISH == 'true' && env.WEB_EXT_API_KEY != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git tag -f extension
+          git push -f origin refs/tags/extension
+          if gh release view extension > /dev/null 2>&1; then
+            gh release upload extension dist/holsdir-clicknload.xpi --clobber
+          else
+            gh release create extension dist/holsdir-clicknload.xpi --prerelease \
+              --title "Click'n'Load extension (Firefox)" \
+              --notes "Signed Firefox build of extension/, updated on every change on main. Install via Firefox's \"Install extension from file\"."
+          fi
