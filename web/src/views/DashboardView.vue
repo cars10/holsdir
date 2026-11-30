@@ -3,6 +3,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import HosterIcon from '../components/HosterIcon.vue'
+import MidTruncate from '../components/MidTruncate.vue'
 import PackageRow from '../components/PackageRow.vue'
 import StagedList from '../components/StagedList.vue'
 import Icon from '../components/Icon.vue'
@@ -195,12 +196,12 @@ const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Ex
             <div class="flex items-center gap-2">
               <HosterIcon v-if="i.url" :url="i.url" />
               <Icon v-else name="archive" :size="14" class="shrink-0 text-violet" />
-              <span class="num min-w-0 flex-1 truncate text-[12.5px]" :title="i.title">{{ i.title }}</span>
+              <MidTruncate class="num flex-1 text-[12.5px]" :text="i.title" />
               <a v-if="i.url" :href="i.url" target="_blank" rel="noopener noreferrer" class="shrink-0 text-faint hover:text-accent" :aria-label="`Open link for ${i.title}`"><Icon name="external" :size="13" /></a>
               <button v-if="i.kind === 'failed' || i.kind === 'extract'" class="btn h-[24px] px-2 text-xs" :disabled="busy(i.key)" @click="i.kind === 'failed' ? retryFiles(i) : retryExtract(i)">Retry</button>
               <button v-if="i.kind === 'organize' && i.tone === 'red'" class="btn h-[24px] px-2 text-xs" :disabled="busy(i.key)" @click="organizeAgain(i)">Retry</button>
             </div>
-            <div class="truncate pl-[22px] text-xs" :class="i.tone === 'red' ? 'text-red' : 'text-amber'" :title="i.note">{{ i.note }} <span class="text-faint">· {{ i.pkg.name }}</span></div>
+            <div class="truncate pl-[22px] text-xs" :class="i.tone === 'red' ? 'text-red' : 'text-amber'" :title="`${i.note} · ${i.pkg.name}`">{{ i.note }} <span class="text-faint">· {{ i.pkg.name }}</span></div>
             <form v-if="i.kind === 'password'" class="mt-2 flex gap-2 pl-[22px]" @submit.prevent="retryExtract(i)">
               <input v-model="passwords[i.key]" class="input num h-[28px] flex-1" placeholder="archive password" autocomplete="off" :aria-label="`Password for ${i.title}`" />
               <button class="btn h-[28px] px-2.5 text-xs" :disabled="busy(i.key)">Extract</button>

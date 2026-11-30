@@ -66,7 +66,7 @@ const confirmAll = (start: boolean) =>
     <div v-for="i in intakes" :key="i.id" class="flex items-start gap-3 border-t border-line px-5 py-3 text-muted" aria-live="polite">
       <span class="mt-0.5 grid size-5 shrink-0 place-items-center"><Icon name="refresh" :size="14" class="motion-safe:animate-spin" /></span>
       <div class="min-w-0 flex-1">
-        <div class="flex h-6 items-center truncate text-[14px] font-semibold" :class="i.name ? 'text-text' : ''">{{ i.name ?? (i.links ? 'New links' : 'Container') }}</div>
+        <div class="flex h-6 items-center truncate text-[14px] font-semibold" :class="i.name ? 'text-text' : ''" :title="i.name ?? undefined">{{ i.name ?? (i.links ? 'New links' : 'Container') }}</div>
         <div class="mt-1 truncate text-xs">{{ i.links ? `checking ${i.links} link${i.links === 1 ? '' : 's'} with the hosters…` : 'decrypting…' }}</div>
       </div>
       <span class="h-[30px]" aria-hidden="true" />

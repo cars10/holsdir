@@ -6,6 +6,7 @@ import { api, errorMessage, type Schemas } from '../api/client'
 import { bytes } from '../format'
 import { byHoster } from '../packageState'
 import HosterIcon from './HosterIcon.vue'
+import MidTruncate from './MidTruncate.vue'
 import PackageHeader from './PackageHeader.vue'
 import PackageSettings from './PackageSettings.vue'
 import { useLive } from '../stores/live'
@@ -131,7 +132,7 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text disabled:opacity
           @click.stop
         />
         <template v-else>
-          <span class="truncate font-semibold">{{ pkg.name }}</span>
+          <span class="truncate font-semibold" :title="pkg.name">{{ pkg.name }}</span>
           <button class="grid size-6 shrink-0 place-items-center rounded-md text-muted hover:bg-panel-2 hover:text-accent" title="Rename" :aria-label="`Rename ${pkg.name}`" @click.stop="startRename">
             <Icon name="edit" :size="13" />
           </button>
@@ -201,7 +202,7 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text disabled:opacity
             <span v-if="live.checking.has(f.id)" class="size-1.5 shrink-0 animate-pulse rounded-xs bg-faint" title="checking…" />
             <span v-else class="size-1.5 shrink-0 rounded-xs" :class="onlineDot(f.online)" :title="f.online === false ? 'offline' : f.online ? 'online' : 'not checked'" />
             <HosterIcon :url="f.url" :title="f.hoster" />
-            <span class="num truncate" :class="f.online === false ? 'text-red line-through' : ''">{{ f.name }}</span>
+            <MidTruncate class="num" :class="f.online === false ? 'text-red line-through' : ''" :text="f.name" />
             <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 hover:text-accent focus-visible:opacity-100" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>
           </span>
           <span class="num w-[10ch] text-right text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>

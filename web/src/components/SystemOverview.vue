@@ -5,6 +5,7 @@ import { duration } from '../format'
 import { useLive } from '../stores/live'
 import FolderStatus from './FolderStatus.vue'
 import HosterIcon from './HosterIcon.vue'
+import MidTruncate from './MidTruncate.vue'
 import Icon from './Icon.vue'
 
 // What holsdir runs with: the setup summary and Settings → System. Accounts come from the
@@ -46,7 +47,7 @@ const roleLabel: Record<string, string> = { data: 'Data', downloads: 'Downloads'
         <li v-for="a in live.accountList" :key="a.id" class="flex items-center gap-2">
           <HosterIcon v-if="service(a.service)?.site" :url="service(a.service)!.site!" />
           <span class="font-medium">{{ service(a.service)?.name ?? a.service }}</span>
-          <span v-if="a.login" class="truncate text-muted">{{ a.login }}</span>
+          <span v-if="a.login" class="truncate text-muted" :title="a.login">{{ a.login }}</span>
         </li>
       </ul>
       <span v-else class="text-muted">None (free mode)</span>
@@ -54,7 +55,7 @@ const roleLabel: Record<string, string> = { data: 'Data', downloads: 'Downloads'
     <div v-for="d in system.disks" :key="d.role" class="flex items-start gap-4 border-b border-line px-5 py-3">
       <span class="w-28 shrink-0 text-muted">{{ roleLabel[d.role] ?? d.role }}</span>
       <div class="min-w-0 flex-1">
-        <div class="num truncate">{{ d.path }}</div>
+        <MidTruncate class="num" :text="d.path" />
         <FolderStatus :disk="d" detailed />
       </div>
     </div>
@@ -65,7 +66,7 @@ const roleLabel: Record<string, string> = { data: 'Data', downloads: 'Downloads'
     </div>
     <div v-for="t in tools" :key="t.label" class="flex items-start gap-4 border-b border-line px-5 py-3 last:border-b-0">
       <span class="w-28 shrink-0 text-muted">{{ t.label }}</span>
-      <span v-if="t.path" class="num min-w-0 truncate">{{ t.path }}</span>
+      <MidTruncate v-if="t.path" class="num" :text="t.path" />
       <span v-else class="text-amber">{{ t.missing }}</span>
     </div>
   </div>

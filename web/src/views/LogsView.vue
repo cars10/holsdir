@@ -54,7 +54,7 @@ onUnmounted(() => clearInterval(timer))
     <div v-for="(e, i) in entries" :key="i" class="grid grid-cols-[auto_auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 border-t md:grid-cols-[150px_60px_160px_1fr] md:gap-y-3 border-line px-5 py-2 text-[12.5px]">
       <span class="num text-faint">{{ time(e.ts) }}</span>
       <span class="font-semibold" :class="tone[e.level] ?? 'text-muted'">{{ e.level }}</span>
-      <span class="truncate text-muted">{{ packageName(e.package_id) }}</span>
+      <span class="truncate text-muted" :title="packageName(e.package_id)">{{ packageName(e.package_id) }}</span>
       <span class="num col-span-3 break-words whitespace-pre-wrap md:col-span-1">{{ e.message }}</span>
     </div>
     <div v-if="!entries.length" class="border-t border-line px-5 py-8 text-center text-muted">Nothing logged yet.</div>

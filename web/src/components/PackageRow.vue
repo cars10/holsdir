@@ -13,6 +13,7 @@ import { barClass, packageState, type Tone } from '../packageState'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
 import HosterIcon from './HosterIcon.vue'
+import MidTruncate from './MidTruncate.vue'
 import Icon from './Icon.vue'
 import PackageHeader from './PackageHeader.vue'
 import PackageSettings from './PackageSettings.vue'
@@ -267,7 +268,7 @@ function run(key: string, danger: boolean) {
 <template>
   <div class="group border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
     <PackageHeader v-model:open="open" :pkg="pkg">
-      <template #name><span class="truncate font-semibold" :class="{ 'text-muted': pkg.finished_at && state.tone === 'green' }">{{ pkg.name }}</span></template>
+      <template #name><span class="truncate font-semibold" :class="{ 'text-muted': pkg.finished_at && state.tone === 'green' }" :title="pkg.name">{{ pkg.name }}</span></template>
       <!-- Finished packages need no bar: the status says it all. -->
       <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-xs bg-line">
         <span class="block h-full rounded-xs transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 || extracting.length }]" :style="{ width: `${pct}%` }" />
@@ -357,7 +358,7 @@ function run(key: string, danger: boolean) {
         <dt class="caps">Extracted</dt>
         <dd class="flex min-w-0 flex-col gap-1.5">
           <div v-for="a in extracted" :key="a.id" class="min-w-0">
-            <div class="num truncate" :title="a.extracted_to!">{{ archiveName(a.first_part) }} → {{ a.extracted_to }}</div>
+            <div class="num break-all" :title="a.extracted_to!">{{ archiveName(a.first_part) }} → {{ a.extracted_to }}</div>
             <div class="text-xs text-muted">{{ bytes(a.extracted_bytes) }} in {{ a.extracted_files }} file{{ a.extracted_files === 1 ? '' : 's' }}</div>
           </div>
         </dd>
@@ -366,8 +367,8 @@ function run(key: string, danger: boolean) {
         <dt class="caps">Organized</dt>
         <dd class="flex min-w-0 flex-col gap-1.5">
           <div v-for="(m, i) in pkg.moves" :key="i" class="min-w-0">
-            <div class="num truncate" :title="m.target">{{ m.target }}</div>
-            <div class="truncate text-xs text-muted" :title="m.source">
+            <div class="num break-all" :title="m.target">{{ m.target }}</div>
+            <div class="break-all text-xs text-muted" :title="m.source">
               {{ bytes(m.size) }} · from {{ basename(m.source) }}<span v-if="m.unsorted" class="text-amber"> · not recognised</span>
             </div>
           </div>
@@ -399,10 +400,10 @@ function run(key: string, danger: boolean) {
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-2">
             <HosterIcon :url="f.url" :title="f.hoster" />
-            <span class="num truncate">{{ f.name }}</span>
+            <MidTruncate class="num" :text="f.name" />
             <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint hover:text-accent" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>
           </div>
-          <div class="truncate pl-[22px] text-xs" :class="f.error && f.status !== 'downloading' ? 'text-red' : 'text-muted'">{{ fileNote(f) }}</div>
+          <div class="truncate pl-[22px] text-xs" :class="f.error && f.status !== 'downloading' ? 'text-red' : 'text-muted'" :title="fileNote(f)">{{ fileNote(f) }}</div>
         </div>
         <div class="order-2 col-span-2 h-1.5 overflow-hidden rounded-xs bg-line md:order-none md:col-span-1">
           <div class="h-full rounded-xs" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
@@ -431,9 +432,9 @@ function run(key: string, danger: boolean) {
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-2" :title="a.first_part">
             <Icon name="archive" :size="14" class="shrink-0 text-violet" />
-            <span class="num truncate">{{ '↳ '.repeat(a.depth) }}{{ archiveName(a.first_part) }}</span>
+            <MidTruncate class="num" :text="'↳ '.repeat(a.depth) + archiveName(a.first_part)" />
           </div>
-          <div class="truncate pl-[22px] text-xs" :class="a.error ? 'text-red' : 'text-muted'">{{ a.error ?? archiveNote[a.status] }}<template v-if="a.status === 'extracting'"> · {{ (live.archiveProgress.get(a.id) ?? 0).toFixed(0) }}%</template><template v-if="a.depth && !a.error"> · nested</template></div>
+          <div class="truncate pl-[22px] text-xs" :class="a.error ? 'text-red' : 'text-muted'" :title="a.error ?? undefined">{{ a.error ?? archiveNote[a.status] }}<template v-if="a.status === 'extracting'"> · {{ (live.archiveProgress.get(a.id) ?? 0).toFixed(0) }}%</template><template v-if="a.depth && !a.error"> · nested</template></div>
         </div>
         <div class="col-span-2 h-1.5 overflow-hidden rounded-xs bg-line md:col-span-1">
           <div class="h-full rounded-xs" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' || a.status === 'organizing' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />

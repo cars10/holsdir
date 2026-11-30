@@ -96,7 +96,7 @@ const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings
       <span class="caps flex shrink-0 items-center gap-2" :class="status.text"><span class="size-1.5 rounded-xs" :class="status.dot" />{{ status.label }}</span>
 
       <template v-if="extractOnly">
-        <span class="num min-w-0 truncate text-xs text-muted sm:max-w-[40%]">{{ extracting.map((x) => x.name).join(', ') }}</span>
+        <span class="num min-w-0 truncate text-xs text-muted sm:max-w-[40%]" :title="extracting.map((x) => x.name).join(', ')">{{ extracting.map((x) => x.name).join(', ') }}</span>
         <div class="hidden h-1.5 min-w-16 flex-1 overflow-hidden rounded-xs bg-line sm:block">
           <div class="h-full rounded-xs bg-violet transition-[width] duration-700" :style="{ width: `${extractPct}%` }" />
         </div>

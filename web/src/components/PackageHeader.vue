@@ -22,7 +22,7 @@ const hosters = computed(() => byHoster(props.pkg).map((g) => g[0]!))
       <div class="min-w-0 flex-1">
         <div class="flex h-6 min-w-0 items-center gap-2">
           <HosterIcon v-for="f in hosters" :key="f.hoster" :url="f.url" :title="f.hoster" class="shrink-0" />
-          <slot name="name"><span class="truncate font-semibold">{{ pkg.name }}</span></slot>
+          <slot name="name"><span class="truncate font-semibold" :title="pkg.name">{{ pkg.name }}</span></slot>
         </div>
         <slot />
       </div>

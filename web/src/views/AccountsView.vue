@@ -95,11 +95,11 @@ function detail(a: Account) {
         <div class="min-w-0 flex-1 basis-full sm:basis-0">
           <div class="flex items-center gap-2">
             <span class="shrink-0 font-semibold">{{ nameOf(a.service) }}</span>
-            <span class="truncate text-muted">{{ a.login }}</span>
+            <span class="truncate text-muted" :title="a.login">{{ a.login }}</span>
             <span v-if="checking(a.id)" class="inline-flex h-[20px] items-center gap-1 rounded-xs px-2 text-[11px] font-semibold text-muted ring-1 ring-line ring-inset"><Icon name="refresh" :size="11" class="motion-safe:animate-spin" />checking</span>
             <span v-else class="inline-flex h-[20px] items-center rounded-xs px-2 text-[11px] font-semibold" :class="statusTone[a.status]">{{ a.status }}</span>
           </div>
-          <div class="truncate text-xs text-muted">{{ detail(a) }}</div>
+          <div class="truncate text-xs text-muted" :title="detail(a)">{{ detail(a) }}</div>
         </div>
         <button class="btn h-[30px] px-2.5" :disabled="checking(a.id)" @click="check(a.id)">{{ checking(a.id) ? 'Checking…' : 'Check' }}</button>
         <button class="btn h-[30px] px-2.5" :aria-expanded="editing === a.id" @click="editing === a.id ? (editing = null) : startEdit(a)">Edit</button>
