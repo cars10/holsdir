@@ -22,7 +22,8 @@ RUN mkdir -p /target /holsdir/data /holsdir/downloads /holsdir/media \
 WORKDIR /app
 
 # Web UI: Vite dev server, typecheck, build.
-FROM node:24-alpine AS web
+FROM node:26-alpine AS web
+RUN npm install -g npm@12.2.3
 # A uid without a passwd entry has no usable home for npm's cache.
 ENV HOME=/tmp
 RUN mkdir -p /app/web/node_modules && chmod a+rwX /app/web/node_modules

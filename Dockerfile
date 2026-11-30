@@ -2,7 +2,8 @@
 # (Alpine's 7zip package is built without the RAR codec). The build stage is Debian too, so the
 # binary matches the runtime's glibc; Alpine's musl-built rustc compiles about 2-3x slower.
 
-FROM node:24-alpine AS web
+FROM node:26-alpine AS web
+RUN npm install -g npm@12.2.3
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci

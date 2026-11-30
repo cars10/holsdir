@@ -11,6 +11,9 @@
   },
   "permissions": ["declarativeNetRequest", "webRequest", "scripting", "storage"],
   "host_permissions": ["<all_urls>"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'"
+  },
   "background": {
     "service_worker": "background.js",
     "scripts": ["background.js"]

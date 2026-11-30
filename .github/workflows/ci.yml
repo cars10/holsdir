@@ -27,6 +27,7 @@ jobs:
           node-version-file: .tool-versions
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - run: npm install -g npm@12.2.3
       - run: npm ci
         working-directory: web
       - run: npm run build
