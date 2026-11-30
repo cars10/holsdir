@@ -1,7 +1,7 @@
 // Catches Click'n'Load to 127.0.0.1:9666 at the network layer, so nothing in the page (fetch,
 // XHR, forms) is patched, which sites may check for. Works the same in Chrome and Firefox:
 // - declarativeNetRequest answers the requests the way JDownloader would (jdcheck.js says it
-//   runs, /flash/add* says "success"), as data: URLs, so no request leaves the browser;
+//   runs, /flash/add* says "success") from files in cnl/, so no request leaves the browser;
 // - a non-blocking webRequest listener reads the /flash/add* form data and this posts it to
 //   holsdir, where the page's CSP and mixed-content rules (https page, http LAN server) don't
 //   apply.
@@ -12,7 +12,6 @@ const CNL = '^http://(?:127\\.0\\.0\\.1|localhost):9666/'
 const RULE_IDS = [1, 2, 3, 4, 5]
 const TIMEOUT = 20_000
 
-const dataUrl = (type, text) => `data:${type};charset=utf-8,${encodeURIComponent(text)}`
 const SUBRESOURCES = ['sub_frame', 'script', 'xmlhttprequest', 'ping', 'object', 'other']
 
 async function getSettings() {
@@ -50,12 +49,12 @@ function rules(server) {
     condition: { regexFilter: CNL + path, resourceTypes },
   })
   return [
-    redirect(1, 2, 'jdcheck\\.js', SUBRESOURCES, { url: dataUrl('text/javascript', "var jdownloader = true;\nvar version = 'holsdir';\n") }),
-    redirect(2, 2, 'crossdomain\\.xml', SUBRESOURCES, {
-      url: dataUrl('text/xml', '<?xml version="1.0"?>\n<cross-domain-policy><allow-access-from domain="*"/></cross-domain-policy>'),
-    }),
+    // Files in the extension, not data: URLs: Firefox rejects data: redirects (and with them the
+    // whole rule update).
+    redirect(1, 2, 'jdcheck\\.js', SUBRESOURCES, { extensionPath: '/cnl/jdcheck.js' }),
+    redirect(2, 2, 'crossdomain\\.xml', SUBRESOURCES, { extensionPath: '/cnl/crossdomain.xml' }),
     // The links themselves are posted by the webRequest listener below.
-    redirect(3, 2, 'flash/add', SUBRESOURCES, { url: dataUrl('text/plain', 'success\r\n') }),
+    redirect(3, 2, 'flash/add', SUBRESOURCES, { extensionPath: '/cnl/success.txt' }),
     // A form posted into a tab: browsers refuse top-level data: pages, so an extension page
     // takes the navigation instead and steps back.
     redirect(4, 2, 'flash/add', ['main_frame'], { extensionPath: '/sent.html' }),

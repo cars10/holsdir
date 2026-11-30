@@ -20,7 +20,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["sent.html"],
+      "resources": ["sent.html", "cnl/*"],
       "matches": ["<all_urls>"]
     }
   ],
