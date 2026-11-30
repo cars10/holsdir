@@ -266,6 +266,12 @@ async fn fixed_account_restarts_files_it_failed() {
 async fn short_traffic_waits_until_refilled() {
     let (env, _) = Env::new("traffic", Err(HostError::CaptchaRequired), "").await;
     let id = env.account("fake", "low").await;
+    // The login check runs in the background; route only once it has stored the traffic left.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while env.engine.account(&id).await.unwrap().status != AccountStatus::Ok {
+        assert!(Instant::now() < deadline, "account check never finished");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let p = env
         .add(&["https://fake.host/100/x.bin"], true)
         .await
