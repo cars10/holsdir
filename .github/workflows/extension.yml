@@ -40,6 +40,9 @@ jobs:
           npx --yes web-ext@8 sign --source-dir extension --artifacts-dir dist \
             --channel unlisted --approval-timeout 900000
           mv dist/*.xpi dist/holsdir-clicknload.xpi
+          # Chrome only installs store extensions from a file, so it gets a folder to load unpacked.
+          cp -r extension holsdir-clicknload
+          zip -r dist/holsdir-clicknload-chrome.zip holsdir-clicknload
       - if: env.PUBLISH == 'true' && env.WEB_EXT_API_KEY == ''
         run: echo "::warning::AMO_JWT_ISSUER/AMO_JWT_SECRET not set, extension not signed"
 
@@ -47,7 +50,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: holsdir-clicknload
-          path: dist/holsdir-clicknload.xpi
+          path: |
+            dist/holsdir-clicknload.xpi
+            dist/holsdir-clicknload-chrome.zip
 
       # One rolling release keeps a fixed download URL, which is what the phone needs:
       # releases/download/extension/holsdir-clicknload.xpi
@@ -58,9 +63,9 @@ jobs:
           git tag -f extension
           git push -f origin refs/tags/extension
           if gh release view extension > /dev/null 2>&1; then
-            gh release upload extension dist/holsdir-clicknload.xpi --clobber
+            gh release upload extension dist/holsdir-clicknload.xpi dist/holsdir-clicknload-chrome.zip --clobber
           else
-            gh release create extension dist/holsdir-clicknload.xpi --prerelease \
-              --title "Click'n'Load extension (Firefox)" \
-              --notes "Signed Firefox build of extension/, updated on every change on main. Install via Firefox's \"Install extension from file\"."
+            gh release create extension dist/holsdir-clicknload.xpi dist/holsdir-clicknload-chrome.zip --prerelease \
+              --title "Click'n'Load extension" \
+              --notes "Firefox (signed .xpi) and Chrome (.zip to load unpacked) builds of extension/, updated on every change on main. See the README for how to install."
           fi

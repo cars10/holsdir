@@ -68,7 +68,15 @@ Bootstrap settings come from environment variables. Everything else, including t
 
 
 ## Click'n'Load
-Without port forwarding, the extension in `extension/` sends Click'n'Load from `127.0.0.1:9666` to holsdir on another machine. It works at the network layer: `declarativeNetRequest` answers the `jdcheck.js` check and the Click'n'Load post the way JDownloader would, and a read-only `webRequest` listener picks up the links and posts them to holsdir from the extension, so pages are left untouched (no patched `fetch` or XHR). In Chrome, load it unpacked (`chrome://extensions`, developer mode). It also runs in Firefox 128+, including Firefox for Android: CI signs every change on main and publishes it at `https://github.com/cars10/holsdir/releases/download/extension/holsdir-clicknload.xpi` (install with "Install extension from file"). Click its icon, enter e.g. `http://192.168.1.10:9666` and save; Firefox then asks for access to all sites, which catching the requests needs. holsdir's port must then be published on the LAN (`-p 9666:9666`), which lets anyone on that network stage links.
+To use Click'n'Load you either need to forward port `9666` to your local machine or use the browser extension.
+After installing, click its icon, enter your holsdir address (e.g. `http://192.168.1.10:9666`), save, and allow access to all sites.
+
+1. **Firefox** (desktop and Android): download [holsdir-clicknload.xpi](https://github.com/cars10/holsdir/releases/download/extension/holsdir-clicknload.xpi).
+   - Desktop: open it in Firefox and confirm the install.
+   - Android: download it in Firefox, tap the logo 5 times in Settings → About Firefox, then use the new "Install extension from file" entry in Settings.
+
+   Firefox doesn't update extensions installed from a file: install it again for a newer version.
+2. **Chrome**: download [holsdir-clicknload-chrome.zip](https://github.com/cars10/holsdir/releases/download/extension/holsdir-clicknload-chrome.zip) and unzip it. Open `chrome://extensions`, turn on Developer mode, click "Load unpacked" and pick the unzipped `holsdir-clicknload` folder. Keep the folder: Chrome loads the extension from it.
 
 ## API
 
