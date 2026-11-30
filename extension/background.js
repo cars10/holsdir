@@ -66,9 +66,10 @@ function rules(server) {
 // Registered at the top level so the service worker (Chrome) or event page (Firefox) wakes for it.
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
-    relay(details)
+    if (new URL(details.url).port === '9666') relay(details)
   },
-  { urls: ['http://127.0.0.1:9666/flash/add*', 'http://localhost:9666/flash/add*'] },
+  // Firefox match patterns can't hold a port (they then never match), so the port is checked above.
+  { urls: ['http://127.0.0.1/flash/add*', 'http://localhost/flash/add*'] },
   ['requestBody'],
 )
 
