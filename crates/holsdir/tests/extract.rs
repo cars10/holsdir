@@ -540,6 +540,9 @@ async fn each_archive_is_organized_while_the_rest_downloads() {
     let settings = Settings {
         organize: true,
         movies_dir: Some(media.join("Movies").display().to_string()),
+        // The defaults live under /holsdir/media, which only exists in the image, not on CI.
+        series_dir: Some(media.join("Series").display().to_string()),
+        unsorted_dir: Some(media.join("Unsorted").display().to_string()),
         // A fixed, readable path; the defaults are covered by organize::tests.
         movie_template: "{title} ({year})/{title} ({year})".into(),
         ..env.engine.settings()
