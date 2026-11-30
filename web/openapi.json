@@ -1456,6 +1456,26 @@
         }
       }
     },
+    "/api/v1/stats": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Download speed, queue and disk space at a glance, for dashboards like homepage.",
+        "operationId": "stats",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Stats"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system": {
       "get": {
         "tags": [
@@ -3493,6 +3513,100 @@
           "setup_token": {
             "type": "string",
             "description": "The token printed to the server log on first start."
+          }
+        }
+      },
+      "Stats": {
+        "type": "object",
+        "description": "A summary for dashboards. Counts leave out packages still in the link grabber, except\n`staged`, and finished packages.",
+        "required": [
+          "paused",
+          "speed",
+          "downloading",
+          "queued",
+          "failed",
+          "packages",
+          "staged",
+          "extracting",
+          "bytes_left",
+          "accounts_failing"
+        ],
+        "properties": {
+          "accounts_failing": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Enabled accounts with wrong credentials or expired premium.",
+            "minimum": 0
+          },
+          "bytes_left": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes still to download, for files whose size is known. Lags up to a few seconds.",
+            "minimum": 0
+          },
+          "downloading": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Files transferring now.",
+            "minimum": 0
+          },
+          "eta_secs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds until `bytes_left` is done at the current speed; null while nothing downloads.",
+            "minimum": 0
+          },
+          "extracting": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Archive sets extracting or waiting to.",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Failed or offline files.",
+            "minimum": 0
+          },
+          "free": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Free bytes where downloads go; null if it can't be read.",
+            "minimum": 0
+          },
+          "packages": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Packages not finished yet.",
+            "minimum": 0
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "The whole queue is paused."
+          },
+          "queued": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Files waiting for a slot, a retry or a hoster wait time. Paused files don't count.",
+            "minimum": 0
+          },
+          "speed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes/s across all downloads.",
+            "minimum": 0
+          },
+          "staged": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Packages in the link grabber, waiting for confirmation.",
+            "minimum": 0
           }
         }
       },

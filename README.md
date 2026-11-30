@@ -86,6 +86,49 @@ REST under `/api/v1`, documented at `/api/docs` (OpenAPI at `/api/openapi.json`)
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/system
 ```
 
+## Homepage widget
+
+`GET /api/v1/stats` sums up holsdir for dashboards. Show it in [homepage](https://gethomepage.dev)
+with its `customapi` widget and an API token from Settings → API tokens, in `services.yaml`:
+
+```yaml
+- Downloads:
+    - holsdir:
+        href: http://holsdir:8080
+        icon: mdi-download
+        widget:
+          type: customapi
+          url: http://holsdir:8080/api/v1/stats
+          refreshInterval: 5000
+          headers:
+            Authorization: Bearer your-api-token
+          mappings:
+            - { field: speed, label: Speed, format: bytes, suffix: /s }
+            - { field: queued, label: Queue, format: number }
+            - { field: eta_secs, label: Time Left, format: duration }
+            - { field: free, label: Free, format: bytes }
+```
+
+Swap in any of these fields (homepage fits about four blocks in a row):
+
+| Field | Format | Shows |
+| --- | --- | --- |
+| `speed` | `bytes`, `suffix: /s` | Download speed in bytes/s |
+| `paused` | `text` | Whether the queue is paused; add `remap: [{ value: true, to: Paused }, { value: false, to: Running }]` |
+| `downloading` | `number` | Files downloading now |
+| `queued` | `number` | Files waiting for a slot, a retry or a hoster wait time (paused files don't count) |
+| `failed` | `number` | Failed or offline files |
+| `packages` | `number` | Packages not finished yet |
+| `staged` | `number` | Packages waiting in the link grabber |
+| `extracting` | `number` | Archive sets extracting or waiting to |
+| `bytes_left` | `bytes` | Left to download (files whose size is known) |
+| `eta_secs` | `duration` | Time left at the current speed; empty while nothing downloads |
+| `free` | `bytes` | Free space where downloads go |
+| `accounts_failing` | `number` | Enabled accounts with wrong logins or expired premium |
+
+The endpoint takes any API token; holsdir has no read-only tokens, so keep the dashboard's config
+private.
+
 ## Development
 
 Everything builds and runs in Docker; the host only needs Docker and make.

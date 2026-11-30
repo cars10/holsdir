@@ -5,10 +5,15 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::api::error::ApiResult;
 use crate::api::state::AppState;
+use crate::db::accounts::AccountStatus;
+use crate::model::{ArchiveStatus, FileStatus, PackageView};
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(system))
+    OpenApiRouter::new()
+        .routes(routes!(system))
+        .routes(routes!(stats))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -129,6 +134,90 @@ async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
     })
 }
 
+/// A summary for dashboards. Counts leave out packages still in the link grabber, except
+/// `staged`, and finished packages.
+#[derive(Serialize, ToSchema, Default, Debug, PartialEq)]
+pub struct Stats {
+    /// The whole queue is paused.
+    pub paused: bool,
+    /// Bytes/s across all downloads.
+    pub speed: u64,
+    /// Files transferring now.
+    pub downloading: u32,
+    /// Files waiting for a slot, a retry or a hoster wait time. Paused files don't count.
+    pub queued: u32,
+    /// Failed or offline files.
+    pub failed: u32,
+    /// Packages not finished yet.
+    pub packages: u32,
+    /// Packages in the link grabber, waiting for confirmation.
+    pub staged: u32,
+    /// Archive sets extracting or waiting to.
+    pub extracting: u32,
+    /// Bytes still to download, for files whose size is known. Lags up to a few seconds.
+    pub bytes_left: u64,
+    /// Seconds until `bytes_left` is done at the current speed; null while nothing downloads.
+    pub eta_secs: Option<u64>,
+    /// Free bytes where downloads go; null if it can't be read.
+    pub free: Option<u64>,
+    /// Enabled accounts with wrong credentials or expired premium.
+    pub accounts_failing: u32,
+}
+
+fn count(packages: &[PackageView]) -> Stats {
+    let mut s = Stats::default();
+    for p in packages.iter().filter(|p| p.finished_at.is_none()) {
+        if p.staged {
+            s.staged += 1;
+            continue;
+        }
+        s.packages += 1;
+        for f in &p.files {
+            match f.status {
+                FileStatus::Downloading => s.downloading += 1,
+                FileStatus::Queued | FileStatus::Waiting => s.queued += 1,
+                FileStatus::Failed | FileStatus::Offline => s.failed += 1,
+                FileStatus::Paused | FileStatus::Done => {}
+            }
+            if matches!(
+                f.status,
+                FileStatus::Downloading | FileStatus::Queued | FileStatus::Waiting
+            ) {
+                s.bytes_left += f.size.map_or(0, |n| (n - f.bytes_done).max(0) as u64);
+            }
+        }
+        s.extracting += p
+            .archives
+            .iter()
+            .filter(|a| matches!(a.status, ArchiveStatus::Pending | ArchiveStatus::Extracting))
+            .count() as u32;
+    }
+    s
+}
+
+/// Download speed, queue and disk space at a glance, for dashboards like homepage.
+#[utoipa::path(get, path = "/stats", tag = "system",
+    responses((status = 200, body = Stats)))]
+async fn stats(State(state): State<AppState>) -> ApiResult<Json<Stats>> {
+    let e = &state.engine;
+    // shortcut: loads every package with its files per call, fine for a dashboard polling every
+    // few seconds; aggregate in SQL if huge histories make it slow.
+    let mut s = count(&e.packages().await?);
+    s.paused = e.settings().paused;
+    s.speed = e.speed();
+    s.eta_secs = (s.speed > 0).then(|| s.bytes_left / s.speed);
+    s.free = disk("downloads", &e.download_dir(), None).map(|d| d.free);
+    s.accounts_failing = e
+        .accounts()
+        .await?
+        .iter()
+        .filter(|a| {
+            a.enabled && matches!(a.status, AccountStatus::Invalid | AccountStatus::Expired)
+        })
+        .count() as u32;
+    Ok(Json(s))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +229,53 @@ mod tests {
 640 612 259:2 /home/u/holsdir/data /holsdir/data rw,relatime - ext4 /dev/nvme0n1p2 rw
 641 612 259:2 /srv/my\\040media /holsdir/my\\040media rw - ext4 /dev/nvme0n1p2 rw
 642 612 259:2 /srv/dl /holsdir/downloads rw - ext4 /dev/nvme0n1p2 rw";
+
+    fn package(finished: bool, staged: bool, files: &[(&str, Option<i64>, i64)]) -> PackageView {
+        let files: Vec<_> = files
+            .iter()
+            .map(|(status, size, done)| {
+                serde_json::json!({"id": "f", "package_id": "p", "url": "u", "hoster": "h",
+                    "name": "n", "size": size, "bytes_done": done, "status": status,
+                    "resumable": true, "retries": 0})
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({"id": "p", "name": "p", "dir_name": "p",
+            "priority": 0, "created_at": 0, "finished_at": finished.then_some(1), "staged": staged,
+            "folder_removed": false, "moves": [], "archives": [], "files": files}))
+        .unwrap()
+    }
+
+    #[test]
+    fn counts_only_active_packages() {
+        let s = count(&[
+            package(
+                false,
+                false,
+                &[
+                    ("downloading", Some(100), 40),
+                    ("queued", None, 0),
+                    ("waiting", Some(10), 0),
+                    ("paused", Some(1000), 0),
+                    ("failed", Some(1000), 0),
+                    ("done", Some(5), 5),
+                ],
+            ),
+            package(false, true, &[("queued", Some(1000), 0)]),
+            package(true, false, &[("offline", Some(1000), 0)]),
+        ]);
+        assert_eq!(
+            s,
+            Stats {
+                downloading: 1,
+                queued: 2,
+                failed: 1,
+                packages: 1,
+                staged: 1,
+                bytes_left: 70,
+                ..Stats::default()
+            }
+        );
+    }
 
     #[test]
     fn finds_the_closest_mount() {

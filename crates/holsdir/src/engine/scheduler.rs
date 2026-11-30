@@ -421,6 +421,9 @@ impl Scheduler {
                 verifying: r.transfer.verifying(),
             });
         }
+        self.e
+            .speed
+            .store(total as u64, std::sync::atomic::Ordering::Relaxed);
         if files.is_empty() {
             return;
         }

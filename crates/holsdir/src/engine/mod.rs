@@ -21,6 +21,7 @@ mod verify;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::Settings;
@@ -154,6 +155,8 @@ pub(crate) struct Inner {
     checking: Mutex<HashSet<String>>,
     /// Intakes still collecting links, for the snapshot.
     intakes: Mutex<HashMap<String, IntakeView>>,
+    /// Bytes/s across all downloads, as of the scheduler's last tick.
+    speed: AtomicU64,
 }
 
 impl Inner {
@@ -432,6 +435,7 @@ impl Engine {
             organize: organize::OrganizeState::default(),
             checking: Mutex::default(),
             intakes: Mutex::default(),
+            speed: AtomicU64::new(0),
         });
         tokio::spawn(scheduler::Scheduler::new(inner.clone()).run(rx));
         tokio::spawn(accounts::check_loop(Arc::downgrade(&inner)));
@@ -557,6 +561,11 @@ impl Engine {
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| EngineError::Invalid(format!("download folder {}: {e}", dir.display())))
+    }
+
+    /// Bytes/s across all downloads right now.
+    pub fn speed(&self) -> u64 {
+        self.inner.speed.load(Ordering::Relaxed)
     }
 
     /// Where finished downloads go right now.

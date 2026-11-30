@@ -560,6 +560,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download speed, queue and disk space at a glance, for dashboards like homepage. */
+        get: operations["stats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system": {
         parameters: {
             query?: never;
@@ -1289,6 +1306,69 @@ export interface components {
             password: string;
             /** @description The token printed to the server log on first start. */
             setup_token: string;
+        };
+        /**
+         * @description A summary for dashboards. Counts leave out packages still in the link grabber, except
+         *     `staged`, and finished packages.
+         */
+        Stats: {
+            /**
+             * Format: int32
+             * @description Enabled accounts with wrong credentials or expired premium.
+             */
+            accounts_failing: number;
+            /**
+             * Format: int64
+             * @description Bytes still to download, for files whose size is known. Lags up to a few seconds.
+             */
+            bytes_left: number;
+            /**
+             * Format: int32
+             * @description Files transferring now.
+             */
+            downloading: number;
+            /**
+             * Format: int64
+             * @description Seconds until `bytes_left` is done at the current speed; null while nothing downloads.
+             */
+            eta_secs?: number | null;
+            /**
+             * Format: int32
+             * @description Archive sets extracting or waiting to.
+             */
+            extracting: number;
+            /**
+             * Format: int32
+             * @description Failed or offline files.
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description Free bytes where downloads go; null if it can't be read.
+             */
+            free?: number | null;
+            /**
+             * Format: int32
+             * @description Packages not finished yet.
+             */
+            packages: number;
+            /** @description The whole queue is paused. */
+            paused: boolean;
+            /**
+             * Format: int32
+             * @description Files waiting for a slot, a retry or a hoster wait time. Paused files don't count.
+             */
+            queued: number;
+            /**
+             * Format: int64
+             * @description Bytes/s across all downloads.
+             */
+            speed: number;
+            /**
+             * Format: int32
+             * @description Packages in the link grabber, waiting for confirmation.
+             */
+            staged: number;
         };
         SystemInfo: {
             /**
@@ -2485,6 +2565,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    stats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Stats"];
                 };
             };
         };
