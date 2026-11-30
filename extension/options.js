@@ -2,7 +2,13 @@
 const input = document.getElementById('target')
 const status = document.getElementById('status')
 
-chrome.storage.local.get('target').then(({ target }) => (input.value = target ?? ''))
+chrome.storage.local.get('target').then(async ({ target }) => {
+  input.value = target ?? ''
+  // Firefox lets the user revoke site access in the add-on settings, which breaks forwarding.
+  if (target && !(await chrome.permissions.contains({ origins: ['<all_urls>'] }))) {
+    status.textContent = 'Site access was revoked: save again to grant it.'
+  }
+})
 
 document.getElementById('form').addEventListener('submit', async (e) => {
   e.preventDefault()
@@ -17,6 +23,12 @@ document.getElementById('form').addEventListener('submit', async (e) => {
       status.textContent = 'Not a valid address.'
       return
     }
+  }
+  // Firefox treats host_permissions as optional: without them the redirect and the injected
+  // script silently do nothing. Requested first, while the click still counts as user input.
+  if (base && !(await chrome.permissions.request({ origins: ['<all_urls>'] }))) {
+    status.textContent = 'Needs access to all sites to catch Click\'n\'Load.'
+    return
   }
   await chrome.declarativeNetRequest.updateDynamicRules({
     removeRuleIds: [1, 2],
