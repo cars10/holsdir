@@ -539,6 +539,8 @@ async fn each_archive_is_organized_while_the_rest_downloads() {
     let settings = Settings {
         organize: true,
         media_dir: Some(media.display().to_string()),
+        // A fixed, readable path; the defaults are covered by organize::tests.
+        movie_template: "Movies/{title} ({year})/{title} ({year})".into(),
         ..env.engine.settings()
     };
     env.engine.update_settings(settings).await.unwrap();

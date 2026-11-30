@@ -22,16 +22,16 @@ pub struct Settings {
     pub progress_interval_ms: u64,
     /// Confirm added links right away instead of staging them for review.
     pub auto_confirm: bool,
-    /// Absolute path for downloads; None = `downloads` in the data folder.
+    /// Absolute path for downloads; None = `/holsdir/downloads`.
     pub download_dir: Option<String>,
     /// Extract archives automatically once all their parts are downloaded.
     pub extract: bool,
     /// Absolute path; archives are extracted to `<extract_dir>/<package dir>`.
-    /// None = next to the downloaded files.
+    /// None = into the package folder.
     pub extract_dir: Option<String>,
     /// Move finished downloads into the media library (per package overridable).
     pub organize: bool,
-    /// Absolute path the templates are relative to.
+    /// Absolute path the templates are relative to; the image creates `/holsdir/media`.
     pub media_dir: Option<String>,
     /// Naming templates (see `engine::organize::template`); relative to `media_dir`
     /// unless they start with `/`. The file extension is appended.
@@ -132,10 +132,17 @@ impl Default for Settings {
             download_dir: None,
             extract_dir: None,
             organize: false,
-            media_dir: None,
-            movie_template: "Movies/{title} ({year})/{title} ({year})".into(),
-            series_template: "Series/{show}/Season {season:02}/{show} - {sxe}{ - episode_title}"
-                .into(),
+            media_dir: Some("/holsdir/media".into()),
+            // Release-style file names with the quality, so different versions can sit side by
+            // side; empty values leave no trace. Movies have no folder of their own.
+            movie_template:
+                "Movies/{title.dots}.{year}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}"
+                    .into(),
+            series_template: concat!(
+                "Series/{show}/S{season:02}/",
+                "{show.dots}.{sxe}{.episode_title.dots}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}"
+            )
+            .into(),
             unsorted_template: "Unsorted/{filename}".into(),
             organize_language: None,
             tmdb_api_key: None,

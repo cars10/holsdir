@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use crate::{
     AccountInfo, Credentials, Ctx, DirectLink, FileInfo, HostError, HostResult, Hoster, Limits,
-    ServiceInfo, ServiceKind,
+    ServiceInfo,
 };
 
 pub struct Direct;
@@ -15,7 +15,7 @@ impl Hoster for Direct {
         ServiceInfo {
             id: "direct",
             name: "Direct HTTP",
-            kind: ServiceKind::Hoster,
+            site: None,
             login_label: None,
             secret_label: "",
             secret_help: None,

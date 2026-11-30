@@ -1,8 +1,8 @@
-//! Picks how a file gets downloaded: premium account, then debrid, then free mode, and
+//! Picks how a file gets downloaded: premium account, then free mode, and
 //! updates account state from what the hoster says.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use crate::db::accounts::{self as acc, Account};
 use crate::db::packages as db;
@@ -12,20 +12,11 @@ use holsdir_hosters::{Credentials, DirectLink, HostError, Limits};
 use crate::engine::Inner;
 use crate::engine::error::DlError;
 
-/// Debrid host lists are refreshed this often.
-const DOMAINS_TTL: i64 = 6 * 3600;
 /// Wait used when every account route failed for account reasons.
 const NO_ACCOUNT_WAIT: u64 = 15 * 60;
 
-/// (fetched at, supported domains)
-type CachedDomains = (i64, Arc<Vec<String>>);
-
 #[derive(Default)]
 pub(crate) struct RouterState {
-    /// Debrid service id -> (fetched at, supported domains).
-    domains: Mutex<HashMap<String, CachedDomains>>,
-    /// (debrid account id, hoster id) -> until: that debrid can't serve that hoster right now.
-    debrid_cooldown: Mutex<HashMap<(String, String), i64>>,
     /// Hoster id -> until: free mode is IP-blocked.
     free_blocked: Mutex<HashMap<String, i64>>,
 }
@@ -46,19 +37,16 @@ fn now() -> i64 {
     crate::db::now()
 }
 
-/// Whether some account (premium or debrid) could serve this hoster, for parallel limits.
-pub(crate) fn has_account_route(e: &Inner, accounts: &[Account], hoster: &str) -> bool {
-    accounts
-        .iter()
-        .filter(|a| a.usable())
-        .any(|a| a.service == hoster || e.registry.debrid(&a.service).is_some())
+/// Whether some premium account could serve this hoster, for parallel limits.
+pub(crate) fn has_account_route(accounts: &[Account], hoster: &str) -> bool {
+    accounts.iter().any(|a| a.usable() && a.service == hoster)
 }
 
 /// The hoster's limits for the route the scheduler will most likely take.
 pub(crate) fn hoster_limits(e: &Inner, accounts: &[Account], hoster: &str) -> Limits {
     e.registry
         .hoster(hoster)
-        .map(|h| h.limits(has_account_route(e, accounts, hoster)))
+        .map(|h| h.limits(has_account_route(accounts, hoster)))
         .unwrap_or_default()
 }
 
@@ -78,32 +66,6 @@ async fn credentials(e: &Inner, a: &Account) -> Option<Credentials> {
     }
 }
 
-async fn debrid_supports(e: &Inner, a: &Account, creds: &Credentials, domain: &str) -> bool {
-    let Some(debrid) = e.registry.debrid(&a.service) else {
-        return false;
-    };
-    let cached = e.router.domains.lock().unwrap().get(&a.service).cloned();
-    let domains = match cached {
-        Some((at, d)) if now() - at < DOMAINS_TTL => d,
-        _ => match debrid.supported_domains(&e.ctx, creds).await {
-            Ok(d) => {
-                let d = Arc::new(d);
-                e.router
-                    .domains
-                    .lock()
-                    .unwrap()
-                    .insert(a.service.clone(), (now(), d.clone()));
-                d
-            }
-            Err(err) => {
-                tracing::warn!(service = %a.service, "fetching supported hosts: {err}");
-                return false;
-            }
-        },
-    };
-    domains.iter().any(|d| d == domain)
-}
-
 /// Resolves a direct link for the file, trying routes until one works.
 pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlError> {
     let hoster = e
@@ -112,7 +74,6 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
         .or_else(|| e.registry.hoster_for(&file.url))
         .ok_or_else(|| DlError::Fatal("no plugin for this host".into()))?;
     let hoster_id = hoster.info().id.to_string();
-    let domain = holsdir_hosters::domain_of(&file.url).unwrap_or_default();
     let password = db::package_password(&e.db, &file.package_id).await?;
     let remaining = file.size.map(|s| s - file.bytes_done);
 
@@ -131,23 +92,7 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
                 .zip(remaining)
                 .is_none_or(|(left, need)| left >= need)
         });
-    let debrid = accounts
-        .iter()
-        .filter(|a| e.registry.debrid(&a.service).is_some())
-        .filter(|a| {
-            e.router
-                .debrid_cooldown
-                .lock()
-                .unwrap()
-                .get(&(a.id.clone(), hoster_id.clone()))
-                .is_none_or(|&t| t <= now())
-        });
-    let mut routes: Vec<Route> = premium
-        .into_iter()
-        .chain(debrid)
-        .cloned()
-        .map(Route::Account)
-        .collect();
+    let mut routes: Vec<Route> = premium.into_iter().cloned().map(Route::Account).collect();
     let free_block = e
         .router
         .free_blocked
@@ -174,24 +119,12 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
                 let Some(creds) = credentials(e, a).await else {
                     continue;
                 };
-                if let Some(debrid) = e.registry.debrid(&a.service) {
-                    if !debrid_supports(e, a, &creds, &domain).await {
-                        continue;
-                    }
-                    (
-                        Some(a),
-                        debrid
-                            .resolve(&e.ctx, &file.url, &creds, password.as_deref())
-                            .await,
-                    )
-                } else {
-                    (
-                        Some(a),
-                        hoster
-                            .resolve(&e.ctx, &file.url, Some(&creds), password.as_deref())
-                            .await,
-                    )
-                }
+                (
+                    Some(a),
+                    hoster
+                        .resolve(&e.ctx, &file.url, Some(&creds), password.as_deref())
+                        .await,
+                )
             }
         };
         let label = account
@@ -209,7 +142,6 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
             Err(err) => err,
         };
         tracing::info!(file = file.id, route = %label, "route failed: {err}");
-        let is_debrid = account.is_some_and(|a| e.registry.debrid(&a.service).is_some());
         match (&err, account) {
             (HostError::AuthFailed(msg), Some(a)) => {
                 acc::set_invalid(&e.db, &a.id, msg).await?;
@@ -233,18 +165,6 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
                 account_trouble = true;
             }
             (HostError::PremiumRequired, Some(_)) => account_trouble = true,
-            (HostError::HosterDown { secs, .. }, Some(a)) if is_debrid => {
-                e.router
-                    .debrid_cooldown
-                    .lock()
-                    .unwrap()
-                    .insert((a.id.clone(), hoster_id.clone()), now() + *secs as i64);
-            }
-            // A debrid that can't handle this particular file shouldn't stop other routes.
-            (
-                HostError::Temporary(_) | HostError::Network(_) | HostError::PluginBroken(_),
-                Some(_),
-            ) if is_debrid => {}
             (HostError::IpBlocked { secs }, None) => {
                 e.router
                     .free_blocked
@@ -281,7 +201,7 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
         Some(err) => err.into(),
         None if hoster.info().supports_free => DlError::Fatal("no route available".into()),
         None => DlError::Fatal(format!(
-            "{} needs a premium or debrid account (free mode requires a captcha)",
+            "{} needs a premium account (free mode requires a captcha)",
             hoster.info().name
         )),
     })
@@ -292,7 +212,7 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
 pub(crate) fn account_error(err: &str) -> bool {
     const MARKERS: [&str; 7] = [
         "account traffic",
-        "premium or debrid account",
+        "add a premium account",
         "needs a premium account",
         "no usable account",
         "login failed:",
@@ -325,7 +245,7 @@ impl From<HostError> for DlError {
             },
             HostError::PremiumRequired => Self::Fatal("this file needs a premium account".into()),
             HostError::CaptchaRequired => {
-                Self::Fatal("free mode needs a captcha; add a premium or debrid account".into())
+                Self::Fatal("free mode needs a captcha; add a premium account".into())
             }
             HostError::PasswordRequired => {
                 Self::Fatal("file password missing or wrong (set it on the package)".into())
@@ -366,7 +286,7 @@ mod tests {
             "waiting for account traffic: not enough left for this file"
         ));
         assert!(account_error(
-            "DDownload needs a premium or debrid account (free mode requires a captcha)"
+            "DDownload needs a premium account (free mode requires a captcha)"
         ));
     }
 }

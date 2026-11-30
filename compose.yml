@@ -16,9 +16,9 @@ services:
       - .:/app
       - cargo-registry:/usr/local/cargo/registry
       - target:/target
-      - ./data:/data
-      - ./downloads:/opt/downloads
-      - ./media:/opt/media
+      - ./data:/holsdir/data
+      - ./downloads:/holsdir/downloads
+      - ./media:/holsdir/media
 
   web:
     build:

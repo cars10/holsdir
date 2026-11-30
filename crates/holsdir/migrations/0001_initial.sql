@@ -10,7 +10,9 @@ CREATE TABLE settings (
 CREATE TABLE admin (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
     password_hash TEXT    NOT NULL,
-    updated_at    INTEGER NOT NULL
+    updated_at    INTEGER NOT NULL,
+    -- The setup wizard step the admin last opened; NULL once finished or skipped.
+    onboarding    TEXT
 );
 
 -- Web UI sessions. Only a SHA-256 of the cookie value is stored.
@@ -30,15 +32,28 @@ CREATE TABLE api_tokens (
 );
 
 CREATE TABLE packages (
-    id          TEXT    PRIMARY KEY,
-    name        TEXT    NOT NULL,
-    dir_name    TEXT    NOT NULL UNIQUE,
-    priority    INTEGER NOT NULL DEFAULT 0,
-    password    TEXT,
+    id              TEXT    PRIMARY KEY,
+    name            TEXT    NOT NULL,
+    dir_name        TEXT    NOT NULL UNIQUE,
+    priority        INTEGER NOT NULL DEFAULT 0,
+    password        TEXT,
     -- Staged packages wait in the link grabber until confirmed.
-    staged      INTEGER NOT NULL DEFAULT 0,
-    created_at  INTEGER NOT NULL,
-    finished_at INTEGER
+    staged          INTEGER NOT NULL DEFAULT 0,
+    -- Per-package overrides of the global settings; NULL = follow the setting.
+    extract         INTEGER,
+    organize        INTEGER,
+    -- NULL (not organized) | pending | running | done | partial | failed
+    organize_status TEXT,
+    organize_note   TEXT,
+    -- What happened to the package, kept for the UI: where it was downloaded and extracted to.
+    download_path   TEXT,
+    -- The separate extraction folder holsdir claimed for the package. Recorded so it stays found
+    -- when the package folder gets another name on finishing.
+    extract_path    TEXT,
+    -- The package folder was deleted after organizing.
+    folder_removed  INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    finished_at     INTEGER
 );
 
 CREATE TABLE files (
@@ -88,5 +103,57 @@ CREATE TABLE accounts (
     traffic_left      INTEGER,
     checked_at        INTEGER,
     unavailable_until INTEGER,
+    -- What a hoster plugin keeps for an account between restarts (e.g. an API token), encrypted
+    -- like the secret. Cleared when the credentials change.
+    plugin_state_enc  BLOB,
     created_at        INTEGER NOT NULL
 );
+
+-- Archive sets found in packages (also nested ones found after extracting).
+CREATE TABLE archive_sets (
+    id              TEXT    PRIMARY KEY,
+    package_id      TEXT    NOT NULL REFERENCES packages (id) ON DELETE CASCADE,
+    -- Path of the first part, relative to the package directory.
+    first_part      TEXT    NOT NULL,
+    -- JSON array of all part paths (relative).
+    parts           TEXT    NOT NULL,
+    -- 0 = downloaded archive, 1+ = found inside an extracted archive.
+    depth           INTEGER NOT NULL DEFAULT 0,
+    -- pending | extracting | done | failed | needs_password
+    status          TEXT    NOT NULL DEFAULT 'pending',
+    error           TEXT,
+    extracted_to    TEXT,
+    extracted_bytes INTEGER,
+    extracted_files INTEGER,
+    created_at      INTEGER NOT NULL,
+    finished_at     INTEGER,
+    UNIQUE (package_id, first_part)
+);
+
+-- Global archive password list; successful ones move up.
+CREATE TABLE passwords (
+    value           TEXT    PRIMARY KEY,
+    hits            INTEGER NOT NULL DEFAULT 0,
+    last_success_at INTEGER,
+    created_at      INTEGER NOT NULL
+);
+
+-- Per-package log (engine events and hook output).
+CREATE TABLE package_log (
+    package_id TEXT    REFERENCES packages (id) ON DELETE CASCADE,
+    ts         INTEGER NOT NULL,
+    level      TEXT    NOT NULL,
+    message    TEXT    NOT NULL
+);
+CREATE INDEX package_log_package ON package_log (package_id, ts);
+
+-- Files moved by organizing.
+CREATE TABLE package_moves (
+    package_id TEXT    NOT NULL REFERENCES packages (id) ON DELETE CASCADE,
+    source     TEXT    NOT NULL,
+    target     TEXT    NOT NULL,
+    size       INTEGER,
+    unsorted   INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX package_moves_package ON package_moves (package_id);

@@ -138,7 +138,14 @@ pub struct AuthStatus {
     /// True until the admin password has been set.
     pub setup_required: bool,
     pub authenticated: bool,
+    /// The setup wizard step to resume (see `ONBOARDING_STEPS`); null once it is finished or
+    /// skipped, and always null when not authenticated.
+    pub onboarding: Option<String>,
 }
+
+/// Steps of the setup wizard after the password, in order.
+pub const ONBOARDING_STEPS: [&str; 5] =
+    ["accounts", "downloads", "extraction", "organize", "summary"];
 
 /// Current authentication state of the caller.
 #[utoipa::path(get, path = "/auth/status", tag = "auth",
@@ -146,9 +153,14 @@ pub struct AuthStatus {
 async fn status(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Json<AuthStatus>> {
     let setup_required = state.setup_token.lock().unwrap().is_some();
     let authenticated = authenticate(&state, &headers, &Method::GET).await.is_ok();
+    let onboarding = match authenticated {
+        true => db::onboarding(&state.db).await?,
+        false => None,
+    };
     Ok(Json(AuthStatus {
         setup_required,
         authenticated,
+        onboarding,
     }))
 }
 
@@ -189,6 +201,7 @@ async fn setup(
         return Err(ApiError::Conflict("setup already done".into()));
     }
     db::set_admin_password_hash(&state.db, &hash).await?;
+    db::set_onboarding(&state.db, Some(ONBOARDING_STEPS[0])).await?;
     tracing::info!("admin password set");
     Ok(start_session(&state).await?.into_response())
 }

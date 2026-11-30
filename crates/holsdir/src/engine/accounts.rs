@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::db::accounts::{self as acc, Account, AccountStatus, AccountUpdate, CheckResult};
 use crate::events::Event;
 use crate::model::LogLevel;
-use holsdir_hosters::{AccountInfo, HostError, ServiceKind};
+use holsdir_hosters::{AccountInfo, HostError};
 use serde::Deserialize;
 use utoipa::ToSchema;
 
@@ -177,28 +177,9 @@ async fn login(e: &Inner, id: &str) -> sqlx::Result<()> {
     if let Some(h) = &hoster {
         h.restore_state(id, saved.as_deref());
     }
-    let kind = e
-        .registry
-        .services()
-        .into_iter()
-        .find(|s| s.id == a.service)
-        .map(|s| s.kind);
     let fut = async {
-        match kind {
-            Some(ServiceKind::Debrid) => {
-                e.registry
-                    .debrid(&a.service)
-                    .unwrap()
-                    .account_info(&e.ctx, &creds)
-                    .await
-            }
-            Some(ServiceKind::Hoster) => {
-                e.registry
-                    .hoster(&a.service)
-                    .unwrap()
-                    .account_info(&e.ctx, &creds)
-                    .await
-            }
+        match &hoster {
+            Some(h) => h.account_info(&e.ctx, &creds).await,
             None => Err(HostError::PluginBroken(format!(
                 "no plugin for {}",
                 a.service
@@ -258,17 +239,16 @@ async fn login(e: &Inner, id: &str) -> sqlx::Result<()> {
         (None, _) => false,
     };
     if status == AccountStatus::Ok && (a.status != AccountStatus::Ok || more_traffic) {
-        retry_account_failures(e, &a.service, kind == Some(ServiceKind::Debrid)).await?;
+        retry_account_failures(e, &a.service).await?;
     }
     Ok(())
 }
 
 /// An account works (again): restarts files that failed or wait because no account worked.
-/// A debrid account may serve any hoster, so it restarts them all; extra ones just fail again.
-async fn retry_account_failures(e: &Inner, service: &str, debrid: bool) -> sqlx::Result<()> {
+async fn retry_account_failures(e: &Inner, service: &str) -> sqlx::Result<()> {
     let mut n = 0;
     for f in crate::db::packages::failed_or_waiting_files(&e.db).await? {
-        if (debrid || f.hoster == service)
+        if f.hoster == service
             && f.error
                 .as_deref()
                 .is_some_and(crate::engine::router::account_error)
@@ -321,9 +301,7 @@ pub(crate) async fn check_loop(engine: Weak<Inner>) {
             .unwrap_or_default()
             .into_iter()
             .filter(|a| {
-                let needed = a.status == AccountStatus::Unavailable
-                    || blocked.contains(&a.service)
-                    || (!blocked.is_empty() && e.registry.debrid(&a.service).is_some());
+                let needed = a.status == AccountStatus::Unavailable || blocked.contains(&a.service);
                 let max_age = if needed {
                     RECHECK_BLOCKED
                 } else {

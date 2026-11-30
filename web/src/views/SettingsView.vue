@@ -10,10 +10,10 @@ import HooksCard from '../components/HooksCard.vue'
 import LogsView from './LogsView.vue'
 import LimitsCard from '../components/LimitsCard.vue'
 import OrganizeCard from '../components/OrganizeCard.vue'
+import SystemOverview from '../components/SystemOverview.vue'
 
 const { busy, run } = useBusy()
 const tokens = ref<Schemas['ApiToken'][]>([])
-const version = ref<string | null>(null)
 const name = ref('')
 const created = ref<string | null>(null)
 const error = ref<string | null>(null)
@@ -55,14 +55,12 @@ const sections = [
   { key: 'hooks', label: 'Hooks' },
   { key: 'tokens', label: 'API tokens' },
   { key: 'logs', label: 'Logs' },
+  { key: 'system', label: 'System' },
 ] as const
 const route = useRoute()
 const section = computed(() => sections.find((x) => x.key === route.params.section)?.key ?? sections[0].key)
 
-onMounted(async () => {
-  load()
-  version.value = (await api.GET('/api/v1/system')).data?.version ?? null
-})
+onMounted(load)
 </script>
 
 <template>
@@ -78,16 +76,19 @@ onMounted(async () => {
       >
         {{ x.label }}
       </RouterLink>
-      <p v-if="version" class="num mt-4 hidden px-3 text-xs text-faint lg:block">holsdir {{ version }}</p>
     </nav>
 
     <div class="min-w-0">
       <LimitsCard v-if="section === 'downloads'" />
-      <div v-if="section === 'accounts'" class="flex flex-col gap-8"><AccountsView /></div>
+      <AccountsView v-if="section === 'accounts'" />
       <ExtractionCard v-if="section === 'extraction'" />
       <OrganizeCard v-if="section === 'organize'" />
       <HooksCard v-if="section === 'hooks'" />
       <LogsView v-if="section === 'logs'" />
+      <template v-if="section === 'system'">
+        <SystemOverview />
+        <p class="mt-3 text-xs text-faint">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+      </template>
       <div v-if="section === 'tokens'" class="card">
         <div class="px-5 pt-5 font-semibold">API tokens</div>
         <p class="px-5 pt-1 text-muted">
@@ -121,5 +122,4 @@ onMounted(async () => {
       </div>
     </div>
   </div>
-  <p v-if="version" class="num text-xs text-faint lg:hidden">holsdir {{ version }}</p>
 </template>

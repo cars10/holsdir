@@ -19,7 +19,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(check_account))
 }
 
-/// Supported hosters and debrid services, with what their account fields mean.
+/// Supported hosters, with what their account fields mean.
 #[utoipa::path(get, path = "/services", tag = "accounts", responses((status = 200, body = Vec<ServiceInfo>)))]
 async fn services(State(state): State<AppState>) -> Json<Vec<ServiceInfo>> {
     Json(

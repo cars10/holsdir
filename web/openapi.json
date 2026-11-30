@@ -1321,7 +1321,7 @@
         "tags": [
           "accounts"
         ],
-        "summary": "Supported hosters and debrid services, with what their account fields mean.",
+        "summary": "Supported hosters, with what their account fields mean.",
         "operationId": "services",
         "responses": {
           "200": {
@@ -1392,6 +1392,48 @@
                 }
               }
             }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/settings/onboarding": {
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Records the setup wizard step the admin is on, or ends the wizard. Not available with an\nAPI token.",
+        "operationId": "set_onboarding",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OnboardingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Saved"
           },
           "400": {
             "content": {
@@ -1901,6 +1943,13 @@
           "authenticated": {
             "type": "boolean"
           },
+          "onboarding": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The setup wizard step to resume (see `ONBOARDING_STEPS`); null once it is finished or\nskipped, and always null when not authenticated."
+          },
           "setup_required": {
             "type": "boolean",
             "description": "True until the admin password has been set."
@@ -1951,7 +2000,8 @@
           "role",
           "path",
           "free",
-          "total"
+          "total",
+          "writable"
         ],
         "properties": {
           "free": {
@@ -1960,17 +2010,28 @@
             "description": "Bytes available to holsdir.",
             "minimum": 0
           },
+          "mounted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether a volume is mounted at or above the folder. False means the files end up in the\ncontainer itself and are lost when it is recreated. Null if the mounts can't be read."
+          },
           "path": {
             "type": "string"
           },
           "role": {
             "type": "string",
-            "description": "\"downloads\", \"extract\" or \"media\"."
+            "description": "\"data\", \"downloads\", \"extract\" or \"media\"."
           },
           "total": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "writable": {
+            "type": "boolean",
+            "description": "holsdir can write there (or create it, if it doesn't exist yet)."
           }
         }
       },
@@ -2658,6 +2719,18 @@
           }
         }
       },
+      "OnboardingRequest": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The wizard step to resume at; null finishes or skips the wizard for good."
+          }
+        }
+      },
       "OrganizeStatus": {
         "type": "string",
         "enum": [
@@ -2954,16 +3027,12 @@
         "required": [
           "id",
           "name",
-          "kind",
           "secret_label",
           "supports_free"
         ],
         "properties": {
           "id": {
             "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/ServiceKind"
           },
           "login_label": {
             "type": [
@@ -2985,17 +3054,17 @@
           "secret_label": {
             "type": "string"
           },
+          "site": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Home page, for the icon in the UI; `None` for catch-all plugins."
+          },
           "supports_free": {
             "type": "boolean"
           }
         }
-      },
-      "ServiceKind": {
-        "type": "string",
-        "enum": [
-          "hoster",
-          "debrid"
-        ]
       },
       "Settings": {
         "type": "object",
@@ -3010,7 +3079,7 @@
               "string",
               "null"
             ],
-            "description": "Absolute path for downloads; None = `downloads` in the data folder.",
+            "description": "Absolute path for downloads; None = `/holsdir/downloads`.",
             "default": null
           },
           "extract": {
@@ -3028,7 +3097,7 @@
               "string",
               "null"
             ],
-            "description": "Absolute path; archives are extracted to `<extract_dir>/<package dir>`.\nNone = next to the downloaded files.",
+            "description": "Absolute path; archives are extracted to `<extract_dir>/<package dir>`.\nNone = into the package folder.",
             "default": null
           },
           "extract_max_depth": {
@@ -3107,13 +3176,13 @@
               "string",
               "null"
             ],
-            "description": "Absolute path the templates are relative to.",
-            "default": null
+            "description": "Absolute path the templates are relative to; the image creates `/holsdir/media`.",
+            "default": "/holsdir/media"
           },
           "movie_template": {
             "type": "string",
             "description": "Naming templates (see `engine::organize::template`); relative to `media_dir`\nunless they start with `/`. The file extension is appended.",
-            "default": "Movies/{title} ({year})/{title} ({year})"
+            "default": "Movies/{title.dots}.{year}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}"
           },
           "organize": {
             "type": "boolean",
@@ -3142,7 +3211,7 @@
           },
           "series_template": {
             "type": "string",
-            "default": "Series/{show}/Season {season:02}/{show} - {sxe}{ - episode_title}"
+            "default": "Series/{show}/S{season:02}/{show.dots}.{sxe}{.episode_title.dots}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}"
           },
           "speed_limit_kib": {
             "type": "integer",
@@ -3180,7 +3249,7 @@
               "string",
               "null"
             ],
-            "description": "Null resets to `downloads` in the data folder."
+            "description": "Null resets to `/holsdir/downloads`."
           },
           "extract": {
             "type": [
@@ -3203,7 +3272,7 @@
               "string",
               "null"
             ],
-            "description": "Null resets to extracting next to the downloads."
+            "description": "Null resets to extracting into the package folder."
           },
           "extract_max_depth": {
             "type": [
@@ -3390,7 +3459,7 @@
             "items": {
               "$ref": "#/components/schemas/Disk"
             },
-            "description": "Free space where downloads, extracted files (if set apart) and the media library go."
+            "description": "Free space where the database, downloads, extracted files (if set apart) and the media\nlibrary go."
           },
           "download_dir": {
             "type": "string",

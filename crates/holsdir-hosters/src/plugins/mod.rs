@@ -20,7 +20,6 @@ pub fn registry() -> Registry {
             Arc::new(Direct),
         ],
         crawlers: vec![onefichier],
-        debrids: vec![],
     }
 }
 

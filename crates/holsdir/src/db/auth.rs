@@ -24,6 +24,24 @@ pub async fn set_admin_password_hash(db: &SqlitePool, hash: &str) -> sqlx::Resul
     Ok(())
 }
 
+/// The setup wizard step to resume, None once it is finished or skipped.
+pub async fn onboarding(db: &SqlitePool) -> sqlx::Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar::<_, Option<String>>("SELECT onboarding FROM admin WHERE id = 1")
+            .fetch_optional(db)
+            .await?
+            .flatten(),
+    )
+}
+
+pub async fn set_onboarding(db: &SqlitePool, step: Option<&str>) -> sqlx::Result<()> {
+    sqlx::query("UPDATE admin SET onboarding = ? WHERE id = 1")
+        .bind(step)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn create_session(db: &SqlitePool, token_hash: &str, ttl_secs: i64) -> sqlx::Result<()> {
     let now = now();
     sqlx::query("INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (?, ?, ?)")

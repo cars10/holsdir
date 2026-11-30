@@ -1,4 +1,4 @@
-//! Hoster and debrid accounts. Secrets are stored encrypted (see `vault`).
+//! Hoster accounts. Secrets are stored encrypted (see `vault`).
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;

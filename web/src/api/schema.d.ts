@@ -515,7 +515,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Supported hosters and debrid services, with what their account fields mean. */
+        /** Supported hosters, with what their account fields mean. */
         get: operations["services"];
         put?: never;
         post?: never;
@@ -541,6 +541,26 @@ export interface paths {
         head?: never;
         /** Updates any subset of settings. Changes apply immediately. Not available with an API token. */
         patch: operations["patch_settings"];
+        trace?: never;
+    };
+    "/api/v1/settings/onboarding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Records the setup wizard step the admin is on, or ends the wizard. Not available with an
+         *     API token.
+         */
+        put: operations["set_onboarding"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/system": {
@@ -733,6 +753,11 @@ export interface components {
         };
         AuthStatus: {
             authenticated: boolean;
+            /**
+             * @description The setup wizard step to resume (see `ONBOARDING_STEPS`); null once it is finished or
+             *     skipped, and always null when not authenticated.
+             */
+            onboarding?: string | null;
             /** @description True until the admin password has been set. */
             setup_required: boolean;
         };
@@ -751,11 +776,18 @@ export interface components {
              * @description Bytes available to holsdir.
              */
             free: number;
+            /**
+             * @description Whether a volume is mounted at or above the folder. False means the files end up in the
+             *     container itself and are lost when it is recreated. Null if the mounts can't be read.
+             */
+            mounted?: boolean | null;
             path: string;
-            /** @description "downloads", "extract" or "media". */
+            /** @description "data", "downloads", "extract" or "media". */
             role: string;
             /** Format: int64 */
             total: number;
+            /** @description holsdir can write there (or create it, if it doesn't exist yet). */
+            writable: boolean;
         };
         ErrorBody: {
             error: string;
@@ -962,6 +994,10 @@ export interface components {
             /** @description Not recognised; moved with the unsorted template. */
             unsorted: boolean;
         };
+        OnboardingRequest: {
+            /** @description The wizard step to resume at; null finishes or skips the wizard for good. */
+            step?: string | null;
+        };
         /** @enum {string} */
         OrganizeStatus: "pending" | "running" | "done" | "partial" | "failed";
         PackageView: {
@@ -1048,17 +1084,16 @@ export interface components {
         /** @description Describes a service for the UI: what the account fields mean, what is supported. */
         ServiceInfo: {
             id: string;
-            kind: components["schemas"]["ServiceKind"];
             /** @description Label for the login field; `None` = not used. */
             login_label?: string | null;
             name: string;
             /** @description Where users find the secret (API key pages etc.). */
             secret_help?: string | null;
             secret_label: string;
+            /** @description Home page, for the icon in the UI; `None` for catch-all plugins. */
+            site?: string | null;
             supports_free: boolean;
         };
-        /** @enum {string} */
-        ServiceKind: "hoster" | "debrid";
         Settings: {
             /**
              * @description Confirm added links right away instead of staging them for review.
@@ -1066,7 +1101,7 @@ export interface components {
              */
             auto_confirm: boolean;
             /**
-             * @description Absolute path for downloads; None = `downloads` in the data folder.
+             * @description Absolute path for downloads; None = `/holsdir/downloads`.
              * @default null
              */
             download_dir: string | null;
@@ -1082,7 +1117,7 @@ export interface components {
             extract_cleanup: components["schemas"]["Cleanup"];
             /**
              * @description Absolute path; archives are extracted to `<extract_dir>/<package dir>`.
-             *     None = next to the downloaded files.
+             *     None = into the package folder.
              * @default null
              */
             extract_dir: string | null;
@@ -1146,14 +1181,14 @@ export interface components {
              */
             max_retries: number;
             /**
-             * @description Absolute path the templates are relative to.
-             * @default null
+             * @description Absolute path the templates are relative to; the image creates `/holsdir/media`.
+             * @default /holsdir/media
              */
             media_dir: string | null;
             /**
              * @description Naming templates (see `engine::organize::template`); relative to `media_dir`
              *     unless they start with `/`. The file extension is appended.
-             * @default Movies/{title} ({year})/{title} ({year})
+             * @default Movies/{title.dots}.{year}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots}
              */
             movie_template: string;
             /**
@@ -1177,7 +1212,7 @@ export interface components {
              * @default 1000
              */
             progress_interval_ms: number;
-            /** @default Series/{show}/Season {season:02}/{show} - {sxe}{ - episode_title} */
+            /** @default Series/{show}/S{season:02}/{show.dots}.{sxe}{.episode_title.dots}{.resolution}{.hdr}{.source}{.vcodec}{.audio.dots} */
             series_template: string;
             /**
              * Format: int64
@@ -1200,11 +1235,11 @@ export interface components {
          */
         SettingsPatch: {
             auto_confirm?: boolean | null;
-            /** @description Null resets to `downloads` in the data folder. */
+            /** @description Null resets to `/holsdir/downloads`. */
             download_dir?: string | null;
             extract?: boolean | null;
             extract_cleanup?: components["schemas"]["Cleanup"] | null;
-            /** @description Null resets to extracting next to the downloads. */
+            /** @description Null resets to extracting into the package folder. */
             extract_dir?: string | null;
             /** Format: int32 */
             extract_max_depth?: number | null;
@@ -1247,7 +1282,10 @@ export interface components {
             setup_token: string;
         };
         SystemInfo: {
-            /** @description Free space where downloads, extracted files (if set apart) and the media library go. */
+            /**
+             * @description Free space where the database, downloads, extracted files (if set apart) and the media
+             *     library go.
+             */
             disks: components["schemas"]["Disk"][];
             /** @description Where finished downloads go (the setting, or its default). */
             download_dir: string;
@@ -2385,6 +2423,44 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Settings"];
                 };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    set_onboarding: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OnboardingRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: {
                 headers: {

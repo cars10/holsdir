@@ -20,7 +20,7 @@ use regex::Regex;
 use super::{cookies, location};
 use crate::{
     AccountInfo, Credentials, Ctx, DirectLink, FileInfo, HostError, HostResult, Hoster, Limits,
-    ServiceInfo, ServiceKind, html,
+    ServiceInfo, html,
 };
 
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
@@ -509,7 +509,7 @@ impl Hoster for Ddownload {
         ServiceInfo {
             id: "ddownload",
             name: "DDownload",
-            kind: ServiceKind::Hoster,
+            site: Some("https://ddownload.com"),
             login_label: Some("Username"),
             secret_label: "Password",
             secret_help: None,

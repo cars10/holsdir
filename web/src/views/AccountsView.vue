@@ -86,68 +86,72 @@ function detail(a: Account) {
 </script>
 
 <template>
+  <!-- Same card layout as the other settings; the setup wizard puts its buttons in `actions`. -->
   <div class="card">
-    <div class="card-head">Accounts</div>
+    <div class="px-5 pt-5 font-semibold">Accounts</div>
+    <p class="px-5 pt-1 pb-5 text-muted">Optional. Premium accounts are used before free mode.</p>
     <template v-for="a in live.accountList" :key="a.id">
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-5 py-3" :class="a.enabled ? '' : 'opacity-70'">
-      <div class="min-w-0 flex-1 basis-full sm:basis-0">
-        <div class="flex items-center gap-2">
-          <span class="shrink-0 font-semibold">{{ nameOf(a.service) }}</span>
-          <span class="truncate text-muted">{{ a.login }}</span>
-          <span v-if="checking(a.id)" class="inline-flex h-[20px] items-center gap-1 rounded-xs px-2 text-[11px] font-semibold text-muted ring-1 ring-line ring-inset"><Icon name="refresh" :size="11" class="motion-safe:animate-spin" />checking</span>
-          <span v-else class="inline-flex h-[20px] items-center rounded-xs px-2 text-[11px] font-semibold" :class="statusTone[a.status]">{{ a.status }}</span>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-5 py-3" :class="a.enabled ? '' : 'opacity-70'">
+        <div class="min-w-0 flex-1 basis-full sm:basis-0">
+          <div class="flex items-center gap-2">
+            <span class="shrink-0 font-semibold">{{ nameOf(a.service) }}</span>
+            <span class="truncate text-muted">{{ a.login }}</span>
+            <span v-if="checking(a.id)" class="inline-flex h-[20px] items-center gap-1 rounded-xs px-2 text-[11px] font-semibold text-muted ring-1 ring-line ring-inset"><Icon name="refresh" :size="11" class="motion-safe:animate-spin" />checking</span>
+            <span v-else class="inline-flex h-[20px] items-center rounded-xs px-2 text-[11px] font-semibold" :class="statusTone[a.status]">{{ a.status }}</span>
+          </div>
+          <div class="truncate text-xs text-muted">{{ detail(a) }}</div>
         </div>
-        <div class="truncate text-xs text-muted">{{ detail(a) }}</div>
+        <button class="btn h-[30px] px-2.5" :disabled="checking(a.id)" @click="check(a.id)">{{ checking(a.id) ? 'Checking…' : 'Check' }}</button>
+        <button class="btn h-[30px] px-2.5" :aria-expanded="editing === a.id" @click="editing === a.id ? (editing = null) : startEdit(a)">Edit</button>
+        <button class="btn h-[30px] px-2.5" :disabled="busy(`toggle-${a.id}`)" @click="toggle(a)">{{ a.enabled ? 'Disable' : 'Enable' }}</button>
+        <button class="btn h-[30px] px-2 text-muted" :disabled="busy(`remove-${a.id}`)" :aria-label="`Remove ${a.login}`" @click="remove(a.id)"><Icon name="trash" :size="14" /></button>
       </div>
-      <button class="btn h-[30px] px-2.5" :disabled="checking(a.id)" @click="check(a.id)">{{ checking(a.id) ? 'Checking…' : 'Check' }}</button>
-      <button class="btn h-[30px] px-2.5" :aria-expanded="editing === a.id" @click="editing === a.id ? (editing = null) : startEdit(a)">Edit</button>
-      <button class="btn h-[30px] px-2.5" :disabled="busy(`toggle-${a.id}`)" @click="toggle(a)">{{ a.enabled ? 'Disable' : 'Enable' }}</button>
-      <button class="btn h-[30px] px-2 text-muted" :disabled="busy(`remove-${a.id}`)" :aria-label="`Remove ${a.login}`" @click="remove(a.id)"><Icon name="trash" :size="14" /></button>
-    </div>
-    <form v-if="editing === a.id" class="border-t border-line bg-panel-2 px-5 py-3" @submit.prevent="save(a)">
-      <div class="grid gap-3 sm:grid-cols-2">
-        <div v-if="services.find((s) => s.id === a.service)?.login_label">
-          <label class="label" :for="`login-${a.id}`">{{ services.find((s) => s.id === a.service)?.login_label }}</label>
-          <input :id="`login-${a.id}`" v-model="edit.login" class="input" autocomplete="off" />
+      <form v-if="editing === a.id" class="border-t border-line bg-panel-2 px-5 py-3" @submit.prevent="save(a)">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div v-if="services.find((s) => s.id === a.service)?.login_label">
+            <label class="label" :for="`login-${a.id}`">{{ services.find((s) => s.id === a.service)?.login_label }}</label>
+            <input :id="`login-${a.id}`" v-model="edit.login" class="input" autocomplete="off" />
+          </div>
+          <div>
+            <label class="label" :for="`secret-${a.id}`">New {{ (services.find((s) => s.id === a.service)?.secret_label ?? 'secret').toLowerCase() }}</label>
+            <input :id="`secret-${a.id}`" v-model="edit.secret" type="password" class="input num" autocomplete="new-password" placeholder="leave empty to keep" />
+          </div>
         </div>
+        <div class="mt-3 flex flex-wrap items-center gap-2">
+          <button class="btn btn-primary h-[30px]" :disabled="busy(`save-${a.id}`) || (!edit.secret && edit.login.trim() === a.login)">{{ busy(`save-${a.id}`) ? 'Saving…' : 'Save' }}</button>
+          <button type="button" class="btn h-[30px]" @click="editing = null">Cancel</button>
+          <span v-if="editError" class="text-xs text-red" role="alert">{{ editError }}</span>
+        </div>
+      </form>
+    </template>
+
+    <form class="border-t border-line p-5" @submit.prevent="add">
+      <div class="font-medium">Add account</div>
+      <div class="mt-4 grid gap-5 sm:grid-cols-3">
         <div>
-          <label class="label" :for="`secret-${a.id}`">New {{ (services.find((s) => s.id === a.service)?.secret_label ?? 'secret').toLowerCase() }}</label>
-          <input :id="`secret-${a.id}`" v-model="edit.secret" type="password" class="input num" autocomplete="new-password" placeholder="leave empty to keep" />
+          <label class="label" for="svc">Service</label>
+          <select id="svc" v-model="service" class="input">
+            <option v-for="s in services" :key="s.id" :value="s.id">{{ s.name }}</option>
+          </select>
+        </div>
+        <div v-if="selected?.login_label">
+          <label class="label" for="login">{{ selected.login_label }}</label>
+          <input id="login" v-model="login" class="input" autocomplete="off" />
+        </div>
+        <div :class="selected?.login_label ? '' : 'sm:col-span-2'">
+          <label class="label" for="secret">{{ selected?.secret_label ?? 'Secret' }}</label>
+          <input id="secret" v-model="secret" type="password" class="input num" autocomplete="new-password" />
+          <p v-if="selected?.secret_help" class="hint break-all">{{ selected.secret_help }}</p>
         </div>
       </div>
-      <div class="mt-3 flex flex-wrap items-center gap-2">
-        <button class="btn btn-primary h-[30px]" :disabled="busy(`save-${a.id}`) || (!edit.secret && edit.login.trim() === a.login)">{{ busy(`save-${a.id}`) ? 'Saving…' : 'Save' }}</button>
-        <button type="button" class="btn h-[30px]" @click="editing = null">Cancel</button>
-        <span v-if="editError" class="text-xs text-red" role="alert">{{ editError }}</span>
+      <div class="mt-5 flex flex-wrap items-center gap-3">
+        <button class="btn btn-primary" :disabled="busy('add') || !secret">{{ busy('add') ? 'Adding…' : 'Add account' }}</button>
+        <span v-if="error" class="text-red" role="alert">{{ error }}</span>
       </div>
     </form>
-    </template>
-    <div v-if="!live.accountList.length" class="border-t border-line px-5 py-8 text-center text-muted">No accounts yet.</div>
-  </div>
 
-  <form class="card" @submit.prevent="add">
-    <div class="px-5 pt-5 font-semibold">Add account</div>
-    <p class="px-5 pt-1 text-muted">Premium accounts are tried first, then debrid services, then free mode where it works without a captcha.</p>
-    <div class="grid gap-6 p-5 sm:grid-cols-3">
-      <div>
-        <label class="label" for="svc">Service</label>
-        <select id="svc" v-model="service" class="input">
-          <option v-for="s in services" :key="s.id" :value="s.id">{{ s.name }}{{ s.kind === 'debrid' ? ' (debrid)' : '' }}</option>
-        </select>
-      </div>
-      <div v-if="selected?.login_label">
-        <label class="label" for="login">{{ selected.login_label }}</label>
-        <input id="login" v-model="login" class="input" autocomplete="off" />
-      </div>
-      <div :class="selected?.login_label ? '' : 'sm:col-span-2'">
-        <label class="label" for="secret">{{ selected?.secret_label ?? 'Secret' }}</label>
-        <input id="secret" v-model="secret" type="password" class="input num" autocomplete="new-password" />
-      </div>
+    <div v-if="$slots.actions" class="flex flex-wrap items-center gap-3 border-t border-line p-5">
+      <slot name="actions" />
     </div>
-    <p v-if="selected?.secret_help" class="-mt-2 px-5 pb-3 text-xs text-faint">{{ selected.secret_help }}</p>
-    <div class="flex flex-wrap items-center gap-3 px-5 pb-5">
-      <button class="btn btn-primary" :disabled="busy('add') || !secret">{{ busy('add') ? 'Adding…' : 'Add account' }}</button>
-      <span v-if="error" class="text-red" role="alert">{{ error }}</span>
-    </div>
-  </form>
+  </div>
 </template>

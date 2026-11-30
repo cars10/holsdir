@@ -25,7 +25,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: ([0, 0, 0, 0], 8080).into(),
-            data_dir: "/data".into(),
+            data_dir: "/holsdir/data".into(),
             webui_enabled: true,
             clicknload_enabled: true,
             // All container interfaces, so it can be published to the LAN; the protocol has no

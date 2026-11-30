@@ -154,7 +154,7 @@ body {
     @apply flex h-12 items-center gap-2 rounded-t-md bg-panel-2 px-5 font-mono text-[12px] font-medium tracking-[0.06em] text-muted uppercase;
   }
   .input {
-    @apply h-9 w-full rounded-md border border-line bg-panel-2 px-3 outline-none placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-accent/20;
+    @apply h-9 w-full rounded-md border border-line-2 bg-panel-2 px-3 outline-none placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-accent/20;
   }
   .btn {
     @apply inline-flex h-[34px] items-center justify-center gap-2 rounded-md whitespace-nowrap border border-line bg-panel-2 px-3 font-medium transition-colors duration-100 hover:border-line-2 hover:bg-line disabled:opacity-50;
@@ -167,6 +167,10 @@ body {
     @apply text-[11px] font-semibold tracking-[0.08em] text-muted uppercase;
   }
   .label {
-    @apply mb-1.5 block text-xs font-medium text-muted;
+    @apply mb-1.5 block text-[13px] font-medium text-text;
+  }
+  /* Explanation under a field: readable size and contrast, not fine print. */
+  .hint {
+    @apply mt-1.5 text-[13px] leading-snug text-muted;
   }
 }

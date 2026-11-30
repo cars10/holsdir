@@ -508,10 +508,7 @@ pub fn preview(media_dir: Option<&str>, templates: [&str; 3]) -> [Result<String,
         ]
         .concat(),
     );
-    let unsorted = sample(&[
-        ("filename", "a461ddf036116c25"),
-        ("package", "holiday clips"),
-    ]);
+    let unsorted = sample(&[("filename", "file"), ("package", "holiday clips")]);
     let render = |t: &str, v: &Vars| -> Result<String, String> {
         let p = template::render(t, v)?;
         let p = match (p.is_absolute(), media_dir) {
@@ -635,6 +632,23 @@ async fn move_file(src: &Path, target: &Path) -> std::io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_templates_read_like_release_names() {
+        let s = crate::Settings::default();
+        let [movie, series, _] = preview(
+            Some("/holsdir/media"),
+            [&s.movie_template, &s.series_template, &s.unsorted_template],
+        );
+        assert_eq!(
+            movie.unwrap(),
+            "/holsdir/media/Movies/Nosferatu.1922.1080p.WEB.AVC.EAC3.5.1.mkv"
+        );
+        assert_eq!(
+            series.unwrap(),
+            "/holsdir/media/Series/Bonanza/S01/Bonanza.S01E01.A.Rose.for.Lotta.1080p.WEB.AVC.EAC3.5.1.mkv"
+        );
+    }
 
     #[test]
     fn initials() {

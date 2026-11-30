@@ -18,6 +18,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(get_settings, patch_settings))
         .routes(routes!(organize_preview))
+        .routes(routes!(set_onboarding))
 }
 
 /// Settings hold hooks (shell commands), folders and the TMDB key, so they are only for
@@ -55,9 +56,9 @@ pub struct SettingsPatch {
     progress_interval_ms: Option<u64>,
     auto_confirm: Option<bool>,
     extract: Option<bool>,
-    /// Null resets to extracting next to the downloads.
+    /// Null resets to extracting into the package folder.
     extract_dir: Option<String>,
-    /// Null resets to `downloads` in the data folder.
+    /// Null resets to `/holsdir/downloads`.
     download_dir: Option<String>,
     extract_cleanup: Option<crate::settings::Cleanup>,
     organize: Option<bool>,
@@ -171,4 +172,30 @@ async fn organize_preview(Json(req): Json<PreviewRequest>) -> Json<Preview> {
             .map(|(name, description)| Placeholder { name, description })
             .collect(),
     })
+}
+
+#[derive(serde::Deserialize, ToSchema)]
+pub struct OnboardingRequest {
+    /// The wizard step to resume at; null finishes or skips the wizard for good.
+    step: Option<String>,
+}
+
+/// Records the setup wizard step the admin is on, or ends the wizard. Not available with an
+/// API token.
+#[utoipa::path(put, path = "/settings/onboarding", tag = "settings", request_body = OnboardingRequest,
+    responses((status = 204, description = "Saved"), (status = 400, body = crate::api::error::ErrorBody),
+              (status = 403, body = crate::api::error::ErrorBody)))]
+async fn set_onboarding(
+    State(state): State<AppState>,
+    via_token: Option<Extension<ViaToken>>,
+    Json(req): Json<OnboardingRequest>,
+) -> ApiResult<axum::http::StatusCode> {
+    session_only(via_token)?;
+    if let Some(step) = &req.step
+        && !crate::api::auth::ONBOARDING_STEPS.contains(&step.as_str())
+    {
+        return Err(ApiError::BadRequest(format!("unknown setup step: {step}")));
+    }
+    crate::db::auth::set_onboarding(&state.db, req.step.as_deref()).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }

@@ -14,8 +14,8 @@ use holsdir::engine::{AccountInput, AccountPatch, Engine, EngineConfig, Intake};
 use holsdir::events::{Bus, Event};
 use holsdir::model::{FileStatus, PackageView};
 use holsdir_hosters::{
-    AccountInfo, Credentials, Ctx, Debrid, DirectLink, FileInfo, HostError, HostResult, Hoster,
-    Limits, Registry, ServiceInfo, ServiceKind,
+    AccountInfo, Credentials, Ctx, DirectLink, FileInfo, HostError, HostResult, Hoster, Limits,
+    Registry, ServiceInfo,
 };
 use support::server;
 
@@ -38,7 +38,7 @@ impl Hoster for FakeHoster {
         ServiceInfo {
             id: "fake",
             name: "Fake",
-            kind: ServiceKind::Hoster,
+            site: None,
             login_label: Some("User"),
             secret_label: "Password",
             secret_help: None,
@@ -100,45 +100,6 @@ impl Hoster for FakeHoster {
     }
 }
 
-struct FakeDebrid {
-    base: String,
-}
-
-#[async_trait]
-impl Debrid for FakeDebrid {
-    fn info(&self) -> ServiceInfo {
-        ServiceInfo {
-            id: "fakedebrid",
-            name: "Fake Debrid",
-            kind: ServiceKind::Debrid,
-            login_label: None,
-            secret_label: "Token",
-            secret_help: None,
-            supports_free: false,
-        }
-    }
-    async fn supported_domains(&self, _ctx: &Ctx, _c: &Credentials) -> HostResult<Vec<String>> {
-        Ok(vec!["fake.host".into()])
-    }
-    async fn account_info(&self, _ctx: &Ctx, _c: &Credentials) -> HostResult<AccountInfo> {
-        Ok(AccountInfo {
-            premium: true,
-            expires_at: None,
-            traffic_left: None,
-        })
-    }
-    async fn resolve(
-        &self,
-        _ctx: &Ctx,
-        url: &str,
-        _c: &Credentials,
-        _p: Option<&str>,
-    ) -> HostResult<DirectLink> {
-        let path = url.trim_start_matches("https://fake.host/");
-        Ok(DirectLink::new(format!("{}/file/{path}", self.base), 0))
-    }
-}
-
 struct Env {
     dir: PathBuf,
     engine: Engine,
@@ -158,7 +119,6 @@ impl Env {
                 free,
             })],
             crawlers: vec![],
-            debrids: vec![Arc::new(FakeDebrid { base: base.clone() })],
         };
         let mut cfg = EngineConfig::new(dir.join("downloads"), Vault::from_key(&[2; 32]));
         cfg.registry = registry;
@@ -221,17 +181,16 @@ async fn premium_account_is_used() {
 }
 
 #[tokio::test]
-async fn rejected_account_falls_back_to_debrid() {
-    let (env, _) = Env::new("fallback", Err(HostError::CaptchaRequired), "").await;
+async fn rejected_account_falls_back_to_free_mode() {
+    let (env, _) = Env::new("fallback", Ok(()), "").await;
     // Passes the account check, then fails at download time.
     let flaky = env.account("fake", "flaky").await;
-    env.account("fakedebrid", "token").await;
     let p = env
         .add(&["https://fake.host/2000000/a.rar"], true)
         .await
         .remove(0);
     let p = env.wait(&p.id, |p| p.finished_at.is_some()).await;
-    assert_eq!(p.files[0].route.as_deref(), Some("fakedebrid"));
+    assert_eq!(p.files[0].route.as_deref(), Some("free"));
     assert_eq!(
         env.engine.account(&flaky).await.unwrap().status,
         AccountStatus::Invalid
@@ -275,7 +234,7 @@ async fn no_route_explains_what_is_missing() {
             .error
             .as_deref()
             .unwrap()
-            .contains("needs a premium or debrid account"),
+            .contains("needs a premium account"),
         "{:?}",
         p.files[0].error
     );

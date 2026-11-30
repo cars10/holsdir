@@ -3,7 +3,7 @@
 //!
 //!   make testserver
 //!   # then add http://127.0.0.1:9000/file/5368709120/big.bin?rate=50000000
-//!   make testserver ARGS="verify /opt/downloads/<file> 5368709120"
+//!   make testserver ARGS="verify /holsdir/downloads/<file> 5368709120"
 //!
 //! See tests/support/server.rs for the query options.
 

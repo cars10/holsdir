@@ -7,7 +7,7 @@ to run it; this file covers how to change it.
 
 - `crates/holsdir` — server: `api/` (axum + utoipa handlers), `engine/` (scheduler, intake,
   accounts, extract, organize), `db/` (SQLite via sqlx), `events.rs` (the event bus).
-- `crates/holsdir-hosters` — hoster/debrid/crawler plugins, DLC, Click'n'Load crypto.
+- `crates/holsdir-hosters` — hoster/crawler plugins, DLC, Click'n'Load crypto.
 - `web/` — Vue 3 SPA (Pinia, Tailwind), embedded into the binary. `web/src/api/schema.d.ts` is
   generated: never edit it by hand.
 

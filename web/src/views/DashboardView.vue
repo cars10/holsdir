@@ -232,8 +232,9 @@ const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Ex
             No accounts. <RouterLink to="/settings/accounts" class="text-accent">Add one</RouterLink> for premium speed.
           </li>
         </ul>
+        <!-- The data folder only matters for the setup checks, not for space planning. -->
         <ul v-if="info?.disks.length" class="border-t border-line py-1.5">
-          <li v-for="d in info.disks" :key="d.role" class="px-5 py-1.5">
+          <li v-for="d in info.disks.filter((x) => x.role !== 'data')" :key="d.role" class="px-5 py-1.5">
             <DiskUsage :disk="d" :label="diskLabel[d.role] ?? d.role" />
           </li>
         </ul>

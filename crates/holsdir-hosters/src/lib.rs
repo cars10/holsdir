@@ -1,9 +1,8 @@
 //! Hoster plugins: turn a share-hoster link into a direct download URL.
 //!
-//! Three plugin kinds:
+//! Two plugin kinds:
 //! - [`Hoster`]: one file-hosting site (check links, log in, resolve a direct link)
 //! - [`Crawler`]: expands a folder link into file links
-//! - [`Debrid`]: a multi-hoster service that resolves links of many hosters
 //!
 //! Plugins never download bytes themselves; the engine does that with the [`DirectLink`].
 
@@ -171,19 +170,13 @@ pub fn is_network(e: &reqwest::Error) -> bool {
 
 pub type HostResult<T> = Result<T, HostError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ServiceKind {
-    Hoster,
-    Debrid,
-}
-
 /// Describes a service for the UI: what the account fields mean, what is supported.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct ServiceInfo {
     pub id: &'static str,
     pub name: &'static str,
-    pub kind: ServiceKind,
+    /// Home page, for the icon in the UI; `None` for catch-all plugins.
+    pub site: Option<&'static str>,
     /// Label for the login field; `None` = not used.
     pub login_label: Option<&'static str>,
     pub secret_label: &'static str,
@@ -265,27 +258,11 @@ pub trait Crawler: Send + Sync {
     ) -> HostResult<Vec<CrawledFile>>;
 }
 
-#[async_trait]
-pub trait Debrid: Send + Sync {
-    fn info(&self) -> ServiceInfo;
-    /// Domains this service can resolve right now (e.g. "rapidgator.net").
-    async fn supported_domains(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<Vec<String>>;
-    async fn account_info(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo>;
-    async fn resolve(
-        &self,
-        ctx: &Ctx,
-        url: &str,
-        creds: &Credentials,
-        password: Option<&str>,
-    ) -> HostResult<DirectLink>;
-}
-
 /// All available plugins.
 #[derive(Clone)]
 pub struct Registry {
     pub hosters: Vec<Arc<dyn Hoster>>,
     pub crawlers: Vec<Arc<dyn Crawler>>,
-    pub debrids: Vec<Arc<dyn Debrid>>,
 }
 
 impl Registry {
@@ -301,16 +278,8 @@ impl Registry {
         self.crawlers.iter().find(|c| c.matches(url)).cloned()
     }
 
-    pub fn debrid(&self, id: &str) -> Option<Arc<dyn Debrid>> {
-        self.debrids.iter().find(|d| d.info().id == id).cloned()
-    }
-
     pub fn services(&self) -> Vec<ServiceInfo> {
-        self.hosters
-            .iter()
-            .map(|h| h.info())
-            .chain(self.debrids.iter().map(|d| d.info()))
-            .collect()
+        self.hosters.iter().map(|h| h.info()).collect()
     }
 }
 

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::{cookies, json_u64, location, parse_datetime};
 use crate::{
     AccountInfo, CrawledFile, Crawler, Credentials, Ctx, DirectLink, FileInfo, HostError,
-    HostResult, Hoster, Limits, ServiceInfo, ServiceKind, html,
+    HostResult, Hoster, Limits, ServiceInfo, html,
 };
 
 const DOMAINS: &str = r"1fichier\.com|alterupload\.com|cjoint\.net|d(?:es)?fichiers\.com|dl4free\.com|megadl\.fr|mesfichiers\.org|piecejointe\.net|pjointe\.com|tenvoi\.com";
@@ -306,7 +306,7 @@ impl Hoster for OneFichier {
         ServiceInfo {
             id: "1fichier",
             name: "1fichier",
-            kind: ServiceKind::Hoster,
+            site: Some("https://1fichier.com"),
             login_label: None,
             secret_label: "API key",
             secret_help: Some("https://1fichier.com/console/params.pl (premium accounts)"),

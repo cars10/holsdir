@@ -2,8 +2,12 @@
 import { onMounted, ref } from 'vue'
 import { useBusy } from '../busy'
 import { api, errorMessage, type Schemas } from '../api/client'
-import DiskUsage from './DiskUsage.vue'
+import FolderStatus from './FolderStatus.vue'
 import Switch from './Switch.vue'
+
+// The setup wizard passes its own buttons in the `actions` slot; `saved` tells it whether the
+// folder needs another look.
+const emit = defineEmits<{ saved: [warn: boolean] }>()
 
 const { busy, run } = useBusy()
 const form = ref<Schemas['Settings'] | null>(null)
@@ -32,16 +36,16 @@ const save = () =>
       return
     }
     form.value = data
-    loadDisk()
+    await loadDisk()
     saved.value = true
     setTimeout(() => (saved.value = false), 1500)
+    emit('saved', disk.value?.mounted === false)
   })
 
-const fields = [
-  { key: 'max_parallel_downloads', label: 'Parallel downloads', hint: '1–64' },
+const advanced = [
   { key: 'max_conns_per_file', label: 'Connections per file', hint: '1–32, hosters may lower it' },
   { key: 'speed_limit_kib', label: 'Speed limit (KiB/s)', hint: '0 = unlimited' },
-  { key: 'max_retries', label: 'Retries', hint: 'for server errors; network errors retry forever' },
+  { key: 'max_retries', label: 'Retries', hint: 'Server errors only, network errors retry forever' },
 ] as const
 </script>
 
@@ -50,22 +54,34 @@ const fields = [
     <div class="px-5 pt-5 font-semibold">Downloads</div>
     <p class="px-5 pt-1 text-muted">Changes apply immediately, also to running downloads.</p>
     <div class="px-5 pt-5">
-      <label class="label" for="download-dir">Download folder <span class="font-normal text-faint">· make sure to mount your volume to this path, e.g. path/to/my/local/dir:{{form.download_dir?.trim()}}</span></label>
-      <input id="download-dir" v-model="form.download_dir" class="input num" placeholder="/opt/downloads" autocomplete="off" spellcheck="false" />
-      <DiskUsage v-if="disk && (form.download_dir?.trim() || disk.path) === disk.path" :disk="disk" class="mt-1" />
+      <label class="label" for="download-dir">Download folder</label>
+      <input id="download-dir" v-model="form.download_dir" class="input num" placeholder="/holsdir/downloads" autocomplete="off" spellcheck="false" />
+      <FolderStatus v-if="disk && (form.download_dir?.trim() || disk.path) === disk.path" :disk="disk" />
     </div>
-    <div class="grid gap-6 p-5 sm:grid-cols-2 xl:grid-cols-4">
-      <div v-for="f in fields" :key="f.key">
-        <label class="label" :for="f.key">{{ f.label }}</label>
-        <input :id="f.key" v-model.number="form[f.key]" type="number" min="0" class="input num" />
-        <div class="mt-1 text-xs text-faint">{{ f.hint }}</div>
+    <div class="grid gap-6 p-5 sm:grid-cols-2">
+      <div>
+        <label class="label" for="max_parallel_downloads">Parallel downloads</label>
+        <input id="max_parallel_downloads" v-model.number="form.max_parallel_downloads" type="number" min="1" max="64" class="input num" />
+        <div class="hint">1–64</div>
       </div>
     </div>
-    <div class="flex flex-col gap-2 px-5 pb-5 text-muted">
+    <div class="px-5 pb-5 text-muted">
       <Switch v-model="form.auto_confirm" label="Start added links immediately (skip review)" />
     </div>
-    <div class="flex flex-wrap items-center gap-3 px-5 pb-5">
-      <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
+    <details class="group border-t border-line">
+      <summary class="cursor-pointer px-5 py-3 font-medium text-muted select-none hover:text-text">Advanced</summary>
+      <div class="grid gap-6 px-5 pb-5 sm:grid-cols-3">
+        <div v-for="f in advanced" :key="f.key">
+          <label class="label" :for="f.key">{{ f.label }}</label>
+          <input :id="f.key" v-model.number="form[f.key]" type="number" min="0" class="input num" />
+          <div class="hint">{{ f.hint }}</div>
+        </div>
+      </div>
+    </details>
+    <div class="flex flex-wrap items-center gap-3 border-t border-line p-5">
+      <slot name="actions" :busy="busy('save')">
+        <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
+      </slot>
       <span v-if="saved" class="text-green">Saved</span>
       <span v-if="error" class="text-red" role="alert">{{ error }}</span>
     </div>

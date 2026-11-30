@@ -29,12 +29,12 @@ RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.li
     && apt-get update \
     && apt-get install -y --no-install-recommends 7zip 7zip-rar mediainfo util-linux ca-certificates curl wget jq \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /data /opt/downloads /opt/media \
-    && chmod 777 /data /opt/downloads /opt/media
+    && mkdir -p /holsdir/data /holsdir/downloads /holsdir/media \
+    && chmod 777 /holsdir/data /holsdir/downloads /holsdir/media
 # No fixed user: run it with `user:` / `--user` so the files belong to the host user. The folders
 # are open to any uid for when they aren't bind-mounted (named volumes copy these permissions).
 COPY --from=build /usr/local/bin/holsdir /usr/local/bin/holsdir
-VOLUME ["/data"]
+VOLUME ["/holsdir/data"]
 EXPOSE 8080 9666
 HEALTHCHECK --interval=30s --timeout=5s CMD ["holsdir", "health"]
 ENTRYPOINT ["holsdir"]

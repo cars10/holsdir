@@ -17,9 +17,9 @@ docker run -d \
            --user 1000:1000 \
            -p 8080:8080 \ # web ui and api
            -p 9666:9666 \ # click'n load
-           -v ./data:/data \
-           -v /path/to/downloads:/opt/downloads \
-           -v /path/to/media:/opt/media \
+           -v ./data:/holsdir/data \
+           -v /path/to/downloads:/holsdir/downloads \
+           -v /path/to/media:/holsdir/media \
            ghcr.io/cars10/holsdir
 ```
 
@@ -35,13 +35,17 @@ services:
       - "8080:8080"           # web ui and api
       - "9666:9666"           # click'n load
     volumes:
-      - ./data:/data
-      - /path/to/downloads:/opt/downloads
-      - /path/to/media:/opt/media
+      - ./data:/holsdir/data
+      - /path/to/downloads:/holsdir/downloads
+      - /path/to/media:/holsdir/media
 ```
 
-Open http://localhost:8080, enter the setup token and choose the admin password. To organize finished
-downloads into a media library, set the media folder to `/opt/media` under Settings → Organize.
+Open http://localhost:8080, enter the setup token from the log and choose the admin password. A short
+setup then walks through accounts, downloads, extraction and organizing.
+
+Inside the container everything lives under `/holsdir`: `data` (database and secret key), `downloads`
+and `media` (the library for organized movies and episodes). Mount a volume on each, or files are lost
+when the container is recreated.
 
 ## Configuration
 

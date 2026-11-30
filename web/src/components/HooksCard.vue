@@ -45,10 +45,10 @@ curl -fsS -X POST "$JELLYFIN_URL/Library/Refresh" \\
   env: `HOLSDIR_EVENT=package_organized
 HOLSDIR_PACKAGE_ID=0193f0c2-5a1e-7c3d-9b2a-4e6f8a1b2c3d
 HOLSDIR_PACKAGE_NAME=Nosferatu.1922.German.1080p.BluRay.x264-GRP
-HOLSDIR_PACKAGE_DIR=/opt/downloads/Nosferatu.1922.German.1080p.BluRay.x264-GRP
-HOLSDIR_EXTRACT_DIR=/opt/downloads/Nosferatu.1922.German.1080p.BluRay.x264-GRP
-HOLSDIR_DOWNLOAD_DIR=/opt/downloads
-HOLSDIR_TARGETS=/opt/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv`,
+HOLSDIR_PACKAGE_DIR=/holsdir/downloads/Nosferatu.1922.German.1080p.BluRay.x264-GRP
+HOLSDIR_EXTRACT_DIR=/holsdir/downloads/Nosferatu.1922.German.1080p.BluRay.x264-GRP
+HOLSDIR_DOWNLOAD_DIR=/holsdir/downloads
+HOLSDIR_TARGETS=/holsdir/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv`,
   stdin: `{
   "event": "package_organized",
   "package": {
@@ -56,11 +56,11 @@ HOLSDIR_TARGETS=/opt/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv`,
     "finished_at": 1795867200, "organize_status": "done",
     "files": [{ "name": "nosferatu.part1.rar", "size": 1610612736, "status": "done", … }],
     "archives": [{ "first_part": "nosferatu.part1.rar", "status": "done", … }],
-    "moves": [{ "target": "/opt/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv", … }]
+    "moves": [{ "target": "/holsdir/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv", … }]
   },
-  "targets": "/opt/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv"
+  "targets": "/holsdir/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv"
 }`,
-  log: 'package_organized: `/scripts/jellyfin-refresh.sh` ok: Nosferatu.1922.German.1080p.BluRay.x264-GRP: /opt/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv',
+  log: 'package_organized: `/scripts/jellyfin-refresh.sh` ok: Nosferatu.1922.German.1080p.BluRay.x264-GRP: /holsdir/media/Movies/Nosferatu (1922)/Nosferatu (1922).mkv',
 }
 
 const hooks = ref<Schemas['Hook'][]>([])
