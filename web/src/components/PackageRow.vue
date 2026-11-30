@@ -59,7 +59,7 @@ const blocked = computed(() => props.pkg.archives.filter((a) => a.status === 'fa
 const password = ref('')
 const retryError = ref<string | null>(null)
 
-// A failed extraction holds the package in the incomplete folder; this gives up on it.
+// A failed extraction holds the package back (unfinished); this gives up on it.
 const finishAnyway = () =>
   act('retry', async () => {
     retryError.value = null
@@ -81,6 +81,7 @@ const retry = () =>
 const archiveTone: Record<Schemas['ArchiveStatus'], Tone> = {
   pending: 'gray',
   extracting: 'violet',
+  organizing: 'violet',
   done: 'green',
   failed: 'red',
   needs_password: 'red',
@@ -89,6 +90,7 @@ const archiveTone: Record<Schemas['ArchiveStatus'], Tone> = {
 const archiveNote: Record<Schemas['ArchiveStatus'], string> = {
   pending: 'waiting to extract',
   extracting: 'extracting',
+  organizing: 'organizing',
   done: 'extracted',
   failed: 'extraction failed',
   needs_password: 'needs password',
@@ -367,7 +369,7 @@ function run(key: string, danger: boolean) {
       <input v-model="password" class="input num h-[30px] w-48" placeholder="archive password" autocomplete="off" />
       <button class="btn h-[30px] px-2.5" :disabled="busy('retry')">{{ busy('retry') ? 'Retrying…' : 'Retry extraction' }}</button>
       <button
-        v-if="!pkg.finished_at && !pkg.archives.some((a) => a.status === 'extracting' || a.status === 'pending')"
+        v-if="!pkg.finished_at && !pkg.archives.some((a) => a.status === 'extracting' || a.status === 'organizing' || a.status === 'pending')"
         type="button"
         class="btn h-[30px] px-2.5"
         :disabled="busy('retry')"
@@ -420,7 +422,7 @@ function run(key: string, danger: boolean) {
           <div class="truncate pl-[22px] text-xs" :class="a.error ? 'text-red' : 'text-muted'">{{ a.error ?? archiveNote[a.status] }}<template v-if="a.status === 'extracting'"> · {{ (live.archiveProgress.get(a.id) ?? 0).toFixed(0) }}%</template><template v-if="a.depth && !a.error"> · nested</template></div>
         </div>
         <div class="col-span-2 h-1.5 overflow-hidden rounded-xs bg-line md:col-span-1">
-          <div class="h-full rounded-xs" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
+          <div class="h-full rounded-xs" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' || a.status === 'organizing' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
         </div>
         <span class="num hidden text-right text-xs text-muted md:block">{{ a.status === 'extracting' ? `${(live.archiveProgress.get(a.id) ?? 0).toFixed(0)}%` : 'archive' }}</span>
         <span v-if="linkActions" class="hidden md:block" />

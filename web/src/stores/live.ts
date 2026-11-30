@@ -50,6 +50,7 @@ export const useLive = defineStore('live', () => {
         accounts.value = new Map(ev.accounts.map((a) => [a.id, a]))
         accountChecking.value = new Set()
         intakes.value = new Map(ev.intakes.map((i) => [i.id, i]))
+        archiveProgress.value = new Map(Object.entries(ev.archive_progress))
         break
       case 'intake':
         intakes.value.set(ev.intake.id, ev.intake)

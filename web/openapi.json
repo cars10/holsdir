@@ -1018,7 +1018,7 @@
         "tags": [
           "packages"
         ],
-        "summary": "Finishes a package whose extraction failed, without extracting: moves its files out of\nthe incomplete folder as they are.",
+        "summary": "Finishes a package whose extraction failed, without extracting: its files stay as they are.",
         "operationId": "finish_package",
         "parameters": [
           {
@@ -1856,6 +1856,7 @@
         "enum": [
           "pending",
           "extracting",
+          "organizing",
           "done",
           "failed",
           "needs_password"
@@ -2056,6 +2057,7 @@
               "paused",
               "accounts",
               "intakes",
+              "archive_progress",
               "type"
             ],
             "properties": {
@@ -2063,6 +2065,18 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/components/schemas/Account"
+                }
+              },
+              "archive_progress": {
+                "type": "object",
+                "description": "Percent of the archive sets extracting right now, by set id.",
+                "additionalProperties": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "propertyNames": {
+                  "type": "string"
                 }
               },
               "intakes": {
@@ -2804,7 +2818,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Set once every file is done and the package was moved out of `.incomplete`."
+            "description": "Set once every file is done and every archive extracted."
           },
           "folder_removed": {
             "type": "boolean",

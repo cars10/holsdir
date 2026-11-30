@@ -369,8 +369,7 @@ async fn redownload_link(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Finishes a package whose extraction failed, without extracting: moves its files out of
-/// the incomplete folder as they are.
+/// Finishes a package whose extraction failed, without extracting: its files stay as they are.
 #[utoipa::path(post, path = "/packages/{id}/finish", tag = "packages", params(("id" = Uuid, Path)),
     responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
 async fn finish_package(

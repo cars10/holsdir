@@ -131,7 +131,10 @@ async fn ranged_multi_connection_download() {
     assert_eq!(f.size, Some(size as i64));
     assert!(f.resumable);
     assert_content(env.downloads().join("data").join("data.part1.rar"), size);
-    assert!(!env.downloads().join(".incomplete").join("data").exists());
+    assert!(
+        !env.downloads().join(".incomplete").exists(),
+        "no .incomplete anymore"
+    );
 }
 
 #[tokio::test]
@@ -302,7 +305,7 @@ async fn pause_resume_and_remove() {
     .await;
     engine.remove_package(&p.id, true).await.unwrap();
     assert!(engine.package(&p.id).await.is_err());
-    assert!(!env.downloads().join(".incomplete").join("p").exists());
+    assert!(!env.downloads().join("p").exists());
 }
 
 #[tokio::test]
@@ -437,9 +440,10 @@ async fn deleting_never_escapes_the_package_folder() {
     let keep = add(&engine, format!("http://{addr}/file/1000/keep.bin")).await;
     wait_for(&engine, &keep.id, 30, finished).await;
     let kept = env.downloads().join("keep/keep.bin");
-    let incomplete = env.downloads().join(".incomplete");
-    std::fs::create_dir_all(incomplete.join("other")).unwrap();
-    std::fs::write(incomplete.join("other/x.part"), b"partial").unwrap();
+    // Another package's unfinished download, next to the others.
+    let other = env.downloads().join("other/x.part");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, b"partial").unwrap();
 
     let downloads = env.downloads().display().to_string();
     let lib = library.display().to_string();
@@ -453,7 +457,7 @@ async fn deleting_never_escapes_the_package_folder() {
         ("Movie", format!("{lib}/Movie/..")),
         // A folder in the library named like the package: was deletable once.
         ("Movie", format!("{lib}/Movie")),
-        ("..", format!("{downloads}/.incomplete/..")),
+        ("..", format!("{downloads}/other/..")),
         ("../../", format!("{downloads}/../../")),
         ("_etc_passwd", format!("{lib}/../library")),
         ("x", "/".into()),
@@ -482,14 +486,11 @@ async fn deleting_never_escapes_the_package_folder() {
             let case = format!("dir_name {dir_name:?}, path {path:?}, redownload {redownload}");
             assert!(kept.is_file(), "{case}: another package's files");
             assert!(library.join("Movie/movie.mkv").is_file(), "{case}: library");
-            assert!(
-                incomplete.join("other/x.part").is_file(),
-                "{case}: .incomplete"
-            );
+            assert!(other.is_file(), "{case}: unfinished package");
         }
     }
 
-    // Unfinished: lives in `.incomplete/<dir_name>`, so an empty name would be all of it.
+    // Unfinished: lives in `<downloads>/<dir_name>`, so an empty name would be all of it.
     let p = engine
         .add_links(Intake {
             urls: vec![format!("http://{addr}/file/1000/never.bin")],
@@ -507,7 +508,7 @@ async fn deleting_never_escapes_the_package_folder() {
         .unwrap();
     engine.remove_package(&p.id, true).await.unwrap();
     settle_deletes().await;
-    assert!(incomplete.join("other/x.part").is_file());
+    assert!(other.is_file());
     assert!(kept.is_file());
 
     // Single links: hostile names, and a link in the package folder that leads into the library.
@@ -528,7 +529,7 @@ async fn deleting_never_escapes_the_package_folder() {
         })
         .await;
         engine.pause_package(&p.id).await.unwrap();
-        let dir = incomplete.join(&p.dir_name);
+        let dir = env.downloads().join(&p.dir_name);
         std::fs::create_dir_all(&dir).unwrap();
         let _ = std::os::unix::fs::symlink(library.join("Movie"), dir.join("evil"));
         let _ = std::os::unix::fs::symlink(library.join("Movie/movie.mkv"), dir.join("evil.part"));
@@ -548,10 +549,7 @@ async fn deleting_never_escapes_the_package_folder() {
             "link {name:?}: library"
         );
         assert!(kept.is_file(), "link {name:?}: another package's files");
-        assert!(
-            incomplete.join("other/x.part").is_file(),
-            "link {name:?}: .incomplete"
-        );
+        assert!(other.is_file(), "link {name:?}: unfinished package");
     }
 }
 
@@ -650,7 +648,6 @@ async fn single_link_actions() {
     assert_eq!(f.bytes_done, 0);
     assert!(
         !env.downloads()
-            .join(".incomplete")
             .join(&p.dir_name)
             .join(format!("{}.part", f.name))
             .exists()
@@ -667,12 +664,7 @@ async fn single_link_actions() {
     assert_eq!(engine.package(&p.id).await.unwrap().files.len(), 1);
     engine.remove_link(&a).await.unwrap();
     assert!(engine.package(&p.id).await.is_err());
-    assert!(
-        !env.downloads()
-            .join(".incomplete")
-            .join(&p.dir_name)
-            .exists()
-    );
+    assert!(!env.downloads().join(&p.dir_name).exists());
 }
 
 /// Redownloading a link while it runs starts it over, and it finishes: the stopped transfer's
@@ -720,4 +712,35 @@ async fn redownload_running_package_restarts() {
     let p = wait_for(&engine, &p.id, 30, finished).await;
     assert_eq!(p.files[0].status, FileStatus::Done);
     assert_content(env.downloads().join(&p.dir_name).join("r.bin"), size);
+}
+
+/// Package folders sit next to the user's own: a folder that appears by the package's name
+/// before the download starts is refused, never downloaded into or deleted.
+#[tokio::test]
+async fn users_folder_by_the_package_name_is_left_alone() {
+    let env = Env::new("users-folder").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let p = engine
+        .add_links(Intake {
+            urls: vec![format!("http://{addr}/file/1000/x.bin")],
+            autostart: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .packages
+        .remove(0);
+    let users = env.downloads().join(&p.dir_name).join("users.txt");
+    std::fs::create_dir_all(users.parent().unwrap()).unwrap();
+    std::fs::write(&users, b"users").unwrap();
+
+    engine.confirm_package(&p.id, true).await.unwrap();
+    wait_for(&engine, &p.id, 30, |p| {
+        p.files[0].status == FileStatus::Failed
+    })
+    .await;
+    engine.remove_package(&p.id, true).await.unwrap();
+    settle_deletes().await;
+    assert!(users.is_file());
 }

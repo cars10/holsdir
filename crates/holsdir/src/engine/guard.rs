@@ -92,18 +92,32 @@ pub(crate) fn may_remove_file(path: &Path, roots: &[PathBuf], fence: &Fence) -> 
     })
 }
 
-/// Marks a folder holsdir created outside the download folder (the extraction folder); holds
-/// the package id.
+/// Marks a folder holsdir created for a package (download and extraction folders); holds the
+/// package id.
 const MARKER: &str = ".holsdir";
 
 /// Creates `dir` for package `id`, or confirms it already is that package's. A folder that
 /// existed without being ours is refused: we'd extract into it, organize and delete it later.
 pub(crate) async fn claim_dir(dir: &Path, id: &str) -> std::io::Result<()> {
+    if owns(dir, id).await {
+        return Ok(());
+    }
     if let Some(parent) = dir.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    match tokio::fs::create_dir(dir).await {
-        Ok(()) => tokio::fs::write(dir.join(MARKER), id).await,
+    // Marked first, then renamed into place: a parallel claim (another file of the package)
+    // never sees the folder without its marker.
+    let tmp = dir.with_file_name(format!(".holsdir-claim-{}", crate::new_id()));
+    tokio::fs::create_dir(&tmp).await?;
+    let res = match tokio::fs::write(tmp.join(MARKER), id).await {
+        Ok(()) => rename_new(&tmp, dir).await,
+        Err(e) => Err(e),
+    };
+    if res.is_err() {
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+    match res {
+        Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             if owns(dir, id).await {
                 Ok(())

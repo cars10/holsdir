@@ -62,7 +62,7 @@ pub struct PackageView {
     pub password: Option<String>,
     pub priority: i64,
     pub created_at: i64,
-    /// Set once every file is done and the package was moved out of `.incomplete`.
+    /// Set once every file is done and every archive extracted.
     pub finished_at: Option<i64>,
     /// Waiting in the link grabber for confirmation.
     pub staged: bool,
@@ -108,6 +108,8 @@ pub enum ArchiveStatus {
     /// Waiting for its parts or for a free extraction slot.
     Pending,
     Extracting,
+    /// Extracted; cleaning up and moving its videos into the library.
+    Organizing,
     Done,
     Failed,
     /// No known password worked; set one on the package and retry.
@@ -116,7 +118,7 @@ pub enum ArchiveStatus {
 
 impl ArchiveStatus {
     pub fn is_active(self) -> bool {
-        matches!(self, Self::Pending | Self::Extracting)
+        matches!(self, Self::Pending | Self::Extracting | Self::Organizing)
     }
 }
 

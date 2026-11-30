@@ -656,8 +656,10 @@ async fn download(
             "unusable package folder name {dir_name:?}"
         )));
     }
-    let dir: PathBuf = e.incomplete_dir().join(dir_name);
-    tokio::fs::create_dir_all(&dir).await?;
+    // Next to the user's own folders: one that exists by this name and isn't ours is refused,
+    // or removing the package would delete it.
+    let dir: PathBuf = e.download_dir().join(dir_name);
+    guard::claim_dir(&dir, &file.package_id).await?;
     let part = dir.join(format!("{name}.part"));
 
     // Resume only if the server still serves the same file and our .part matches it.

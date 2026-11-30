@@ -137,11 +137,19 @@ pub async fn set_extracted(
     Ok(())
 }
 
-/// After a restart nothing is extracting.
+/// After a restart nothing is extracting. An interrupted organizing step was extracted already:
+/// extracting it again would put renamed copies next to the files, and the package's own
+/// organize run moves what is left.
 pub async fn reset_running(db: &SqlitePool) -> sqlx::Result<()> {
     sqlx::query("UPDATE archive_sets SET status = 'pending' WHERE status = 'extracting'")
         .execute(db)
         .await?;
+    sqlx::query(
+        "UPDATE archive_sets SET status = 'done', finished_at = ? WHERE status = 'organizing'",
+    )
+    .bind(now())
+    .execute(db)
+    .await?;
     Ok(())
 }
 

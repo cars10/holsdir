@@ -15,7 +15,7 @@ const flow = [
   { name: 'download_done', when: 'All files are downloaded' },
   { name: 'extraction_done', when: 'An archive was extracted (once per archive)', vars: ['HOLSDIR_ARCHIVE'] },
   { name: 'extraction_failed', when: 'An archive could not be extracted', vars: ['HOLSDIR_ARCHIVE', 'HOLSDIR_REASON'], alt: true },
-  { name: 'package_finished', when: 'Downloaded and extracted, moved out of .incomplete' },
+  { name: 'package_finished', when: 'Downloaded and extracted' },
   { name: 'package_failed', when: 'Nothing could be downloaded, or an extraction failed', vars: ['HOLSDIR_REASON'], alt: true },
   { name: 'package_organized', when: 'Moved into the media library', vars: ['HOLSDIR_TARGETS'] },
 ] as { name: string; when: string; vars?: string[]; alt?: boolean }[]

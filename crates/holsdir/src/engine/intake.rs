@@ -442,7 +442,6 @@ impl Engine {
             };
             if !db::dir_name_taken(&e.db, &candidate).await?
                 && !exists(&e.download_dir().join(&candidate)).await
-                && !exists(&e.incomplete_dir().join(&candidate)).await
                 && match &extract_dir {
                     Some(d) => !exists(&d.join(&candidate)).await,
                     None => true,

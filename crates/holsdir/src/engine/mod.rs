@@ -157,10 +157,6 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
-    fn incomplete_dir(&self) -> PathBuf {
-        self.download_dir().join(".incomplete")
-    }
-
     /// The configured download folder, or the default.
     fn download_dir(&self) -> PathBuf {
         download_dir(&self.settings(), &self.default_download_dir)
@@ -220,7 +216,7 @@ impl Inner {
                 .map(PathBuf::from)
                 .filter(|d| d.exists())
                 .unwrap_or_else(|| self.download_dir().join(&p.dir_name)),
-            None => self.incomplete_dir().join(&p.dir_name),
+            None => self.download_dir().join(&p.dir_name),
         }
     }
 
@@ -241,7 +237,7 @@ impl Inner {
         match p.finished_at {
             Some(_) if p.folder_removed => None,
             Some(_) => p.download_path.as_ref().map(PathBuf::from),
-            None => Some(self.incomplete_dir().join(&p.dir_name)),
+            None => Some(self.download_dir().join(&p.dir_name)),
         }
     }
 
@@ -250,7 +246,6 @@ impl Inner {
         let s = self.settings();
         let mut v = vec![
             self.download_dir(),
-            self.incomplete_dir(),
             self.download_dir().join(".trash"),
             self.default_download_dir.clone(),
         ];
@@ -288,8 +283,19 @@ impl Inner {
     /// The folders whose contents are package `p`'s: its download folder and its extraction
     /// folder if that is a separate one we created. Only those that pass the guard.
     async fn package_roots(&self, p: &PackageView) -> Vec<PathBuf> {
-        // Not `.incomplete/<dir_name>` once finished: that name may be another package's now.
+        // Not `<download dir>/<dir_name>` once finished: the download folder may have changed.
         let mut roots: Vec<PathBuf> = self.own_dir(p).into_iter().collect();
+        // Unfinished, the folder is only ours if the download claimed it: a user's folder by
+        // that name may sit in the download folder.
+        if p.finished_at.is_none() {
+            let mut claimed = Vec::new();
+            for r in roots {
+                if guard::owns(&r, &p.id).await {
+                    claimed.push(r);
+                }
+            }
+            roots = claimed;
+        }
         let extracted = self.extract_dir(p);
         if guard::owns(&extracted, &p.id).await {
             roots.push(extracted);
@@ -398,13 +404,10 @@ impl Engine {
         let settings = crate::db::settings::load(&db).await?;
         let download_dir = download_dir(&settings, &cfg.download_dir);
         // Not fatal: the folder can be fixed in the settings once the UI is up.
-        if let Err(e) = tokio::fs::create_dir_all(download_dir.join(".incomplete")).await {
+        if let Err(e) = tokio::fs::create_dir_all(&download_dir).await {
             tracing::error!("download folder {}: {e}", download_dir.display());
         }
-        tokio::spawn(sweep_discarded(vec![
-            download_dir.clone(),
-            download_dir.join(".incomplete"),
-        ]));
+        tokio::spawn(sweep_discarded(vec![download_dir.clone()]));
         let (tx, rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
             db,
@@ -551,7 +554,7 @@ impl Engine {
         }
         let dir = download_dir(settings, &self.inner.default_download_dir);
         check_writable("download folder", &dir).await?;
-        tokio::fs::create_dir_all(dir.join(".incomplete"))
+        tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| EngineError::Invalid(format!("download folder {}: {e}", dir.display())))
     }
@@ -584,6 +587,7 @@ impl Engine {
                 .values()
                 .cloned()
                 .collect(),
+            archive_progress: self.inner.extract.progress.lock().unwrap().clone(),
         })
     }
 
@@ -739,7 +743,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Finishes a package whose extraction failed: moves it out of `.incomplete` as it is.
+    /// Finishes a package whose extraction failed, leaving its files as they are.
     pub async fn finish_package(&self, id: &str) -> Result<(), EngineError> {
         let p = self.package(id).await?;
         if p.finished_at.is_some() {

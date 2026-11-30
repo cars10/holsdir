@@ -43,7 +43,7 @@ impl Engine {
         if p.staged {
             return Err(EngineError::Invalid("package is not confirmed yet".into()));
         }
-        // shortcut: a finished package lives outside .incomplete and may be extracted and
+        // shortcut: a finished package may be extracted and
         // organized already; single links there would need un-finishing it. Use the package's
         // Redownload until someone needs more.
         if p.finished_at.is_some() {
@@ -86,11 +86,12 @@ pub(crate) async fn release_sets(e: &Inner, f: &FileView) -> Result<(), EngineEr
     for a in sets_with(e, &f.package_id, &f.name).await? {
         archives::forget(&e.db, &a.id).await?;
     }
-    if sets_with(e, &f.package_id, &f.name)
-        .await?
-        .iter()
-        .any(|a| a.status == ArchiveStatus::Extracting)
-    {
+    if sets_with(e, &f.package_id, &f.name).await?.iter().any(|a| {
+        matches!(
+            a.status,
+            ArchiveStatus::Extracting | ArchiveStatus::Organizing
+        )
+    }) {
         return Err(EngineError::Invalid(
             "wait for the extraction to finish".into(),
         ));
@@ -143,13 +144,13 @@ pub(crate) async fn apply(e: &Inner, f: &FileView, action: LinkAction) -> Result
     Ok(())
 }
 
-/// The file and its `.part` in `.incomplete`; the package is unfinished, so it's there.
+/// The file and its `.part` in the package folder; the package is unfinished, so it's there.
 async fn delete_on_disk(e: &Inner, p: &PackageView, f: &FileView) {
     if !guard::is_plain_name(&f.name) {
         tracing::error!(file = f.id, "refusing to delete {:?}", f.name);
         return;
     }
-    let dir = e.incomplete_dir().join(&p.dir_name);
+    let dir = e.download_dir().join(&p.dir_name);
     for path in [dir.join(&f.name), dir.join(format!("{}.part", f.name))] {
         if let Err(err) = e.remove_package_file(p, &path).await {
             tracing::warn!("removing {}: {err}", path.display());

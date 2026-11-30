@@ -3,7 +3,7 @@
 use crate::db::packages as db;
 use crate::model::{ArchiveStatus, FileStatus, LogLevel};
 
-use crate::engine::{Inner, extract, guard, hooks, organize};
+use crate::engine::{Inner, extract, hooks, organize};
 
 /// Called after a file reached done/offline/failed.
 pub(crate) async fn file_settled(e: &Inner, package_id: &str, file_name: &str, ok: bool) {
@@ -46,9 +46,9 @@ pub(crate) async fn file_settled(e: &Inner, package_id: &str, file_name: &str, o
     finish_if_complete(e, package_id).await;
 }
 
-/// Moves the package out of `.incomplete` once downloads are done and every archive is
-/// extracted. A failed extraction keeps it here, so broken parts can be downloaded again;
-/// `finish(.., true)` moves it anyway.
+/// Finishes the package once downloads are done and every archive is extracted. A failed
+/// extraction holds it back, so broken parts can be downloaded again; `finish(.., true)`
+/// finishes it anyway.
 pub(crate) async fn finish_if_complete(e: &Inner, package_id: &str) {
     finish(e, package_id, false).await;
 }
@@ -79,36 +79,8 @@ pub(crate) async fn finish(e: &Inner, package_id: &str, force: bool) -> bool {
         hooks::fire(e, "package_failed", Some(&p), &[("reason", reason)]);
         return false;
     }
-    let src = e.incomplete_dir().join(&p.dir_name);
-    // A name taken on disk or by another package gets " (2)", " (3)", ...: the folder must stay
-    // this package's alone, or deleting it later would take someone else's files.
-    let mut dir_name = p.dir_name.clone();
-    let mut i = 1;
-    let res = loop {
-        let taken =
-            dir_name != p.dir_name && db::dir_name_taken(&e.db, &dir_name).await.unwrap_or(true);
-        if !taken {
-            match guard::rename_new(&src, &e.download_dir().join(&dir_name)).await {
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-                r => break r,
-            }
-        }
-        i += 1;
-        if i > 1000 {
-            break Err(std::io::Error::other("no free folder name"));
-        }
-        dir_name = format!("{} ({i})", p.dir_name);
-    };
-    if let Err(err) = res {
-        tracing::error!(package = p.id, "moving {} failed: {err}", src.display());
-        e.log(
-            Some(package_id),
-            LogLevel::Error,
-            &format!("moving to {dir_name} failed: {err}"),
-        )
-        .await;
-        return false;
-    }
+    // The folder is in place since the download started; its name was unique then.
+    let dir_name = p.dir_name.clone();
     let path = e.download_dir().join(&dir_name).display().to_string();
     if let Err(err) = db::set_package_finished(&e.db, &p.id, &dir_name, &path).await {
         tracing::error!(package = p.id, "{err}");

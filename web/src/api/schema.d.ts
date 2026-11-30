@@ -394,10 +394,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Finishes a package whose extraction failed, without extracting: moves its files out of
-         *     the incomplete folder as they are.
-         */
+        /** Finishes a package whose extraction failed, without extracting: its files stay as they are. */
         post: operations["finish_package"];
         delete?: never;
         options?: never;
@@ -722,7 +719,7 @@ export interface components {
             name: string;
         };
         /** @enum {string} */
-        ArchiveStatus: "pending" | "extracting" | "done" | "failed" | "needs_password";
+        ArchiveStatus: "pending" | "extracting" | "organizing" | "done" | "failed" | "needs_password";
         ArchiveView: {
             /** Format: int64 */
             created_at: number;
@@ -794,6 +791,10 @@ export interface components {
         };
         Event: {
             accounts: components["schemas"]["Account"][];
+            /** @description Percent of the archive sets extracting right now, by set id. */
+            archive_progress: {
+                [key: string]: number;
+            };
             /** @description Intakes still collecting links. */
             intakes: components["schemas"]["IntakeView"][];
             packages: components["schemas"]["PackageView"][];
@@ -1016,7 +1017,7 @@ export interface components {
             files: components["schemas"]["FileView"][];
             /**
              * Format: int64
-             * @description Set once every file is done and the package was moved out of `.incomplete`.
+             * @description Set once every file is done and every archive extracted.
              */
             finished_at?: number | null;
             /** @description The package folder was deleted after organizing. */

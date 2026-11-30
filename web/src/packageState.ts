@@ -19,6 +19,7 @@ export function packageState(p: Package): PackageState {
   const archives = p.archives
   if (count('downloading')) return { label: `Downloading ${done}/${files.length}`, tone: 'blue', active: true }
   if (archives.some((a) => a.status === 'extracting')) return { label: 'Extracting', tone: 'violet', active: true }
+  if (archives.some((a) => a.status === 'organizing')) return { label: 'Organizing', tone: 'violet', active: true }
   if (archives.some((a) => a.status === 'needs_password')) return { label: 'Needs password', tone: 'red', active: false }
   if (archives.some((a) => a.status === 'failed')) return { label: 'Extraction failed', tone: 'red', active: false }
   if (archives.some((a) => a.status === 'pending') && files.every((f) => f.status === 'done' || f.status === 'offline'))
@@ -79,8 +80,10 @@ export function packageSteps(p: Package, organizeOn: boolean): Step[] {
   else ex = { label: 'EX', state: 'skipped', note: p.finished_at ? 'no archives' : 'nothing extracted yet' }
 
   const o = p.organize_status
-  const org: Step =
-    o === 'done'
+  const moving = a.some((x) => x.status === 'organizing')
+  const org: Step = moving
+    ? { label: 'ORG', state: 'running', note: 'moving extracted files into the library' }
+    : o === 'done'
       ? { label: 'ORG', state: 'done', note: p.organize_note ?? 'organized' }
       : o === 'partial'
         ? { label: 'ORG', state: 'warn', note: p.organize_note ?? 'some files not recognised' }

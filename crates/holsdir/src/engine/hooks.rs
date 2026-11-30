@@ -71,7 +71,7 @@ pub(crate) fn fire(
             (env.clone(), stdin.clone(), db.clone(), package_id.clone());
         let (cwd, fallback_cwd) = (cwd.clone(), fallback_cwd.clone());
         tokio::spawn(async move {
-            // The package may have moved out of `.incomplete` since the event.
+            // The package folder may be gone (organized, removed) since the event.
             let cwd = if cwd.is_dir() { cwd } else { fallback_cwd };
             let outcome = run(&command, &env, &cwd, &stdin, timeout).await;
             let (level, msg) = match outcome {

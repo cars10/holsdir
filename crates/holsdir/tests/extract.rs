@@ -156,7 +156,7 @@ impl Drop for Env {
     }
 }
 
-/// Finished, or held back in `.incomplete` by a failed extraction.
+/// Finished, or held back (unfinished) by a failed extraction.
 fn settled(p: &PackageView) -> bool {
     let failed = p.archives.iter().any(|a| {
         matches!(
@@ -227,7 +227,7 @@ async fn multivolume_password_nested_cleanup_and_hooks() {
     );
     assert_eq!(
         files_in(&dir),
-        ["inner.txt", "movie.bin"],
+        [".holsdir", "inner.txt", "movie.bin"],
         "archives are deleted after extraction"
     );
     assert_eq!(
@@ -278,8 +278,8 @@ async fn unknown_password_then_retry() {
         "a failed extraction holds the package back"
     );
     assert!(
-        env.served(".incomplete/Locked/locked.7z").exists(),
-        "files stay in .incomplete"
+        env.served("Locked/locked.7z").exists(),
+        "files stay in the package folder"
     );
 
     env.engine
@@ -331,7 +331,7 @@ async fn refuses_path_traversal() {
     );
     assert!(!env.dir.join("downloads/evil.txt").exists());
     assert!(
-        !env.served(".incomplete/Evil/ok.txt").exists(),
+        !env.served("Evil/ok.txt").exists(),
         "nothing is extracted from a refused archive"
     );
 
@@ -441,8 +441,9 @@ async fn extracts_to_separate_dir() {
         [".holsdir", "inner.txt", "movie.bin"],
         "both levels land in the extract dir (marked as ours), nested archive cleaned up there"
     );
-    assert!(
-        files_in(&env.served("Show")).is_empty(),
+    assert_eq!(
+        files_in(&env.served("Show")),
+        [".holsdir"],
         "download dir keeps nothing after cleanup"
     );
 
@@ -501,7 +502,7 @@ async fn per_package_extract_override() {
 
     let on = env.wait(&on.packages[0].id, "extraction", settled).await;
     assert_eq!(on.archives.len(), 1);
-    assert_eq!(files_in(&env.served("On")), ["b.txt"]);
+    assert_eq!(files_in(&env.served("On")), [".holsdir", "b.txt"]);
 
     let off = env
         .wait(&off.packages[0].id, "finish", |p| p.finished_at.is_some())
@@ -511,7 +512,7 @@ async fn per_package_extract_override() {
         "extraction switched off for this package"
     );
     assert_eq!(off.extract, Some(false));
-    assert_eq!(files_in(&env.served("Off")), ["Off.7z"]);
+    assert_eq!(files_in(&env.served("Off")), [".holsdir", "Off.7z"]);
 
     // Extract now, although extraction is off for the package.
     env.engine.retry_extraction(&off.id, None).await.unwrap();
@@ -521,7 +522,7 @@ async fn per_package_extract_override() {
         })
         .await;
     assert_eq!(off.archives[0].status, ArchiveStatus::Done);
-    assert_eq!(files_in(&env.served("Off")), ["a.txt"]);
+    assert_eq!(files_in(&env.served("Off")), [".holsdir", "a.txt"]);
     let again = env
         .engine
         .retry_extraction(&off.id, None)
@@ -630,7 +631,7 @@ async fn sfv_mismatch_downloads_again() {
     let bad = file(&p, "bad.bin");
     assert_eq!(bad.status, holsdir::model::FileStatus::Waiting);
     assert_eq!(bad.bytes_done, 0);
-    assert!(!env.served(".incomplete/Sfv/bad.bin").exists());
+    assert!(!env.served("Sfv/bad.bin").exists());
     let p = env
         .wait(&p.id, "good file", |p| {
             file(p, "good.bin").status == holsdir::model::FileStatus::Done
@@ -665,7 +666,7 @@ async fn late_sfv_checks_earlier_files() {
     assert!(p.finished_at.is_none());
 }
 
-/// Checks pass but extraction fails: the package waits in .incomplete, the broken part is
+/// Checks pass but extraction fails: the package waits unfinished, the broken part is
 /// downloaded again, and extraction runs again.
 #[tokio::test]
 async fn broken_part_redownloaded_after_failed_extraction() {
@@ -691,7 +692,7 @@ async fn broken_part_redownloaded_after_failed_extraction() {
     );
     assert!(p.finished_at.is_none());
     assert!(
-        !env.served(".incomplete/Broken/big.bin").exists(),
+        !env.served("Broken/big.bin").exists(),
         "a failed run leaves no half-written files"
     );
 
@@ -710,48 +711,6 @@ async fn broken_part_redownloaded_after_failed_extraction() {
         .await;
     let out = std::path::PathBuf::from(p.download_path.unwrap()).join("big.bin");
     assert_eq!(std::fs::read(out).unwrap(), data);
-}
-
-/// Finishing renames the package folder when its name got taken meanwhile; the separate
-/// extraction folder stays the package's and is still found (and deleted with it).
-#[tokio::test]
-async fn extraction_folder_survives_a_renamed_package() {
-    let Some(env) = Env::new("renamed").await else {
-        return;
-    };
-    let out = env.dir.join("extracted");
-    let settings = Settings {
-        extract_dir: Some(out.display().to_string()),
-        ..env.engine.settings()
-    };
-    env.engine.update_settings(settings).await.unwrap();
-    env.write_src("movie.bin", b"movie");
-    env.sevenzip(&["a", "Show.7z", "movie.bin"]);
-    let mut urls = env.publish(&["Show.7z"]);
-    urls[0].push_str("?slow");
-
-    let p = env.add(urls, "Show").await;
-    assert_eq!(p.dir_name, "Show");
-    // Someone else's folder by that name appears while it downloads.
-    std::fs::create_dir_all(env.served("Show")).unwrap();
-    std::fs::write(env.served("Show/users.txt"), b"users").unwrap();
-
-    let p = env.wait(&p.id, "finish", settled).await;
-    assert_eq!(p.dir_name, "Show (2)");
-    assert_eq!(
-        p.extract_path.as_deref(),
-        Some(out.join("Show").display().to_string().as_str())
-    );
-    assert_eq!(files_in(&out.join("Show")), [".holsdir", "movie.bin"]);
-
-    env.engine.remove_package(&p.id, true).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        !out.join("Show").exists(),
-        "its extraction folder goes with it"
-    );
-    assert!(!env.served("Show (2)").exists());
-    assert_eq!(files_in(&env.served("Show")), ["users.txt"]);
 }
 
 /// A RAR part is checked against the checksums it carries as soon as it's downloaded: a broken
@@ -785,7 +744,7 @@ async fn broken_rar_part_is_caught_on_download() {
     let bad = file(&p, "Bad.part1.rar");
     assert_eq!(bad.status, holsdir::model::FileStatus::Waiting);
     assert_eq!(bad.bytes_done, 0);
-    assert!(!env.served(".incomplete/Parts/Bad.part1.rar").exists());
+    assert!(!env.served("Parts/Bad.part1.rar").exists());
 }
 
 /// Real RAR volumes (see `engine::extract::volume` for how they were made): downloaded,
@@ -895,12 +854,6 @@ async fn removing_stops_a_running_extraction() {
     env.engine.remove_package(&p.id, true).await.unwrap();
 
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let incomplete = env.served(".incomplete");
-    let left: Vec<String> = files_in(&incomplete)
-        .into_iter()
-        .filter(|n| !n.starts_with(".holsdir-discard-"))
-        .collect();
-    assert!(left.is_empty(), "left in .incomplete: {left:?}");
     assert!(!env.served("Big").exists());
     let events = env.hook_events();
     assert!(!events.contains("extraction_"), "{events}");

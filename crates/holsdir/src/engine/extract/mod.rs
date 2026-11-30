@@ -25,6 +25,8 @@ pub(crate) struct ExtractState {
     pub notify: Arc<Notify>,
     /// Running sets: id -> (package id, stop signal).
     running: Mutex<HashMap<String, (String, CancellationToken)>>,
+    /// Last percent of running sets, for the snapshot.
+    pub progress: Mutex<HashMap<String, u8>>,
 }
 
 /// Stops the package's running extractions (7-Zip is killed) and waits until they ended, so
@@ -158,6 +160,7 @@ async fn schedule(e: &Arc<Inner>) {
             let id = set.id.clone();
             run_set(&e, &tool, set, &cancel).await;
             e.extract.running.lock().unwrap().remove(&id);
+            e.extract.progress.lock().unwrap().remove(&id);
             e.extract.notify.notify_one();
         });
     }
@@ -223,6 +226,9 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
 
     match outcome {
         Outcome::Done { entries, password } => {
+            // Cleanup and moving into the library can take minutes (a copy across drives).
+            let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Organizing, None).await;
+            emit(e, &set.id).await;
             if let Some(pw) = &password {
                 let _ = archives::password_used(&e.db, pw).await;
             }
@@ -238,8 +244,8 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
             .await;
             cleanup(e, &p, &set, &dir).await;
             let nested = register_nested(e, &p, &set, &out, &entries).await;
-            // Still `extracting` here, so the package can't finish (and move) while its
-            // videos are organized.
+            // Still active here, so the package can't finish (and move) while its videos are
+            // organized.
             let paths: Vec<String> = entries
                 .iter()
                 .filter(|x| !x.is_dir)
@@ -388,7 +394,12 @@ async fn extract(
     }
 
     let (bus, set_id, pkg_id) = (e.bus.clone(), set.id.clone(), p.id.clone());
-    let progress = move |percent: u8| {
+    let progress = |percent: u8| {
+        e.extract
+            .progress
+            .lock()
+            .unwrap()
+            .insert(set_id.clone(), percent);
         bus.send(Event::ArchiveProgress {
             id: set_id.clone(),
             package_id: pkg_id.clone(),

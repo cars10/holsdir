@@ -23,9 +23,9 @@ const groups = computed(() => {
   return {
     all,
     // Still downloading (offline links don't count) or still extracting: what the server hasn't
-    // moved out of .incomplete yet. In download order, so ↑/↓ match what you see.
+    // finished yet. In download order, so ↑/↓ match what you see.
     unfinished: queueOf(live.list).filter(
-      (p) => p.files.some((f) => f.status !== 'done' && f.status !== 'offline') || p.archives.some((a) => a.status === 'pending' || a.status === 'extracting'),
+      (p) => p.files.some((f) => f.status !== 'done' && f.status !== 'offline') || p.archives.some((a) => a.status === 'pending' || a.status === 'extracting' || a.status === 'organizing'),
     ),
     active: all.filter((p) => packageState(p).active),
     finished: all.filter((p) => p.finished_at),

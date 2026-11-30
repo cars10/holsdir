@@ -19,6 +19,8 @@ pub enum Event {
         accounts: Vec<Account>,
         /// Intakes still collecting links.
         intakes: Vec<IntakeView>,
+        /// Percent of the archive sets extracting right now, by set id.
+        archive_progress: std::collections::HashMap<String, u8>,
     },
     /// A package was added or changed (priority, finished). Includes its files.
     Package {
