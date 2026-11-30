@@ -32,7 +32,10 @@ const chart = computed(() => {
 })
 
 const active = computed(() => live.list.filter((p) => !p.staged && packageState(p).active))
-const files = computed(() => active.value.flatMap((p) => p.files))
+// Only packages with files still to fetch: a fully downloaded package that is extracting
+// would otherwise pin the bar at 100%.
+const toFetch = (p: Schemas['PackageView']) => p.files.some((f) => f.status === 'queued' || f.status === 'downloading' || f.status === 'waiting')
+const files = computed(() => active.value.filter(toFetch).flatMap((p) => p.files))
 // Files without a known size are left out of the byte totals rather than counted as zero.
 function bytesOf(fs: Schemas['FileView'][]) {
   const s = fs.filter((f) => f.size != null)
@@ -47,6 +50,10 @@ const extracting = computed(() =>
     p.archives.filter((a) => a.status === 'extracting').map((a) => ({ pkg: p.name, name: a.first_part, pct: live.archiveProgress.get(a.id) ?? 0 })),
   ),
 )
+
+// Nothing left to download: the strip shows extraction progress instead.
+const extractOnly = computed(() => !files.value.length && extracting.value.length > 0)
+const extractPct = computed(() => extracting.value.reduce((s, x) => s + x.pct, 0) / (extracting.value.length || 1))
 
 const status = computed(() => {
   if (!live.connected) return { label: 'Offline', text: 'text-amber', dot: 'bg-amber' }
@@ -73,7 +80,7 @@ const stats = computed(() => [
   { label: 'Queue', value: counts.value || '–', cls: 'hidden xl:block' },
 ])
 // Bytes moving (or about to): the full strip. Otherwise just the status line.
-const busy = computed(() => files.value.length > 0)
+const busy = computed(() => files.value.length > 0 || extractOnly.value)
 
 const pending = useBusy()
 const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings', { body: { paused: !live.paused } }))
@@ -88,7 +95,14 @@ const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings
     <div class="mx-auto flex h-14 max-w-[1400px] items-center gap-3 px-4 sm:gap-5 md:px-10">
       <span class="caps flex shrink-0 items-center gap-2" :class="status.text"><span class="size-1.5 rounded-xs" :class="status.dot" />{{ status.label }}</span>
 
-      <template v-if="busy">
+      <template v-if="extractOnly">
+        <span class="num min-w-0 truncate text-xs text-muted sm:max-w-[40%]">{{ extracting.map((x) => x.name).join(', ') }}</span>
+        <div class="hidden h-1.5 min-w-16 flex-1 overflow-hidden rounded-xs bg-line sm:block">
+          <div class="h-full rounded-xs bg-violet transition-[width] duration-700" :style="{ width: `${extractPct}%` }" />
+        </div>
+        <span class="num shrink-0 text-lg font-medium">{{ extractPct.toFixed(0) }}%</span>
+      </template>
+      <template v-else-if="busy">
         <span class="num shrink-0 text-lg font-medium whitespace-nowrap" :class="live.totalSpeed ? 'text-text' : 'text-muted'">{{ speed(live.totalSpeed) }}</span>
         <svg class="hidden h-8 w-28 shrink-0 lg:block" :viewBox="`0 0 ${SAMPLES - 1} 100`" preserveAspectRatio="none" role="img" :aria-label="`Speed over the last 2 minutes, peak ${speed(peak)}`">
           <title>peak {{ speed(peak) }}</title>

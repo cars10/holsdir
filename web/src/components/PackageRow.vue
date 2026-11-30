@@ -171,6 +171,10 @@ function linkClick(f: Schemas['FileView'], action: LinkAction) {
   })
 }
 
+// Redownload and remove delete files the extractor may be reading right now.
+const unpacking = computed(() => props.pkg.archives.some((a) => a.status === 'extracting' || a.status === 'organizing'))
+const linkBlocked = (la: LinkAction) => unpacking.value && (la === 'redownload' || la === 'remove')
+
 const linkTitle: Record<LinkAction, string> = { pause: 'Pause link', resume: 'Start link', redownload: 'Redownload link', remove: 'Remove link' }
 const linkIcon: Record<LinkAction, 'pause' | 'play' | 'refresh' | 'trash'> = { pause: 'pause', resume: 'play', redownload: 'refresh', remove: 'trash' }
 // Files and archives share the columns; the actions column only while links can change.
@@ -411,8 +415,8 @@ function run(key: string, danger: boolean) {
             :key="la"
             class="btn h-[26px] px-0 text-muted"
             :class="linkArmed === `${f.id}:${la}` ? 'w-auto px-2 text-xs text-red' : 'w-[26px] opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100'"
-            :disabled="busy(`link:${f.id}`)"
-            :title="linkTitle[la]"
+            :disabled="busy(`link:${f.id}`) || linkBlocked(la)"
+            :title="linkBlocked(la) ? `${linkTitle[la]}: not while extracting` : linkTitle[la]"
             :aria-label="`${linkTitle[la]}: ${f.name}`"
             @click="linkClick(f, la)"
           >
