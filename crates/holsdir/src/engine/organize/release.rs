@@ -38,6 +38,11 @@ pub enum Kind {
 
 static EPISODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^S(\d{1,2})((?:-?E\d{1,3})+)$").unwrap());
+static DISC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^S\d{1,2}D\d{1,2}$").unwrap());
+static TWO_DIGITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d\d$").unwrap());
+/// ` - 05` / ` - 05v2` after a fansub title: the episode, numbered without a season.
+static FANSUB_EP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s-\s(\d{1,4})(?:v\d)?(?:\s|$)").unwrap());
 static SEASON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^S(\d{1,2})$").unwrap());
 static EPISODE_X: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(\d{1,2})x(\d{2,3})$").unwrap());
@@ -59,6 +64,18 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("pl", "Polish"),
     ("ru", "Russian"),
     ("ja", "Japanese"),
+    ("zh", "Chinese"),
+    ("ko", "Korean"),
+    ("tr", "Turkish"),
+    ("uk", "Ukrainian"),
+    ("pt", "Portuguese"),
+    ("sv", "Swedish"),
+    ("da", "Danish"),
+    ("no", "Norwegian"),
+    ("fi", "Finnish"),
+    ("cs", "Czech"),
+    ("hu", "Hungarian"),
+    ("hi", "Hindi"),
 ];
 
 fn language(token: &str) -> Option<&'static str> {
@@ -72,6 +89,18 @@ fn language(token: &str) -> Option<&'static str> {
         "polish" => "pl",
         "russian" => "ru",
         "japanese" => "ja",
+        "chinese" => "zh",
+        "korean" => "ko",
+        "turkish" => "tr",
+        "ukrainian" => "uk",
+        "portuguese" => "pt",
+        "swedish" => "sv",
+        "danish" => "da",
+        "norwegian" => "no",
+        "finnish" => "fi",
+        "czech" => "cs",
+        "hungarian" => "hu",
+        "hindi" => "hi",
         _ => return None,
     })
 }
@@ -83,7 +112,7 @@ fn source(token: &str) -> Option<&'static str> {
         "bluray" | "blu-ray" | "bdrip" | "brrip" | "bd" => "BluRay",
         "remux" => "Remux",
         "hdtv" => "HDTV",
-        "dvdrip" | "dvd" | "dvdr" => "DVD",
+        "dvdrip" | "dvd" | "dvdr" | "dvd5" | "dvd9" => "DVD",
         "hdrip" => "HDRip",
         _ => return None,
     })
@@ -163,6 +192,15 @@ const OTHER_TAGS: &[&str] = &[
     "custom",
     "read.nfo",
     "nfofix",
+    "dirfix",
+    "bonus",
+    "3d",
+    "ws",
+    "pal",
+    "ntsc",
+    "doku",
+    "anime",
+    "dtsd",
     "limited",
     "festival",
 ];
@@ -170,9 +208,37 @@ const OTHER_TAGS: &[&str] = &[
 /// Parses one name (a file stem or a directory name).
 pub fn parse(name: &str) -> Release {
     let mut r = Release::default();
+    // `[GRP] Show Name …`: a leading bracket is the group (fansub style), not the title.
+    let mut fansub = None;
+    let name = match name
+        .trim_start()
+        .strip_prefix('[')
+        .and_then(|n| n.split_once(']'))
+    {
+        Some((group, rest)) if !group.trim().is_empty() => {
+            r.group = Some(group.trim().to_string());
+            fansub = Some(rest);
+            rest
+        }
+        _ => name,
+    };
+    // shortcut: ` - 05` is read as S01E05, but long anime count episodes across seasons
+    // (absolute numbering), so later seasons get the wrong number; map via TMDB episode groups
+    // if that shows up in practice.
+    let rewritten;
+    let name = match fansub.and_then(|rest| FANSUB_EP.captures(rest)) {
+        Some(c) => {
+            let m = c.get(0).unwrap();
+            rewritten = format!("{} S01E{} {}", &name[..m.start()], &c[1], &name[m.end()..]);
+            rewritten.as_str()
+        }
+        None => name,
+    };
+    // Brackets too: `Inception (2010)` is how Plex/Jellyfin name things. A lone `-` is the
+    // separator in `Show Name - S01E01`, not part of the title.
     let mut tokens: Vec<&str> = name
-        .split(['.', ' ', '_'])
-        .filter(|t| !t.is_empty())
+        .split(['.', ' ', '_', '(', ')', '[', ']'])
+        .filter(|t| !t.is_empty() && *t != "-")
         .collect();
     // `x264-GRP` → codec token + group.
     if let Some(last) = tokens.last().copied()
@@ -186,11 +252,19 @@ pub fn parse(name: &str) -> Release {
         *tokens.last_mut().unwrap() = head;
     }
 
-    // The first token that can't be part of a title.
+    // The first token that can't be part of a title. Disc images (`S01D02`) and daily shows or
+    // sports (`2026.11.29`) end it too, but can't be looked up as a movie or an episode.
     let mut end = tokens.len();
+    let mut unsortable = false;
     for (i, t) in tokens.iter().enumerate() {
         let lower = t.to_ascii_lowercase();
-        if let Some(c) = EPISODE.captures(t) {
+        let date = i > 0
+            && YEAR.is_match(t)
+            && tokens.get(i + 1).is_some_and(|m| TWO_DIGITS.is_match(m))
+            && tokens.get(i + 2).is_some_and(|d| TWO_DIGITS.is_match(d));
+        if date || DISC.is_match(t) {
+            unsortable = true;
+        } else if let Some(c) = EPISODE.captures(t) {
             r.kind = Kind::Episode;
             r.season = c[1].parse().ok();
             r.episodes = EPISODE_NUM
@@ -224,6 +298,9 @@ pub fn parse(name: &str) -> Release {
         let lower = t.to_ascii_lowercase();
         if let Some(l) = language(&lower) {
             r.language.get_or_insert(l);
+        } else if r.year.is_none() && YEAR.is_match(t) {
+            // `Title.GERMAN.2026.DL…`: some groups put the language first.
+            r.year = t.parse().ok();
         } else if let Some(c) = RESOLUTION.captures(t) {
             r.resolution = Some(format!("{}p", &c[1]));
         } else if let Some(s) = source(&lower) {
@@ -253,7 +330,7 @@ pub fn parse(name: &str) -> Release {
     if r.kind == Kind::Unknown && !r.title.is_empty() && (r.year.is_some() || end < tokens.len()) {
         r.kind = Kind::Movie;
     }
-    if r.title.is_empty() {
+    if r.title.is_empty() || unsortable {
         r.kind = Kind::Unknown;
     }
     r
@@ -384,6 +461,88 @@ mod tests {
         assert_eq!(r.title, "show name");
         let r = parse("Some_Movie_2011_720p_BluRay");
         assert_eq!((r.title.as_str(), r.year), ("Some Movie", Some(2011)));
+        let r = parse("Inception (2010)");
+        assert_eq!(
+            (r.kind, r.title.as_str(), r.year),
+            (Kind::Movie, "Inception", Some(2010))
+        );
+        let r = parse("Blade Runner 2049 (2017) [1080p]");
+        assert_eq!(
+            (r.title.as_str(), r.year),
+            ("Blade Runner 2049", Some(2017))
+        );
+        assert_eq!(r.resolution.as_deref(), Some("1080p"));
+        let r = parse("Show Name - S01E02 - Pilot");
+        assert_eq!((r.kind, r.title.as_str()), (Kind::Episode, "Show Name"));
+        let r = parse("[SubsPlease] Frieren - 05v2 (1080p) [ABCD1234]");
+        assert_eq!(
+            (r.kind, r.title.as_str(), r.season, r.episodes.as_slice()),
+            (Kind::Episode, "Frieren", Some(1), &[5][..])
+        );
+        // Without a fansub group, ` - 12` may be part of a title: left alone.
+        assert_eq!(parse("Show Name - 12").kind, Kind::Unknown);
+        let r = parse("[GRP] Show Name S01E02 [1080p]");
+        assert_eq!(
+            (r.title.as_str(), r.group.as_deref()),
+            ("Show Name", Some("GRP"))
+        );
+    }
+
+    #[test]
+    fn xrel_names() {
+        // Tags after the year that used to end up in the title.
+        for (name, title, year) in [
+            (
+                "The.End.of.Oak.Street.2026.CHiNESE.2160p.WEB.H265-byteFactory",
+                "The End of Oak Street",
+                2026,
+            ),
+            (
+                "Raging.Bull.1980.BONUS.COMPLETE.BLURAY-FULLBRUTALiTY",
+                "Raging Bull",
+                1980,
+            ),
+            (
+                "Money.from.Home.1953.3D.COMPLETE.BLURAY-UNRELiABLE",
+                "Money from Home",
+                1953,
+            ),
+            (
+                "Black.Belly.Of.The.Tarantula.1971.WS.2160P.UHD.BLURAY.H265-UNDERTAKERS",
+                "Black Belly Of The Tarantula",
+                1971,
+            ),
+            (
+                "Teenage.Mutant.Ninja.Turtles.1990.DIRFIX.MULTi.COMPLETE.UHD.BLURAY-MONUMENT",
+                "Teenage Mutant Ninja Turtles",
+                1990,
+            ),
+            (
+                "Blades.of.the.Guardians.GERMAN.2026.DL.PAL.DVDR-Goodboy",
+                "Blades of the Guardians",
+                2026,
+            ),
+        ] {
+            let r = parse(name);
+            assert_eq!(
+                (r.kind, r.title.as_str(), r.year),
+                (Kind::Movie, title, Some(year)),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            parse("The.End.of.Oak.Street.2026.TURKiSH.1080p.WEB").language,
+            Some("tr")
+        );
+        // Disc images, sports and daily shows aren't guessed at.
+        for name in [
+            "Mr.Benn.S01D02.COMPLETE.UHD.BLURAY-WRTB",
+            "Jesus.1999.S01D01.MULTi.COMPLETE.BLURAY-FULLSiZE",
+            "NHL.2026.11.29.Vancouver.Canucks.Vs.Boston.Bruins.720p.WEB.H264-NiGHTNiNJAS",
+            "Watch.What.Happens.Live.2026.11.29.1080p.WEB.h264-EDITH",
+        ] {
+            assert_eq!(parse(name).kind, Kind::Unknown, "{name}");
+        }
     }
 
     #[test]

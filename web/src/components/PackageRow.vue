@@ -1,3 +1,10 @@
+<script lang="ts">
+import { reactive } from 'vue'
+// Outside the component: a package drops out of Unfinished for a moment between its last
+// download and its archives showing up, and the remounted row would come back collapsed.
+const opened = reactive(new Set<string>())
+</script>
+
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
@@ -17,7 +24,10 @@ const emit = defineEmits<{ move: [by: -1 | 1] }>()
 const live = useLive()
 // Every button here waits for its request: no second click while the first is on its way.
 const { busy, run: act } = useBusy()
-const open = ref(false)
+const open = computed({
+  get: () => opened.has(props.pkg.id),
+  set: (v) => (v ? opened.add(props.pkg.id) : opened.delete(props.pkg.id)),
+})
 const menu = ref<HTMLElement | null>(null)
 const menuPos = ref({ top: 0, right: 0 })
 // The action awaiting its second click; destructive ones need confirming.
