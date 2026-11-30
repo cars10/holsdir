@@ -68,7 +68,7 @@ Bootstrap settings come from environment variables. Everything else, including t
 
 
 ## Click'n'Load
-Without port forwarding, the Chrome extension in `extension/` redirects `127.0.0.1:9666` to holsdir on another machine: load it unpacked (`chrome://extensions`, developer mode), click its icon and enter e.g. `http://192.168.1.10:9666`. holsdir's port must then be published on the LAN (`-p 9666:9666`), which lets anyone on that network stage links.
+Without port forwarding, the Chrome extension in `extension/` redirects `127.0.0.1:9666` to holsdir on another machine: load it unpacked (`chrome://extensions`, developer mode), click its icon and enter e.g. `http://192.168.1.10:9666`. It also runs in Firefox 128+, including Firefox for Android, once signed: CI signs every change on main and publishes it at `https://github.com/cars10/holsdir/releases/download/extension/holsdir-clicknload.xpi` (install with "Install extension from file"); there, saving the address asks for access to all sites, which the redirect needs. holsdir's port must then be published on the LAN (`-p 9666:9666`), which lets anyone on that network stage links.
 
 ## API
 
