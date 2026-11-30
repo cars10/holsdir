@@ -752,7 +752,7 @@ export interface components {
              */
             free: number;
             path: string;
-            /** @description "downloads" or "extract". */
+            /** @description "downloads", "extract" or "media". */
             role: string;
             /** Format: int64 */
             total: number;
@@ -1018,6 +1018,8 @@ export interface components {
             series_template: string;
             unsorted_template: string;
         };
+        /** @enum {string} */
+        Priority: "normal" | "low" | "lowest";
         Progress: {
             files: components["schemas"]["FileProgress"][];
             /**
@@ -1090,6 +1092,18 @@ export interface components {
              * @default 5
              */
             extract_max_depth: number;
+            /**
+             * @description CPU and disk priority of 7-Zip.
+             * @default normal
+             */
+            extract_priority: components["schemas"]["Priority"];
+            /**
+             * Format: int32
+             * @description Threads per extraction, 0 = all cores. Only 7z (LZMA2) uses more than one; 7-Zip
+             *     decodes RAR and zip on one core whatever this says.
+             * @default 0
+             */
+            extract_threads: number;
             /**
              * Format: int64
              * @description Hook processes are killed after this long.
@@ -1194,6 +1208,12 @@ export interface components {
             extract_dir?: string | null;
             /** Format: int32 */
             extract_max_depth?: number | null;
+            extract_priority?: components["schemas"]["Priority"] | null;
+            /**
+             * Format: int32
+             * @description 0 = all cores.
+             */
+            extract_threads?: number | null;
             /** Format: int64 */
             hook_timeout_secs?: number | null;
             hooks?: components["schemas"]["Hook"][] | null;
@@ -1227,7 +1247,7 @@ export interface components {
             setup_token: string;
         };
         SystemInfo: {
-            /** @description Free space where downloads and (if set apart) extracted files go. */
+            /** @description Free space where downloads, extracted files (if set apart) and the media library go. */
             disks: components["schemas"]["Disk"][];
             /** @description Where finished downloads go (the setting, or its default). */
             download_dir: string;

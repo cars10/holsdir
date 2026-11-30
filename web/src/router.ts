@@ -11,7 +11,7 @@ export const router = createRouter({
         { path: '', name: 'dashboard', meta: { title: 'Dashboard', hint: 'Queue, problems and storage at a glance.' }, component: () => import('./views/DashboardView.vue') },
         { path: 'downloads', name: 'downloads', meta: { title: 'Downloads', hint: 'Every package, in queue order.' }, component: () => import('./views/DownloadsView.vue') },
         { path: 'add', name: 'add links', meta: { title: 'Add links', hint: 'Paste links or drop a .dlc. They are checked and staged for review.' }, component: () => import('./views/AddView.vue') },
-        { path: 'settings/:section?', name: 'settings', meta: { title: 'Settings', hint: 'Downloads, accounts, extraction, media library, hooks, API access and logs.' }, component: () => import('./views/SettingsView.vue') },
+        { path: 'settings/:section?', name: 'settings', meta: { title: 'Settings', hint: 'Accounts, downloads, extraction, media library, hooks, API access and logs.' }, component: () => import('./views/SettingsView.vue') },
       ],
     },
     { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { public: true } },

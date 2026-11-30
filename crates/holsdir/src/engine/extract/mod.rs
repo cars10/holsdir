@@ -410,6 +410,8 @@ async fn extract(
             first,
             password.as_deref().unwrap_or(NO_PASSWORD),
             out,
+            e.settings().extract_threads,
+            e.settings().extract_priority,
             progress,
         )
         .await;

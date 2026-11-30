@@ -23,10 +23,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:trixie-slim
 # 7zip-rar lives in Debian's non-free component; mediainfo reads quality tags for organizing.
+# util-linux brings ionice for low priority extraction.
 # curl, wget and jq are for user hooks (`sh -c`), which typically call a webhook or an API.
 RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
-    && apt-get install -y --no-install-recommends 7zip 7zip-rar mediainfo ca-certificates curl wget jq \
+    && apt-get install -y --no-install-recommends 7zip 7zip-rar mediainfo util-linux ca-certificates curl wget jq \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data /opt/downloads /opt/media \
     && chmod 777 /data /opt/downloads /opt/media

@@ -449,6 +449,25 @@ async fn extracts_to_separate_dir() {
     let mut bad = env.engine.settings();
     bad.extract_dir = Some("relative/path".into());
     assert!(env.engine.update_settings(bad).await.is_err());
+
+    // Below a file: unusable even for root, which ignores permission bits.
+    let file = out.join("Show").join("inner.txt");
+    let mut unwritable = env.engine.settings();
+    unwritable.extract_dir = Some(file.join("sub").display().to_string());
+    let err = env
+        .engine
+        .update_settings(unwritable.clone())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not writable"), "{err}");
+    // Not checked while extraction is off, but again when it is switched on.
+    unwritable.extract = false;
+    env.engine
+        .update_settings(unwritable.clone())
+        .await
+        .unwrap();
+    unwritable.extract = true;
+    assert!(env.engine.update_settings(unwritable).await.is_err());
 }
 
 #[tokio::test]

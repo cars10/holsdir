@@ -48,8 +48,8 @@ function date(ts: number | null | undefined) {
 
 // One section at a time; the open one is in the path (/settings/organize) so it can be linked.
 const sections = [
-  { key: 'downloads', label: 'Downloads' },
   { key: 'accounts', label: 'Accounts' },
+  { key: 'downloads', label: 'Downloads' },
   { key: 'extraction', label: 'Extraction' },
   { key: 'organize', label: 'Organize' },
   { key: 'hooks', label: 'Hooks' },
@@ -57,7 +57,7 @@ const sections = [
   { key: 'logs', label: 'Logs' },
 ] as const
 const route = useRoute()
-const section = computed(() => sections.find((x) => x.key === route.params.section)?.key ?? 'downloads')
+const section = computed(() => sections.find((x) => x.key === route.params.section)?.key ?? sections[0].key)
 
 onMounted(async () => {
   load()

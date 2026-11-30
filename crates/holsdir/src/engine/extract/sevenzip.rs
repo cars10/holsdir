@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
+
+use crate::settings::Priority;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
@@ -20,6 +22,9 @@ static PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,3})%").unw
 #[derive(Debug, Clone)]
 pub struct SevenZip {
     pub path: PathBuf,
+    /// `nice` and `ionice`, for low priority extraction; either may be missing.
+    nice: Option<PathBuf>,
+    ionice: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -42,20 +47,38 @@ pub enum Error {
 impl SevenZip {
     /// Looks for 7-Zip in PATH. `7za` is skipped: it can't read RAR.
     pub fn find() -> Option<Self> {
-        let path = std::env::var_os("PATH")?;
-        for name in ["7zz", "7z"] {
-            for dir in std::env::split_paths(&path) {
-                let p = dir.join(name);
-                if p.is_file() {
-                    return Some(Self { path: p });
-                }
-            }
-        }
-        None
+        Some(Self {
+            path: find_in_path("7zz").or_else(|| find_in_path("7z"))?,
+            nice: find_in_path("nice"),
+            ionice: find_in_path("ionice"),
+        })
     }
 
     fn cmd(&self) -> Command {
-        let mut c = Command::new(&self.path);
+        self.cmd_with_priority(Priority::Normal)
+    }
+
+    /// `nice` and `ionice` exec into 7-Zip, so the pid (and `kill_on_drop`) stays 7-Zip's.
+    fn cmd_with_priority(&self, priority: Priority) -> Command {
+        let (niceness, io_class) = match priority {
+            Priority::Normal => ("0", &[][..]),
+            // Best-effort class, lowest level of it.
+            Priority::Low => ("10", &["-c", "2", "-n", "7"][..]),
+            Priority::Lowest => ("19", &["-c", "3"][..]),
+        };
+        let mut c = match (&self.nice, &self.ionice) {
+            (Some(nice), ionice) if priority != Priority::Normal => {
+                let mut c = Command::new(nice);
+                c.args(["-n", niceness]);
+                if let Some(ionice) = ionice {
+                    // -t: carry on at normal disk priority where it can't be set.
+                    c.arg(ionice).args(io_class).arg("-t");
+                }
+                c.arg(&self.path);
+                c
+            }
+            _ => Command::new(&self.path),
+        };
         // No terminal, no prompts: a password question would hang forever.
         c.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -103,15 +126,21 @@ impl SevenZip {
     }
 
     /// Extracts into `out_dir`, renaming instead of overwriting existing files.
+    /// `threads`: 0 = 7-Zip's default (all cores).
     pub async fn extract(
         &self,
         archive: &Path,
         password: &str,
         out_dir: &Path,
+        threads: u32,
+        priority: Priority,
         mut progress: impl FnMut(u8),
     ) -> Result<(), Error> {
-        let mut child = self
-            .cmd()
+        let mut cmd = self.cmd_with_priority(priority);
+        if threads > 0 {
+            cmd.arg(format!("-mmt={threads}"));
+        }
+        let mut child = cmd
             .args([
                 "x",
                 "-y",
@@ -167,6 +196,12 @@ impl SevenZip {
             Err(classify_failure(&err))
         }
     }
+}
+
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
 }
 
 fn classify_failure(text: &str) -> Error {
@@ -244,6 +279,37 @@ pub fn unsafe_entry(entries: &[Entry]) -> Option<&Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn priority_wraps_in_nice_and_ionice() {
+        let args = |z: &SevenZip, p| {
+            let c = z.cmd_with_priority(p);
+            let c = c.as_std();
+            std::iter::once(c.get_program())
+                .chain(c.get_args())
+                .map(|a| a.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut z = SevenZip {
+            path: "/bin/7z".into(),
+            nice: Some("/bin/nice".into()),
+            ionice: Some("/bin/ionice".into()),
+        };
+        assert_eq!(args(&z, Priority::Normal), "/bin/7z");
+        assert_eq!(
+            args(&z, Priority::Low),
+            "/bin/nice -n 10 /bin/ionice -c 2 -n 7 -t /bin/7z"
+        );
+        assert_eq!(
+            args(&z, Priority::Lowest),
+            "/bin/nice -n 19 /bin/ionice -c 3 -t /bin/7z"
+        );
+        z.ionice = None;
+        assert_eq!(args(&z, Priority::Lowest), "/bin/nice -n 19 /bin/7z");
+        z.nice = None;
+        assert_eq!(args(&z, Priority::Lowest), "/bin/7z");
+    }
 
     const LISTING: &str = "\
 7-Zip 25.00

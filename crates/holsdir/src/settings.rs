@@ -48,6 +48,11 @@ pub struct Settings {
     /// How deep archives inside archives are extracted (0 = only downloaded ones).
     pub extract_max_depth: u32,
     pub max_parallel_extractions: u32,
+    /// Threads per extraction, 0 = all cores. Only 7z (LZMA2) uses more than one; 7-Zip
+    /// decodes RAR and zip on one core whatever this says.
+    pub extract_threads: u32,
+    /// CPU and disk priority of 7-Zip.
+    pub extract_priority: Priority,
     /// Shell commands run on events (see examples/hooks).
     pub hooks: Vec<Hook>,
     /// Hook processes are killed after this long.
@@ -65,6 +70,16 @@ pub enum Cleanup {
     Keep,
     /// Move parts to `<download dir>/.trash/<package dir>`.
     Trash,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Normal,
+    /// Yields to other work: nice 10, lowest best-effort disk priority.
+    Low,
+    /// Only uses what nothing else needs: nice 19, idle disk class.
+    Lowest,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -127,6 +142,8 @@ impl Default for Settings {
             extract_cleanup: Cleanup::Delete,
             extract_max_depth: 5,
             max_parallel_extractions: 1,
+            extract_threads: 0,
+            extract_priority: Priority::Normal,
             hooks: Vec::new(),
             hook_timeout_secs: 600,
             hosters: BTreeMap::new(),
@@ -147,6 +164,9 @@ impl Settings {
         }
         if !(1..=8).contains(&self.max_parallel_extractions) {
             return Err("max_parallel_extractions must be 1-8".into());
+        }
+        if self.extract_threads > 64 {
+            return Err("extract_threads must be at most 64".into());
         }
         if self.extract_max_depth > 10 {
             return Err("extract_max_depth must be at most 10".into());

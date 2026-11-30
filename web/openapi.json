@@ -1965,7 +1965,7 @@
           },
           "role": {
             "type": "string",
-            "description": "\"downloads\" or \"extract\"."
+            "description": "\"downloads\", \"extract\" or \"media\"."
           },
           "total": {
             "type": "integer",
@@ -2858,6 +2858,14 @@
           }
         }
       },
+      "Priority": {
+        "type": "string",
+        "enum": [
+          "normal",
+          "low",
+          "lowest"
+        ]
+      },
       "Progress": {
         "type": "object",
         "required": [
@@ -3030,6 +3038,18 @@
             "default": 5,
             "minimum": 0
           },
+          "extract_priority": {
+            "$ref": "#/components/schemas/Priority",
+            "description": "CPU and disk priority of 7-Zip.",
+            "default": "normal"
+          },
+          "extract_threads": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Threads per extraction, 0 = all cores. Only 7z (LZMA2) uses more than one; 7-Zip\ndecodes RAR and zip on one core whatever this says.",
+            "default": 0,
+            "minimum": 0
+          },
           "hook_timeout_secs": {
             "type": "integer",
             "format": "int64",
@@ -3193,6 +3213,25 @@
             "format": "int32",
             "minimum": 0
           },
+          "extract_priority": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "extract_threads": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "0 = all cores.",
+            "minimum": 0
+          },
           "hook_timeout_secs": {
             "type": [
               "integer",
@@ -3351,7 +3390,7 @@
             "items": {
               "$ref": "#/components/schemas/Disk"
             },
-            "description": "Free space where downloads and (if set apart) extracted files go."
+            "description": "Free space where downloads, extracted files (if set apart) and the media library go."
           },
           "download_dir": {
             "type": "string",

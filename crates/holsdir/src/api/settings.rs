@@ -69,6 +69,9 @@ pub struct SettingsPatch {
     tmdb_api_key: Option<String>,
     extract_max_depth: Option<u32>,
     max_parallel_extractions: Option<u32>,
+    /// 0 = all cores.
+    extract_threads: Option<u32>,
+    extract_priority: Option<crate::settings::Priority>,
     hooks: Option<Vec<crate::settings::Hook>>,
     hook_timeout_secs: Option<u64>,
     hosters: Option<BTreeMap<String, HosterLimits>>,

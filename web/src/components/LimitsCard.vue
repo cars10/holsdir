@@ -2,15 +2,20 @@
 import { onMounted, ref } from 'vue'
 import { useBusy } from '../busy'
 import { api, errorMessage, type Schemas } from '../api/client'
+import DiskUsage from './DiskUsage.vue'
+import Switch from './Switch.vue'
 
 const { busy, run } = useBusy()
 const form = ref<Schemas['Settings'] | null>(null)
 const saved = ref(false)
 const error = ref<string | null>(null)
+const disk = ref<Schemas['Disk'] | undefined>()
+const loadDisk = async () => (disk.value = (await api.GET('/api/v1/system')).data?.disks.find((d) => d.role === 'downloads'))
 
 onMounted(async () => {
   const { data } = await api.GET('/api/v1/settings')
   form.value = data ?? null
+  loadDisk()
 })
 
 const save = () =>
@@ -27,6 +32,7 @@ const save = () =>
       return
     }
     form.value = data
+    loadDisk()
     saved.value = true
     setTimeout(() => (saved.value = false), 1500)
   })
@@ -44,8 +50,9 @@ const fields = [
     <div class="px-5 pt-5 font-semibold">Downloads</div>
     <p class="px-5 pt-1 text-muted">Changes apply immediately, also to running downloads.</p>
     <div class="px-5 pt-5">
-      <label class="label" for="download-dir">Download folder <span class="font-normal text-faint">· empty = /opt/downloads</span></label>
+      <label class="label" for="download-dir">Download folder <span class="font-normal text-faint">· make sure to mount your volume to this path, e.g. path/to/my/local/dir:{{form.download_dir?.trim()}}</span></label>
       <input id="download-dir" v-model="form.download_dir" class="input num" placeholder="/opt/downloads" autocomplete="off" spellcheck="false" />
+      <DiskUsage v-if="disk && (form.download_dir?.trim() || disk.path) === disk.path" :disk="disk" class="mt-1" />
     </div>
     <div class="grid gap-6 p-5 sm:grid-cols-2 xl:grid-cols-4">
       <div v-for="f in fields" :key="f.key">
@@ -55,7 +62,7 @@ const fields = [
       </div>
     </div>
     <div class="flex flex-col gap-2 px-5 pb-5 text-muted">
-      <label class="flex items-center gap-2"><input v-model="form.auto_confirm" type="checkbox" class="accent-accent" /> Start added links immediately (skip review)</label>
+      <Switch v-model="form.auto_confirm" label="Start added links immediately (skip review)" />
     </div>
     <div class="flex flex-wrap items-center gap-3 px-5 pb-5">
       <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>

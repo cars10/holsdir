@@ -6,8 +6,9 @@ import HosterIcon from '../components/HosterIcon.vue'
 import PackageRow from '../components/PackageRow.vue'
 import StagedList from '../components/StagedList.vue'
 import Icon from '../components/Icon.vue'
+import DiskUsage from '../components/DiskUsage.vue'
 import { ago, bytes, duration } from '../format'
-import { barClass, packageState } from '../packageState'
+import { packageState } from '../packageState'
 import { queueOf, swapInQueue } from '../queue'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
@@ -131,11 +132,7 @@ function accountNote(a: Schemas['Account']) {
   return parts.join(' · ')
 }
 
-// --- Storage: red under 5 %, amber under 15 %.
-function diskTone(d: Schemas['Disk']) {
-  const free = d.total ? d.free / d.total : 1
-  return free < 0.05 ? 'red' : free < 0.15 ? 'amber' : 'green'
-}
+const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Extract to', media: 'Media library' }
 </script>
 
 <template>
@@ -236,14 +233,8 @@ function diskTone(d: Schemas['Disk']) {
           </li>
         </ul>
         <ul v-if="info?.disks.length" class="border-t border-line py-1.5">
-          <li v-for="d in info.disks" :key="d.role" class="px-5 py-1.5" :title="`${d.path} · ${bytes(d.total - d.free)} of ${bytes(d.total)} used`">
-            <div class="flex items-baseline gap-2">
-              <span class="min-w-0 flex-1 truncate text-xs text-muted">{{ d.role === 'extract' ? 'Extract to' : 'Downloads' }}</span>
-              <span class="num shrink-0 text-xs" :class="{ red: 'text-red', amber: 'text-amber', green: 'text-text' }[diskTone(d)]">{{ bytes(d.free) }} free</span>
-            </div>
-            <div class="mt-1 h-1 overflow-hidden rounded-xs bg-line">
-              <div class="h-full rounded-xs" :class="diskTone(d) === 'green' ? 'bg-faint' : barClass[diskTone(d)]" :style="{ width: `${d.total ? ((d.total - d.free) / d.total) * 100 : 0}%` }" />
-            </div>
+          <li v-for="d in info.disks" :key="d.role" class="px-5 py-1.5">
+            <DiskUsage :disk="d" :label="diskLabel[d.role] ?? d.role" />
           </li>
         </ul>
       </section>

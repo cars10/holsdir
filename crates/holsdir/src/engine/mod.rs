@@ -478,8 +478,22 @@ impl Engine {
         let settings = change(self.inner.settings())?;
         settings.validate().map_err(EngineError::Invalid)?;
         self.check_library_apart(&settings)?;
-        if settings.download_dir != self.inner.settings().download_dir {
+        let old = self.inner.settings();
+        if settings.download_dir != old.download_dir {
             self.check_download_dir(&settings).await?;
+        }
+        // Also checked when the feature is switched on: the folder may have broken since.
+        if let Some(d) = &settings.extract_dir
+            && settings.extract
+            && (settings.extract_dir != old.extract_dir || !old.extract)
+        {
+            check_writable("extraction folder", Path::new(d)).await?;
+        }
+        if let Some(d) = &settings.media_dir
+            && settings.organize
+            && (settings.media_dir != old.media_dir || !old.organize)
+        {
+            check_writable("media folder", Path::new(d)).await?;
         }
         crate::db::settings::save(&self.inner.db, &settings).await?;
         *self.inner.settings.write().unwrap() = settings.clone();
@@ -530,6 +544,7 @@ impl Engine {
             ));
         }
         let dir = download_dir(settings, &self.inner.default_download_dir);
+        check_writable("download folder", &dir).await?;
         tokio::fs::create_dir_all(dir.join(".incomplete"))
             .await
             .map_err(|e| EngineError::Invalid(format!("download folder {}: {e}", dir.display())))
@@ -809,6 +824,19 @@ impl Engine {
         // Already stopped is fine.
         let _ = self.request(Cmd::Shutdown).await;
     }
+}
+
+/// Creates `dir` if needed and writes a probe file: an existing read-only folder passes
+/// `create_dir_all`, so only a real write shows the folder can be used.
+async fn check_writable(what: &str, dir: &Path) -> Result<(), EngineError> {
+    let probe = dir.join(".holsdir-write-test");
+    let res = async {
+        tokio::fs::create_dir_all(dir).await?;
+        tokio::fs::write(&probe, b"").await?;
+        tokio::fs::remove_file(&probe).await
+    }
+    .await;
+    res.map_err(|e| EngineError::Invalid(format!("{what} {} is not writable: {e}", dir.display())))
 }
 
 fn download_dir(settings: &Settings, default: &Path) -> PathBuf {

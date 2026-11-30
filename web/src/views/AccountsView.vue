@@ -86,32 +86,6 @@ function detail(a: Account) {
 </script>
 
 <template>
-  <form class="card" @submit.prevent="add">
-    <div class="px-5 pt-5 font-semibold">Add account</div>
-    <p class="px-5 pt-1 text-muted">Premium accounts are tried first, then debrid services, then free mode where it works without a captcha.</p>
-    <div class="grid gap-6 p-5 sm:grid-cols-3">
-      <div>
-        <label class="label" for="svc">Service</label>
-        <select id="svc" v-model="service" class="input">
-          <option v-for="s in services" :key="s.id" :value="s.id">{{ s.name }}{{ s.kind === 'debrid' ? ' (debrid)' : '' }}</option>
-        </select>
-      </div>
-      <div v-if="selected?.login_label">
-        <label class="label" for="login">{{ selected.login_label }}</label>
-        <input id="login" v-model="login" class="input" autocomplete="off" />
-      </div>
-      <div :class="selected?.login_label ? '' : 'sm:col-span-2'">
-        <label class="label" for="secret">{{ selected?.secret_label ?? 'Secret' }}</label>
-        <input id="secret" v-model="secret" type="password" class="input num" autocomplete="new-password" />
-      </div>
-    </div>
-    <p v-if="selected?.secret_help" class="-mt-2 px-5 pb-3 text-xs text-faint">{{ selected.secret_help }}</p>
-    <div class="flex flex-wrap items-center gap-3 px-5 pb-5">
-      <button class="btn btn-primary" :disabled="busy('add') || !secret">{{ busy('add') ? 'Adding…' : 'Add account' }}</button>
-      <span v-if="error" class="text-red" role="alert">{{ error }}</span>
-    </div>
-  </form>
-
   <div class="card">
     <div class="card-head">Accounts</div>
     <template v-for="a in live.accountList" :key="a.id">
@@ -150,4 +124,30 @@ function detail(a: Account) {
     </template>
     <div v-if="!live.accountList.length" class="border-t border-line px-5 py-8 text-center text-muted">No accounts yet.</div>
   </div>
+
+  <form class="card" @submit.prevent="add">
+    <div class="px-5 pt-5 font-semibold">Add account</div>
+    <p class="px-5 pt-1 text-muted">Premium accounts are tried first, then debrid services, then free mode where it works without a captcha.</p>
+    <div class="grid gap-6 p-5 sm:grid-cols-3">
+      <div>
+        <label class="label" for="svc">Service</label>
+        <select id="svc" v-model="service" class="input">
+          <option v-for="s in services" :key="s.id" :value="s.id">{{ s.name }}{{ s.kind === 'debrid' ? ' (debrid)' : '' }}</option>
+        </select>
+      </div>
+      <div v-if="selected?.login_label">
+        <label class="label" for="login">{{ selected.login_label }}</label>
+        <input id="login" v-model="login" class="input" autocomplete="off" />
+      </div>
+      <div :class="selected?.login_label ? '' : 'sm:col-span-2'">
+        <label class="label" for="secret">{{ selected?.secret_label ?? 'Secret' }}</label>
+        <input id="secret" v-model="secret" type="password" class="input num" autocomplete="new-password" />
+      </div>
+    </div>
+    <p v-if="selected?.secret_help" class="-mt-2 px-5 pb-3 text-xs text-faint">{{ selected.secret_help }}</p>
+    <div class="flex flex-wrap items-center gap-3 px-5 pb-5">
+      <button class="btn btn-primary" :disabled="busy('add') || !secret">{{ busy('add') ? 'Adding…' : 'Add account' }}</button>
+      <span v-if="error" class="text-red" role="alert">{{ error }}</span>
+    </div>
+  </form>
 </template>

@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useBusy } from '../busy'
 import { api, errorMessage, type Schemas } from '../api/client'
+import Switch from './Switch.vue'
+import DiskUsage from './DiskUsage.vue'
 
 const { busy, run } = useBusy()
 const form = ref<Schemas['Settings'] | null>(null)
 const mediainfo = ref<string | null | undefined>(undefined)
+const disk = ref<Schemas['Disk'] | undefined>()
 const preview = ref<Schemas['Preview'] | null>(null)
 const saved = ref(false)
 const error = ref<string | null>(null)
@@ -26,6 +29,7 @@ onMounted(async () => {
   const [s, sys] = await Promise.all([api.GET('/api/v1/settings'), api.GET('/api/v1/system')])
   form.value = s.data ?? null
   mediainfo.value = sys.data?.mediainfo ?? null
+  disk.value = sys.data?.disks.find((d) => d.role === 'media')
 })
 
 // Re-render the examples a moment after typing stops.
@@ -64,6 +68,7 @@ const save = () =>
       return
     }
     form.value = data
+    disk.value = (await api.GET('/api/v1/system')).data?.disks.find((d) => d.role === 'media')
     saved.value = true
     setTimeout(() => (saved.value = false), 1500)
   })
@@ -84,6 +89,9 @@ const templates = [
   { key: 'series_template', label: 'Series', example: 'series' },
   { key: 'unsorted_template', label: 'Not recognised', example: 'unsorted' },
 ] as const
+
+// Same rule as the server: templates starting with / don't need the media folder.
+const needsMediaDir = computed(() => !!form.value && templates.some((t) => !form.value![t.key].startsWith('/')))
 </script>
 
 <template>
@@ -91,14 +99,21 @@ const templates = [
     <form class="card min-w-0" @submit.prevent="save">
       <div class="px-5 pt-5 font-semibold">Organize</div>
       <p class="px-5 pt-1 text-muted">
-        Renames finished videos into your media library and deletes the package folder.
+        Renames finished videos into your media library. Titles are looked up on TMDB (with an API key) or TVmaze (series only), quality tags are
+        read from the file with MediaInfo. Videos and subtitles move into the media folder as the templates below say; then the package folder and
+        its leftovers (samples, .nfo…) are deleted, unless extraction keeps archives.
         <span v-if="mediainfo === null" class="text-amber">MediaInfo was not found: quality tags come from release names only.</span>
       </p>
 
+      <div class="px-5 pt-5">
+        <Switch v-model="form.organize" label="Organize finished packages" />
+      </div>
+      <template v-if="form.organize">
       <div class="grid gap-6 p-5 sm:grid-cols-[1fr_200px]">
         <div>
           <label class="label" for="media-dir">Media folder</label>
-          <input id="media-dir" v-model="form.media_dir" class="input num" placeholder="/opt/media" autocomplete="off" spellcheck="false" />
+          <input id="media-dir" v-model="form.media_dir" class="input num" placeholder="/opt/media" autocomplete="off" spellcheck="false" :required="needsMediaDir" />
+          <DiskUsage v-if="disk && form.media_dir === disk.path" :disk="disk" class="mt-1" />
         </div>
         <div>
           <label class="label" for="org-lang">Name language</label>
@@ -112,7 +127,7 @@ const templates = [
       <div class="flex flex-col gap-3 px-5">
         <div v-for="t in templates" :key="t.key">
           <label class="label" :for="t.key">{{ t.label }}</label>
-          <input :id="t.key" v-model="form[t.key]" class="input num" autocomplete="off" spellcheck="false" />
+          <input :id="t.key" v-model="form[t.key]" class="input num" autocomplete="off" spellcheck="false" required />
           <p class="num mt-1 truncate text-xs" :class="preview?.[t.example].error ? 'text-red' : 'text-faint'" :title="preview?.[t.example].path ?? ''">
             {{ preview?.[t.example].error ?? (preview?.[t.example].path ? `→ ${preview[t.example].path}` : '') }}
           </p>
@@ -127,18 +142,17 @@ const templates = [
           This product uses the TMDB API but is not endorsed or certified by TMDB.
         </p>
       </div>
+      </template>
 
       <div class="flex flex-wrap items-center gap-3 p-5">
-        <label class="flex items-center gap-2 text-muted"><input v-model="form.organize" type="checkbox" class="accent-accent" /> Organize finished packages</label>
-        <div class="flex-1" />
+        <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
         <span v-if="saved" class="text-green">Saved</span>
         <span v-if="error" class="text-red" role="alert">{{ error }}</span>
-        <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
       </div>
     </form>
 
     <!-- Reference: next to the templates on wide screens, below them otherwise. -->
-    <aside class="card text-xs xl:sticky xl:top-[104px] xl:max-h-[calc(100dvh-240px)] xl:overflow-y-auto">
+    <aside v-if="form.organize" class="card text-xs xl:sticky xl:top-[104px] xl:max-h-[calc(100dvh-240px)] xl:overflow-y-auto">
       <div>
         <div class="caps px-5 pt-5 pb-2">Placeholders</div>
         <dl class="px-5">

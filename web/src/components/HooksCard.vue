@@ -112,10 +112,9 @@ const save = () =>
       <div class="flex flex-wrap items-center gap-3 px-5 pb-5">
         <button type="button" class="btn" @click="hooks.push({ event: 'package_finished', command: '', enabled: true })">Add hook</button>
         <label class="flex items-center gap-2 text-muted">Timeout <input v-model.number="timeout" type="number" min="1" class="input num h-[30px] w-20" /> s</label>
-        <div class="flex-1" />
+        <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
         <span v-if="saved" class="text-green">Saved</span>
         <span v-if="error" class="text-red" role="alert">{{ error }}</span>
-        <button class="btn btn-primary" :disabled="busy('save')">{{ busy('save') ? 'Saving…' : 'Save' }}</button>
       </div>
 
       <section class="border-t border-line px-5 py-4 text-xs">

@@ -22,13 +22,13 @@ pub struct SystemInfo {
     pub mediainfo: Option<String>,
     /// Where finished downloads go (the setting, or its default).
     pub download_dir: String,
-    /// Free space where downloads and (if set apart) extracted files go.
+    /// Free space where downloads, extracted files (if set apart) and the media library go.
     pub disks: Vec<Disk>,
 }
 
 #[derive(Serialize, ToSchema)]
 pub struct Disk {
-    /// "downloads" or "extract".
+    /// "downloads", "extract" or "media".
     pub role: String,
     pub path: String,
     /// Bytes available to holsdir.
@@ -38,7 +38,9 @@ pub struct Disk {
 
 #[cfg(unix)]
 fn disk(role: &str, path: &std::path::Path) -> Option<Disk> {
-    let s = rustix::fs::statvfs(path).ok()?;
+    // Not created yet (the extraction folder is made on first use): the closest existing parent
+    // is on the same disk.
+    let s = path.ancestors().find_map(|p| rustix::fs::statvfs(p).ok())?;
     Some(Disk {
         role: role.into(),
         path: path.display().to_string(),
@@ -56,6 +58,7 @@ fn disk(_: &str, _: &std::path::Path) -> Option<Disk> {
 #[utoipa::path(get, path = "/system", tag = "system",
     responses((status = 200, body = SystemInfo)))]
 async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
+    let settings = state.engine.settings();
     Json(SystemInfo {
         version: crate::VERSION.into(),
         uptime_secs: state.started.elapsed().as_secs(),
@@ -65,11 +68,8 @@ async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
         download_dir: state.engine.download_dir().display().to_string(),
         disks: [
             Some(("downloads", state.engine.download_dir())),
-            state
-                .engine
-                .settings()
-                .extract_dir
-                .map(|d| ("extract", d.into())),
+            settings.extract_dir.map(|d| ("extract", d.into())),
+            settings.media_dir.map(|d| ("media", d.into())),
         ]
         .into_iter()
         .flatten()
