@@ -175,7 +175,7 @@ async fn live_dlc() {
     }
 }
 
-/// Account info (app API, or the account page when the API wants app attestation).
+/// Account info from the account page.
 /// Needs only HOLSDIR_LIVE_DDOWNLOAD=user:password.
 #[tokio::test]
 #[ignore]

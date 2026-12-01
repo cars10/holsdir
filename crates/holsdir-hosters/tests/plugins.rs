@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 struct Mock {
     base: String,
     dd_unpinned: Arc<AtomicU32>,
+    dd_logins: Arc<AtomicU32>,
 }
 
 async fn mock() -> (String, Mock) {
@@ -28,6 +29,7 @@ async fn mock() -> (String, Mock) {
     let state = Mock {
         base: base.clone(),
         dd_unpinned: Arc::default(),
+        dd_logins: Arc::default(),
     };
     let app = Router::new()
         // 1fichier
@@ -39,8 +41,6 @@ async fn mock() -> (String, Mock) {
         // DDownload
         .route("/dd/", get(dd_account).post(dd_root))
         .route("/dd/login", get(dd_login_page))
-        .route("/dd/api/auth/login", axum::routing::post(dd_api_login))
-        .route("/dd/api/account/info", get(dd_api_account))
         .route("/dd/{id}", get(dd_page).post(dd_post))
         .with_state(state.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -274,6 +274,7 @@ async fn onefichier() {
 // ---------- DDownload ----------
 
 async fn dd_login_page(State(m): State<Mock>) -> Response {
+    m.dd_logins.fetch_add(1, Ordering::SeqCst);
     let form = format!(
         r#"<form method="POST" action="{}/dd/" name="FL"><input type="hidden" name="op" value="login"><input type="hidden" name="token" value="tok42"><input type="hidden" name="rand" value="r1"><input type="text" name="login" value=""><input type="password" name="password"></form>"#,
         m.base
@@ -301,7 +302,7 @@ async fn dd_root(Form(f): Form<HashMap<String, String>>) -> Response {
         "login" if f["password"] == "multi" => {
             ([(header::SET_COOKIE, "xfss=multi; path=/")], "ok").into_response()
         }
-        "login" if f["password"] == "pw" || f["password"] == "attest" => (
+        "login" if f["password"] == "pw" => (
             axum::response::AppendHeaders([
                 (header::SET_COOKIE, "xfss=sess1; path=/"),
                 (header::SET_COOKIE, "login=me; path=/"),
@@ -389,31 +390,9 @@ async fn dd_account(State(m): State<Mock>, h: HeaderMap) -> Response {
     }
 }
 
-/// The app API: a password login returns a device token, which account/info accepts.
-async fn dd_api_login(Form(f): Form<HashMap<String, String>>) -> Response {
-    assert_eq!(f["auth_mode"], "device");
-    // What the real API answers every client since it started demanding app attestation.
-    if f["password"] == "attest" {
-        return r#"{"status":403,"code":"attest_required","msg":"This version of the app can no longer sign in. Please update the app and try again."}"#.into_response();
-    }
-    if f["password"] != "pw" {
-        return r#"{"msg":"Wrong login or password","status":403}"#.into_response();
-    }
-    r#"{"status":200,"msg":"OK","result":{"device_token":"dt1","api_key":""}}"#.into_response()
-}
-
-async fn dd_api_account(
-    axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
-) -> Response {
-    if q.get("dtoken").map(String::as_str) != Some("dt1") {
-        return r#"{"msg":"Wrong auth","status":403}"#.into_response();
-    }
-    r#"{"msg":"OK","status":200,"result":{"premium_expire":"2099-04-26 19:46:09","premium_traffic_left":1000,"traffic_left":2000,"traffic_used":"137947"}}"#.into_response()
-}
-
 #[tokio::test]
 async fn ddownload() {
-    let (base, _) = mock().await;
+    let (base, m) = mock().await;
     let dd = Ddownload::with_base(&format!("{base}/dd"));
     let ctx = Ctx::new();
     let urls = [
@@ -441,25 +420,20 @@ async fn ddownload() {
         dd.resolve(&ctx, &urls[1], Some(&c), None).await,
         Err(HostError::Offline)
     );
-    // Account info comes from the app API, not from the account page.
+    // Account info from the account page: plan, expiry, traffic ring.
     let info = dd.account_info(&ctx, &c).await.unwrap();
     assert!(info.premium);
-    assert_eq!(info.expires_at, Some(4080915969));
-    assert_eq!(info.traffic_left, Some(3000 * (1 << 30) / 1000));
-    let bad = Credentials {
-        account_id: "2".into(),
-        ..creds("me", "bad")
-    };
+    assert_eq!(info.expires_at, Some(4080844800)); // 2099-04-26
+    assert_eq!(info.traffic_left, Some(327775 * (1 << 30) / 1000)); // 328 GB
+    // The next check reuses the session; changed credentials don't.
+    let logins = m.dd_logins.load(Ordering::SeqCst);
+    assert!(dd.account_info(&ctx, &c).await.is_ok());
+    assert_eq!(m.dd_logins.load(Ordering::SeqCst), logins);
+    let bad = creds("me", "bad");
     assert!(matches!(
         dd.account_info(&ctx, &bad).await,
         Err(HostError::AuthFailed(_))
     ));
-    // The device token is offered for persisting; a restored one is used without a login
-    // (which would fail here).
-    assert_eq!(dd.state("1").as_deref(), Some("dt1"));
-    assert_eq!(dd.state("2"), None);
-    dd.restore_state("2", Some("dt1"));
-    assert!(dd.account_info(&ctx, &bad).await.is_ok());
     assert!(matches!(
         dd.resolve(&ctx, &urls[0], Some(&bad), None).await,
         Err(HostError::AuthFailed(_))
@@ -468,17 +442,6 @@ async fn ddownload() {
         dd.resolve(&ctx, &urls[0], None, None).await,
         Err(HostError::CaptchaRequired)
     );
-
-    // API demands attestation: the website login vouches for the account instead.
-    let attest = Credentials {
-        account_id: "3".into(),
-        ..creds("me", "attest")
-    };
-    let info = dd.account_info(&ctx, &attest).await.unwrap();
-    assert!(info.premium);
-    assert_eq!(info.expires_at, Some(4080844800)); // 2099-04-26
-    assert_eq!(info.traffic_left, Some(327775 * (1 << 30) / 1000)); // 328 GB
-    assert_eq!(dd.state("3"), None);
 
     // Session known only to the backend the login page assigned: pinned from the login on.
     let multi = Credentials {

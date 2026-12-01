@@ -5,11 +5,9 @@
 //! login form has no Turnstile captcha (JDownloader's plugin sets it "re by admin"). So
 //! every request here goes out with that User-Agent instead of the shared browser one.
 //!
-//! Account info (expiry, traffic) comes from the JSON API the official app uses. That API
-//! needs no API key (which accounts only have as affiliates): a password login returns a
-//! device token. Since late 2026 it refuses new logins without app attestation
-//! (`attest_required`); then the account page is read instead: its traffic ring keeps the
-//! remaining MB in `data-traffic` (the site notes JDownloader reads it there).
+//! Account info (expiry, traffic) comes from the account page: its traffic ring keeps the
+//! remaining MB in `data-traffic` (the site notes JDownloader reads it there). The official
+//! app's JSON API has refused every login without app attestation since late 2026.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -48,15 +46,10 @@ const USER_AGENT: &str = "JDownloader2";
 
 pub struct Ddownload {
     web: String,
-    /// Base URL of the app API.
-    api: String,
-    /// App API device token per account id. Persisted through [`Hoster::state`]: each API
-    /// login adds an entry to the account's "Apps and TVs" list on the site.
-    tokens: Mutex<HashMap<String, String>>,
     /// Own client: like the shared one, but with [`USER_AGENT`].
     ctx: Ctx,
-    /// Login cookies per account id.
-    sessions: Mutex<HashMap<String, String>>,
+    /// Login cookies per [`session_key`]: changed credentials don't reuse the old session.
+    sessions: Mutex<HashMap<u64, String>>,
     /// Backend affinity cookie (`srv=...`) per account. DDownload spreads requests over
     /// several backends and only the one holding the session accepts it; browsers keep
     /// this cookie, so we do too.
@@ -65,21 +58,16 @@ pub struct Ddownload {
 
 impl Default for Ddownload {
     fn default() -> Self {
-        Self {
-            api: "https://api-v2.ddownload.com/api".into(),
-            ..Self::with_base("https://ddownload.com")
-        }
+        Self::with_base("https://ddownload.com")
     }
 }
 
 impl Ddownload {
-    /// For tests: website at `web`, app API at `web/api`.
+    /// For tests: website at `web`.
     pub fn with_base(web: &str) -> Self {
         let web = web.trim_end_matches('/');
         Self {
             web: web.into(),
-            api: format!("{web}/api"),
-            tokens: Mutex::default(),
             ctx: Ctx::with_user_agent(USER_AGENT),
             sessions: Mutex::default(),
             backends: Mutex::default(),
@@ -90,119 +78,19 @@ impl Ddownload {
         LINK.captures(url).map(|c| c[1].to_ascii_lowercase())
     }
 
-    /// One app API call; returns the whole JSON envelope (`status`, `msg`, `result`).
-    async fn api_call(&self, req: reqwest::RequestBuilder) -> HostResult<serde_json::Value> {
-        let body = req
-            .header("Accept", "application/json")
-            .send()
-            .await?
-            .text()
-            .await?;
-        serde_json::from_str(&body)
-            .map_err(|_| HostError::PluginBroken("ddownload: API answer is not JSON".into()))
-    }
-
-    /// `None`: the API won't let this client log in at all (attestation), not a credentials problem.
-    async fn api_login(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<Option<String>> {
-        let form = [
-            ("login", creds.login.as_str()),
-            ("password", creds.secret.as_str()),
-            ("auth_mode", "device"),
-        ];
-        let res = self
-            .api_call(
-                ctx.client
-                    .post(format!("{}/auth/login", self.api))
-                    .form(&form),
-            )
-            .await?;
-        let msg = res["msg"].as_str().unwrap_or("no message");
-        match (
-            res["status"].as_i64(),
-            res["result"]["device_token"].as_str(),
-        ) {
-            (Some(200), Some(token)) if !token.is_empty() => {
-                self.tokens
-                    .lock()
-                    .unwrap()
-                    .insert(creds.account_id.clone(), token.into());
-                Ok(Some(token.into()))
-            }
-            _ if res["code"] == "attest_required" => Ok(None),
-            // Other 403s (app outdated, blocked, ...) aren't proof the password is wrong.
-            (Some(403), _) if msg.to_ascii_lowercase().contains("password") => {
-                Err(HostError::AuthFailed("wrong username or password".into()))
-            }
-            _ => Err(HostError::Temporary(format!(
-                "ddownload: API login failed ({msg})"
-            ))),
-        }
-    }
-
-    /// `None` when the API refuses this client; see [`Self::api_login`].
-    async fn api_account_info(
-        &self,
-        ctx: &Ctx,
-        creds: &Credentials,
-    ) -> HostResult<Option<AccountInfo>> {
-        let cached = self.tokens.lock().unwrap().get(&creds.account_id).cloned();
-        let mut fresh = cached.is_none();
-        let mut token = match cached {
-            Some(t) => t,
-            None => match self.api_login(ctx, creds).await? {
-                Some(t) => t,
-                None => return Ok(None),
-            },
-        };
-        let res = loop {
-            let url = format!("{}/account/info", self.api);
-            let res = self
-                .api_call(ctx.client.get(url).query(&[("dtoken", &token)]))
-                .await?;
-            match res["status"].as_i64() {
-                Some(200) => break res,
-                // Token revoked ("Sign out everywhere"): log in again once.
-                Some(403) if !fresh => {
-                    fresh = true;
-                    self.tokens.lock().unwrap().remove(&creds.account_id);
-                    match self.api_login(ctx, creds).await? {
-                        Some(t) => token = t,
-                        None => return Ok(None),
-                    }
-                }
-                _ => {
-                    let msg = res["msg"].as_str().unwrap_or("no message");
-                    return Err(HostError::Temporary(format!(
-                        "ddownload: account info failed ({msg})"
-                    )));
-                }
-            }
-        };
-        let info = &res["result"];
-        // Server local time read as UTC: an hour or two off, irrelevant for an expiry date.
-        let expires_at = info["premium_expire"]
-            .as_str()
-            .and_then(super::parse_datetime);
-        // Daily Ultimate traffic plus bought extra traffic, both in MB.
-        let mb = |key: &str| match &info[key] {
-            serde_json::Value::String(s) => s.parse::<i64>().ok(),
-            v => v.as_i64(),
-        };
-        let traffic_left =
-            mb("traffic_left").map(|t| mb_to_bytes(t + mb("premium_traffic_left").unwrap_or(0)));
-        Ok(Some(AccountInfo {
-            premium: expires_at.is_some_and(|e| e > super::now()),
-            expires_at,
-            traffic_left,
-        }))
-    }
-
-    /// Account info from the website: a login proves the credentials; the account page shows
-    /// the expiry date and the traffic left (daily Ultimate traffic plus bought extra, in MB).
+    /// Account info from the website: the account page (cached session first, a fresh login
+    /// if that expired) shows the expiry date and the traffic left (daily Ultimate traffic
+    /// plus bought extra, in MB).
     async fn web_account_info(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo> {
-        let cookie = self.login(ctx, creds).await?;
-        let Some(page) = self.account_page(ctx, creds, &cookie).await? else {
-            return Err(HostError::AuthFailed("session rejected after login".into()));
+        let cookie = self.session(ctx, creds).await?;
+        let page = match self.account_page(ctx, creds, &cookie).await? {
+            Some(page) => page,
+            None => {
+                let cookie = self.login(ctx, creds).await?;
+                self.account_page(ctx, creds, &cookie)
+                    .await?
+                    .ok_or_else(|| HostError::AuthFailed("session rejected after login".into()))?
+            }
         };
         let expires_at = EXPIRES.captures(&page).and_then(|c| parse_dmy(&c[1]));
         Ok(AccountInfo {
@@ -274,7 +162,7 @@ impl Ddownload {
         self.sessions
             .lock()
             .unwrap()
-            .insert(creds.account_id.clone(), cookie.clone());
+            .insert(session_key(creds), cookie.clone());
         Ok(cookie)
     }
 
@@ -327,7 +215,7 @@ impl Ddownload {
             .sessions
             .lock()
             .unwrap()
-            .get(&creds.account_id)
+            .get(&session_key(creds))
             .cloned();
         match cached {
             Some(c) => Ok(c),
@@ -545,23 +433,7 @@ impl Hoster for Ddownload {
     }
 
     async fn account_info(&self, _ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo> {
-        let ctx = &self.ctx;
-        match self.api_account_info(ctx, creds).await? {
-            Some(info) => Ok(info),
-            None => self.web_account_info(ctx, creds).await,
-        }
-    }
-
-    fn state(&self, account_id: &str) -> Option<String> {
-        self.tokens.lock().unwrap().get(account_id).cloned()
-    }
-
-    fn restore_state(&self, account_id: &str, state: Option<&str>) {
-        let mut tokens = self.tokens.lock().unwrap();
-        match state {
-            Some(token) => tokens.insert(account_id.into(), token.into()),
-            None => tokens.remove(account_id),
-        };
+        self.web_account_info(&self.ctx, creds).await
     }
 
     async fn resolve(
@@ -594,6 +466,16 @@ impl Hoster for Ddownload {
             .await?
             .ok_or_else(rejected)
     }
+}
+
+/// shortcut: entries for replaced credentials stay in memory until restart, a few bytes each.
+fn session_key(creds: &Credentials) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default().hash_one((
+        &creds.account_id,
+        &creds.login,
+        &creds.secret,
+    ))
 }
 
 /// The site counts traffic in MB and shows MB/1000 as GB; pyLoad converts it the same way.
