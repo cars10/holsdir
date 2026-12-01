@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useBusy } from '../busy'
+import { useSwipe } from '../swipe'
 import { api, errorMessage, type Schemas } from '../api/client'
 import Icon from '../components/Icon.vue'
 import AccountsView from './AccountsView.vue'
@@ -58,14 +59,19 @@ const sections = [
   { key: 'system', label: 'System' },
 ] as const
 const route = useRoute()
+const router = useRouter()
 const section = computed(() => sections.find((x) => x.key === route.params.section)?.key ?? sections[0].key)
 
 onMounted(load)
+
+const strip = ref<HTMLElement | null>(null)
+const pane = ref<HTMLElement | null>(null)
+useSwipe({ strip, pane, keys: sections.map((x) => x.key), current: () => section.value, go: (key) => router.push(`/settings/${key}`) })
 </script>
 
 <template>
   <div class="grid items-start gap-6 lg:grid-cols-[200px_minmax(0,1fr)] lg:gap-10">
-    <nav class="no-scrollbar -mx-4 flex gap-1 overflow-x-auto px-4 lg:sticky lg:top-[104px] lg:mx-0 lg:flex-col lg:px-0" aria-label="Settings sections">
+    <nav ref="strip" class="no-scrollbar -mx-4 flex gap-1 overflow-x-auto px-4 lg:sticky lg:top-[104px] lg:mx-0 lg:flex-col lg:px-0" aria-label="Settings sections">
       <RouterLink
         v-for="x in sections"
         :key="x.key"
@@ -78,7 +84,7 @@ onMounted(load)
       </RouterLink>
     </nav>
 
-    <div class="min-w-0">
+    <div ref="pane" class="min-w-0">
       <LimitsCard v-if="section === 'downloads'" />
       <AccountsView v-if="section === 'accounts'" />
       <ExtractionCard v-if="section === 'extraction'" />

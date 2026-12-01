@@ -157,7 +157,7 @@ body {
     @apply h-9 w-full rounded-md border border-line-2 bg-panel-2 px-3 outline-none placeholder:text-faint focus:border-accent focus:ring-2 focus:ring-accent/20;
   }
   .btn {
-    @apply inline-flex h-[34px] items-center justify-center gap-2 rounded-md whitespace-nowrap border border-line bg-panel-2 px-3 font-medium transition-colors duration-100 hover:border-line-2 hover:bg-line disabled:opacity-50;
+    @apply inline-flex h-8.5 items-center justify-center gap-2 rounded-md whitespace-nowrap border border-line bg-panel-2 px-3 font-medium transition-colors duration-100 hover:border-line-2 hover:bg-line disabled:opacity-50;
   }
   .btn-primary {
     @apply border-transparent bg-accent-fill font-semibold text-accent-ink hover:border-transparent hover:bg-accent-fill hover:brightness-115;

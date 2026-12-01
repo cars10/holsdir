@@ -6,7 +6,7 @@ const opened = reactive(new Set<string>())
 </script>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onUnmounted, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import { ago, bytes, duration, speed } from '../format'
 import { barClass, packageState, type Tone } from '../packageState'
@@ -19,14 +19,14 @@ import PackageHeader from './PackageHeader.vue'
 import PackageSettings from './PackageSettings.vue'
 
 // One package on Downloads and the dashboard. Same header and settings rows as StagedPackage,
-// plus the progress bar. order: shows ↑/↓ to move it in the download queue.
-const props = defineProps<{ pkg: Schemas['PackageView']; order?: { up: boolean; down: boolean } }>()
+// plus the progress bar. order: shows ↑/↓ to move it in the download queue. flat: never expands.
+const props = defineProps<{ pkg: Schemas['PackageView']; order?: { up: boolean; down: boolean }; flat?: boolean }>()
 const emit = defineEmits<{ move: [by: -1 | 1] }>()
 const live = useLive()
 // Every button here waits for its request: no second click while the first is on its way.
 const { busy, run: act } = useBusy()
 const open = computed({
-  get: () => opened.has(props.pkg.id),
+  get: () => !props.flat && opened.has(props.pkg.id),
   set: (v) => (v ? opened.add(props.pkg.id) : opened.delete(props.pkg.id)),
 })
 const menu = ref<HTMLElement | null>(null)
@@ -200,11 +200,20 @@ const toggle = () =>
 
 // The popover sits in the top layer (the table card clips overflow), so place it under its button.
 // beforetoggle, not toggle: toggle fires after the first paint, which flashed the menu at the corner.
+// While open it follows its button on scroll (capture: any scrolling container counts).
 function placeMenu(e: ToggleEvent) {
-  if (e.newState !== 'open') return (confirming.value = null)
-  const r = (e.target as HTMLElement).previousElementSibling!.getBoundingClientRect()
+  if (e.newState !== 'open') {
+    removeEventListener('scroll', follow, true)
+    return (confirming.value = null)
+  }
+  follow()
+  addEventListener('scroll', follow, { capture: true, passive: true })
+}
+function follow() {
+  const r = menu.value!.previousElementSibling!.getBoundingClientRect()
   menuPos.value = { top: r.bottom + 6, right: window.innerWidth - r.right }
 }
+onUnmounted(() => removeEventListener('scroll', follow, true))
 
 // Anything on disk to throw away: some bytes in, or a file got past queued.
 const started = computed(() => !props.pkg.staged && props.pkg.files.some((f) => live.fileDone(f) > 0 || !['queued', 'paused', 'offline'].includes(f.status)))
@@ -238,11 +247,15 @@ function removeClick() {
   setTimeout(() => (removeArmed.value = false), 3000)
 }
 
-// Phones get ↑/↓ in the menu instead: the hover-only buttons can't be reached by touch and
-// would take room from the name.
+// Phones get ↑/↓, start/pause and remove in the menu instead: the hover-only buttons can't be
+// reached by touch, and the rest would take room from the name.
 function moveClick(by: -1 | 1) {
   menu.value?.hidePopover()
   emit('move', by)
+}
+function toggleClick() {
+  menu.value?.hidePopover()
+  toggle()
 }
 
 // One key for all of them: they all change the whole package, so only one runs at a time.
@@ -267,7 +280,7 @@ function run(key: string, danger: boolean) {
 
 <template>
   <div class="group border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
-    <PackageHeader v-model:open="open" :pkg="pkg">
+    <PackageHeader v-model:open="open" :pkg="pkg" :flat="flat">
       <template #name><span class="truncate font-semibold" :class="{ 'text-muted': pkg.finished_at && state.tone === 'green' }" :title="pkg.name">{{ pkg.name }}</span></template>
       <!-- Finished packages need no bar: the status says it all. -->
       <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-xs bg-line">
@@ -295,15 +308,15 @@ function run(key: string, danger: boolean) {
         </template>
         <button
           v-if="canToggle"
-          class="btn h-[30px] w-[30px] px-0 sm:w-auto sm:px-2.5"
+          class="btn hidden h-[30px] px-2.5 md:inline-flex"
           :disabled="busy('toggle') || busy('action')"
           :aria-label="`${state.active ? 'Pause' : 'Start'} ${pkg.name}`"
           @click="toggle"
         >
-          <Icon :name="state.active ? 'pause' : 'play'" :size="13" /><span class="hidden sm:inline">{{ state.active ? 'Pause' : 'Start' }}</span>
+          <Icon :name="state.active ? 'pause' : 'play'" :size="13" />{{ state.active ? 'Pause' : 'Start' }}
         </button>
         <button
-          class="btn h-[30px] px-0"
+          class="btn hidden h-[30px] px-0 md:inline-flex"
           :disabled="busy('action')"
           :class="removeArmed ? 'w-auto px-2 text-xs text-red' : 'w-[30px] text-muted'"
           :aria-label="removeArmed ? `Confirm removing ${pkg.name}` : `Remove ${pkg.name}`"
@@ -313,7 +326,6 @@ function run(key: string, danger: boolean) {
           <template v-if="removeArmed">Remove?</template><Icon v-else name="trash" :size="14" />
         </button>
         <button
-          v-if="actions.some((a) => a.show) || order"
           class="btn h-[30px] w-[30px] px-0 text-muted"
           :class="{ 'md:hidden': !actions.some((a) => a.show) }"
           :disabled="busy('action')"
@@ -338,6 +350,17 @@ function run(key: string, danger: boolean) {
               <span class="font-medium">Move down</span><span class="text-xs text-muted">Download later</span>
             </button>
           </template>
+          <button v-if="canToggle" class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 disabled:opacity-50 md:hidden" :disabled="busy('toggle')" @click="toggleClick">
+            <span class="font-medium">{{ state.active ? 'Pause' : 'Start' }}</span><span class="text-xs text-muted">{{ state.active ? 'Stop downloading for now' : 'Download now' }}</span>
+          </button>
+          <button
+            class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 md:hidden"
+            :class="confirming === 'remove' ? 'bg-red/10 text-red hover:bg-red/15' : ''"
+            @click="run('remove', !pkg.finished_at)"
+          >
+            <span class="font-medium">{{ confirming === 'remove' ? 'Remove? Click to confirm' : 'Remove' }}</span>
+            <span class="text-xs" :class="confirming === 'remove' ? 'text-red' : 'text-muted'">{{ pkg.finished_at ? 'From the list, files stay' : 'Deletes partial files' }}</span>
+          </button>
           <template v-for="a in actions" :key="a.key">
             <button
               v-if="a.show"
@@ -358,8 +381,11 @@ function run(key: string, danger: boolean) {
         <dt class="caps">Extracted</dt>
         <dd class="flex min-w-0 flex-col gap-1.5">
           <div v-for="a in extracted" :key="a.id" class="min-w-0">
-            <div class="num break-all" :title="a.extracted_to!">{{ archiveName(a.first_part) }} → {{ a.extracted_to }}</div>
-            <div class="text-xs text-muted">{{ bytes(a.extracted_bytes) }} in {{ a.extracted_files }} file{{ a.extracted_files === 1 ? '' : 's' }}</div>
+            <MidTruncate class="num" :text="archiveName(a.first_part)" />
+            <div class="flex min-w-0 text-xs text-muted">
+              <span class="shrink-0 whitespace-pre">{{ bytes(a.extracted_bytes) }} in {{ a.extracted_files }} file{{ a.extracted_files === 1 ? '' : 's' }} → </span>
+              <MidTruncate class="num" :text="a.extracted_to!" />
+            </div>
           </div>
         </dd>
       </template>
@@ -367,9 +393,11 @@ function run(key: string, danger: boolean) {
         <dt class="caps">Organized</dt>
         <dd class="flex min-w-0 flex-col gap-1.5">
           <div v-for="(m, i) in pkg.moves" :key="i" class="min-w-0">
-            <div class="num break-all" :title="m.target">{{ m.target }}</div>
-            <div class="break-all text-xs text-muted" :title="m.source">
-              {{ bytes(m.size) }} · from {{ basename(m.source) }}<span v-if="m.unsorted" class="text-amber"> · not recognised</span>
+            <MidTruncate class="num" :text="m.target" :tail="Math.min(basename(m.target).length + 1, 40)" />
+            <div class="flex min-w-0 text-xs text-muted">
+              <span class="shrink-0 whitespace-pre">{{ bytes(m.size) }} · from </span>
+              <MidTruncate :text="basename(m.source)" />
+              <span v-if="m.unsorted" class="shrink-0 whitespace-pre text-amber"> · not recognised</span>
             </div>
           </div>
           <div v-if="pkg.organize_status === 'failed' || !pkg.moves.length" class="text-xs" :class="pkg.organize_status === 'failed' ? 'text-red' : 'text-muted'">

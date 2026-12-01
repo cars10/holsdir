@@ -8,6 +8,7 @@ import { chip, chipOff, packageSteps, stepNames, stepStyle } from '../packageSta
 import { useDefaults } from '../stores/defaults'
 import { useBusy } from '../busy'
 import Icon from './Icon.vue'
+import MidTruncate from './MidTruncate.vue'
 
 const props = defineProps<{ pkg: Schemas['PackageView'] }>()
 const defaults = useDefaults()
@@ -54,7 +55,7 @@ const savePassword = () => password.value !== (props.pkg.password ?? '') && patc
   <dl class="grid grid-cols-1 items-baseline gap-x-4 gap-y-1 sm:grid-cols-[88px_minmax(0,1fr)] sm:gap-y-2.5 border-t border-line bg-panel-2 px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px]">
     <dt class="caps">{{ pkg.download_path ? 'Downloaded' : 'Save to' }}</dt>
     <dd class="min-w-0">
-      <div class="num break-all" :class="{ 'text-muted': !pkg.download_path }" :title="saveTo">{{ saveTo }}</div>
+      <MidTruncate class="num" :class="{ 'text-muted': !pkg.download_path }" :text="saveTo" />
       <div v-if="pkg.download_path" class="text-xs text-muted">
         {{ bytes(total) }} · {{ doneFiles }} file{{ doneFiles === 1 ? '' : 's' }}<template v-if="offlineFiles"> · {{ offlineFiles }} offline</template>
         <span v-if="pkg.folder_removed" class="text-faint"> · folder deleted after organizing</span>

@@ -88,7 +88,7 @@ const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings
 
 <template>
   <footer
-    class="fixed inset-x-0 bottom-[72px] z-20 border-t bg-panel lg:bottom-0"
+    class="border-t bg-panel"
     :class="live.paused ? 'border-amber/60 bg-amber/5' : 'border-line-2'"
     aria-label="Download status"
   >

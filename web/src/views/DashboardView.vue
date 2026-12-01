@@ -8,8 +8,7 @@ import PackageRow from '../components/PackageRow.vue'
 import StagedList from '../components/StagedList.vue'
 import Icon from '../components/Icon.vue'
 import DiskUsage from '../components/DiskUsage.vue'
-import { ago, bytes, duration } from '../format'
-import { packageState } from '../packageState'
+import { bytes, duration } from '../format'
 import { queueOf, swapInQueue } from '../queue'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
@@ -113,8 +112,6 @@ const finished = computed(() =>
     .slice(0, 6),
 )
 
-const sizeOf = (p: Package) => p.files.reduce((n, f) => n + (f.size ?? 0), 0)
-const toneText = { green: 'text-green', blue: 'text-blue', amber: 'text-amber', red: 'text-red', violet: 'text-violet', gray: 'text-muted' }
 
 // --- Accounts
 const accountDot: Record<Schemas['AccountStatus'], string> = {
@@ -140,16 +137,16 @@ const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Ex
   <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
     <div class="flex min-w-0 flex-col gap-6">
       <!-- Links that came in while nobody was looking (Click'n'Load, the API). -->
-      <StagedList v-if="live.staged.length || live.intakes.size" />
+      <StagedList v-if="live.staged.length || live.intakes.size" to="/add" />
 
       <!-- Up next -->
       <section class="card overflow-hidden">
-        <header class="card-head">
+        <RouterLink to="/downloads" class="card-head hover:text-text">
           <h2>Up next</h2>
           <span class="text-muted">· {{ queue.length }} package{{ queue.length === 1 ? '' : 's' }}</span>
           <div class="flex-1" />
-          <RouterLink to="/downloads" class="text-xs text-muted hover:text-text">All downloads →</RouterLink>
-        </header>
+          <span aria-hidden="true">→</span>
+        </RouterLink>
         <div v-if="queue.length" class="border-t border-line">
           <PackageRow
             v-for="(p, i) in queue"
@@ -166,19 +163,14 @@ const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Ex
 
       <!-- Recently finished -->
       <section class="card overflow-hidden">
-        <header class="card-head">Recently finished</header>
-        <ul>
-          <li v-for="p in finished" :key="p.id" class="flex items-center gap-6 border-t border-line px-5 py-3">
-            <span class="min-w-0 flex-1">
-              <span class="block truncate font-medium" :title="p.name">{{ p.name }}</span>
-              <span class="num block truncate text-xs text-muted">
-                <span class="inline-flex items-center gap-1 font-medium align-bottom" :class="toneText[packageState(p).tone]"><Icon v-if="packageState(p).tone === 'green'" name="check" :size="12" />{{ packageState(p).label }}</span>
-                · {{ bytes(sizeOf(p)) }}
-              </span>
-            </span>
-            <span class="num shrink-0 text-xs text-muted" :title="new Date(p.finished_at! * 1000).toLocaleString()">{{ ago(p.finished_at!) }}</span>
-          </li>
-        </ul>
+        <RouterLink to="/downloads?tab=finished" class="card-head hover:text-text">
+          <h2>Recently finished</h2>
+          <div class="flex-1" />
+          <span aria-hidden="true">→</span>
+        </RouterLink>
+        <div v-if="finished.length" class="border-t border-line">
+          <PackageRow v-for="p in finished" :key="p.id" :pkg="p" flat />
+        </div>
         <p v-if="!finished.length" class="border-t border-line px-5 py-8 text-center text-muted">Finished packages show up here.</p>
       </section>
     </div>
@@ -187,10 +179,12 @@ const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Ex
       <!-- Needs attention: a full card only when something does. -->
       <p v-if="!issues.length" class="card flex items-center gap-2 px-5 py-3 text-muted"><Icon name="check" :size="14" class="text-green" />Nothing needs attention</p>
       <section v-else class="card overflow-hidden">
-        <header class="card-head">
+        <RouterLink to="/downloads?tab=attention" class="card-head hover:text-text">
           <h2 class="flex items-center gap-2"><Icon name="alert" :size="15" class="text-red" />Needs attention</h2>
           <span class="num inline-flex h-[20px] items-center rounded-xs bg-red/12 px-2 text-[11px] font-semibold text-red">{{ issues.length }}</span>
-        </header>
+          <div class="flex-1" />
+          <span aria-hidden="true">→</span>
+        </RouterLink>
         <ul>
           <li v-for="i in issues" :key="i.key" class="border-t border-line px-5 py-3">
             <div class="flex items-center gap-2">
@@ -213,11 +207,11 @@ const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Ex
 
       <!-- System: accounts and disks, one line each. -->
       <section class="card overflow-hidden">
-        <header class="card-head">
+        <RouterLink to="/settings/accounts" class="card-head hover:text-text">
           <h2>System</h2>
           <div class="flex-1" />
-          <RouterLink to="/settings/accounts" class="text-xs text-muted hover:text-text">Accounts →</RouterLink>
-        </header>
+          <span aria-hidden="true">→</span>
+        </RouterLink>
         <ul class="border-t border-line py-1.5">
           <li v-for="a in live.accountList" :key="a.id" class="flex items-center gap-2.5 px-5 py-1.5" :title="accountNote(a)">
             <span class="size-2 shrink-0 rounded-xs" :class="a.enabled ? accountDot[a.status] : 'bg-faint'" />

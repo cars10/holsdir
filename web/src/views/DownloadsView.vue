@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { queueOf, swapInQueue } from '../queue'
@@ -7,6 +7,7 @@ import PackageRow from '../components/PackageRow.vue'
 import { packageState } from '../packageState'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
+import { useSwipe } from '../swipe'
 
 const live = useLive()
 // The tab lives in ?tab= so a reload lands on the same one; replace, so tabs don't fill the history.
@@ -49,11 +50,15 @@ const tabs = [
   { key: 'finished', label: 'Finished' },
   { key: 'all', label: 'All' },
 ] as const
+
+const strip = ref<HTMLElement | null>(null)
+const pane = ref<HTMLElement | null>(null)
+useSwipe({ strip, pane, keys: tabs.map((t) => t.key), current: () => filter.value, go: (key) => (filter.value = key as typeof filter.value) })
 </script>
 
 <template>
   <div class="flex flex-wrap items-center gap-2">
-    <div class="no-scrollbar flex max-w-full overflow-x-auto rounded-md border border-line bg-panel p-0.5" role="tablist">
+    <div ref="strip" class="no-scrollbar flex max-w-full overflow-x-auto rounded-md border border-line bg-panel p-0.5" role="tablist">
       <button
         v-for="t in tabs"
         :key="t.key"
@@ -71,7 +76,7 @@ const tabs = [
     <RouterLink to="/add" class="btn btn-primary hidden md:inline-flex">Add links</RouterLink>
   </div>
 
-  <div class="card overflow-hidden">
+  <div ref="pane" class="card overflow-hidden">
     <PackageRow
       v-for="(p, i) in shown"
       :key="p.id"

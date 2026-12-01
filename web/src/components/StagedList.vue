@@ -8,6 +8,8 @@ import { bytes } from '../format'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
 
+defineProps<{ to?: string }>()
+
 const live = useLive()
 const staged = computed(() => live.staged)
 const stagedSize = computed(() => staged.value.flatMap((p) => p.files).reduce((s, f) => s + (f.size ?? 0), 0))
@@ -45,8 +47,12 @@ const confirmAll = (start: boolean) =>
 <template>
   <div class="card flex flex-col">
     <div class="card-head">
-      Staged <span class="font-normal text-muted">· {{ staged.length }} package{{ staged.length === 1 ? '' : 's' }}</span>
-      <div class="flex-1" />
+      <!-- to: the title links there, filling the header up to the Merge button. -->
+      <component :is="to ? 'RouterLink' : 'div'" :to="to" class="flex flex-1 items-center gap-2 self-stretch" :class="{ 'hover:text-text': to }">
+        Staged <span class="font-normal text-muted">· {{ staged.length }} package{{ staged.length === 1 ? '' : 's' }}</span>
+        <div class="flex-1" />
+        <span v-if="to" aria-hidden="true">→</span>
+      </component>
       <button v-if="mergeable.length > 1" class="btn h-[28px] px-2.5 text-xs font-medium" :disabled="busy('staged')" :title="`All links into ${mergeable[0]!.name}`" @click="merge">
         Merge {{ mergeable.length }} packages
       </button>
