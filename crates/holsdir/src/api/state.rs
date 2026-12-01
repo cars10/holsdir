@@ -24,7 +24,12 @@ impl AppState {
         let needs_setup = crate::db::auth::admin_password_hash(&db).await?.is_none();
         let setup_token = needs_setup.then(crate::api::auth::random_token);
         if let Some(t) = &setup_token {
-            tracing::warn!("no admin password set; open the web UI and enter setup token: {t}");
+            // One multi-line event so the banner stays together even with concurrent logs.
+            let bar = "#".repeat(72);
+            tracing::warn!(
+                "no admin password set; open the web UI and enter this setup token:\n\
+                 {bar}\n{bar}\n\n    {t}\n\n{bar}\n{bar}"
+            );
         }
         crate::db::auth::delete_sessions(&db, true).await?;
         Ok(Self {
