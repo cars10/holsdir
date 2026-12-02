@@ -42,6 +42,10 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+[features]
+# Fake hosters and metadata for the website screenshots (see holsdir-hosters/src/plugins/demo.rs).
+demo = ["holsdir-hosters/demo"]
+
 [dev-dependencies]
 async-trait.workspace = true
 figment = { workspace = true, features = ["test"] }

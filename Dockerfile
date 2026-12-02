@@ -15,11 +15,13 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY --from=web /web/dist web/dist
+# `demo` only for the website screenshots (holsdir.dev); releases build without features.
+ARG FEATURES=""
 # Cache mounts keep the crate downloads and compiled dependencies between builds, so a code change
 # only recompiles our own crates. The target dir isn't part of the image, hence the copy out.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p holsdir \
+    cargo build --release --locked -p holsdir ${FEATURES:+--features $FEATURES} \
     && cp target/release/holsdir /usr/local/bin/holsdir
 
 FROM debian:trixie-slim
@@ -35,6 +37,9 @@ RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.li
 # No fixed user: run it with `user:` / `--user` so the files belong to the host user. The folders
 # are open to any uid for when they aren't bind-mounted (named volumes copy these permissions).
 COPY --from=build /usr/local/bin/holsdir /usr/local/bin/holsdir
+# glibc gives every tokio worker thread its own malloc arena; two halve the RAM while downloading
+# (~150 MB -> ~80 MB at 250 MB/s in holsdir.dev's benchmark) at the same speed and CPU.
+ENV MALLOC_ARENA_MAX=2
 VOLUME ["/holsdir/data"]
 EXPOSE 8080 9666
 HEALTHCHECK --interval=30s --timeout=5s CMD ["holsdir", "health"]

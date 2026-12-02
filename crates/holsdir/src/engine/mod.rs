@@ -103,6 +103,19 @@ impl EngineConfig {
             tvmaze_url: organize::lookup::TVMAZE_URL.into(),
             tmdb_url: organize::lookup::TMDB_URL.into(),
         }
+        .demo()
+    }
+
+    /// Demo builds read invented shows from a stub server instead of TVmaze.
+    fn demo(self) -> Self {
+        #[cfg(feature = "demo")]
+        if let Ok(url) = std::env::var("HOLSDIR_DEMO_TVMAZE") {
+            return Self {
+                tvmaze_url: url,
+                ..self
+            };
+        }
+        self
     }
 }
 

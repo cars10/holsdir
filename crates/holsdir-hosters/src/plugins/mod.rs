@@ -1,4 +1,6 @@
 mod ddownload;
+#[cfg(feature = "demo")]
+mod demo;
 mod direct;
 mod onefichier;
 
@@ -13,12 +15,26 @@ use crate::Registry;
 /// The built-in plugins. `Direct` comes last: it takes any http(s) link the others don't.
 pub fn registry() -> Registry {
     let onefichier = Arc::new(OneFichier::default());
+    #[allow(unused_mut)]
+    let mut hosters: Vec<Arc<dyn crate::Hoster>> = vec![
+        onefichier.clone(),
+        Arc::new(Ddownload::default()),
+        Arc::new(Direct),
+    ];
+    // First in the list, so they win the real plugins' links and ids.
+    #[cfg(feature = "demo")]
+    hosters.splice(
+        0..0,
+        [
+            ("ddownload", "DDownload", "ddownload.com"),
+            ("1fichier", "1fichier", "1fichier.com"),
+        ]
+        .map(|(id, name, domain)| {
+            Arc::new(demo::Demo { id, name, domain }) as Arc<dyn crate::Hoster>
+        }),
+    );
     Registry {
-        hosters: vec![
-            onefichier.clone(),
-            Arc::new(Ddownload::default()),
-            Arc::new(Direct),
-        ],
+        hosters,
         crawlers: vec![onefichier],
     }
 }

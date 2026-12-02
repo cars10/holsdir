@@ -25,6 +25,8 @@ utoipa.workspace = true
 
 [features]
 testing = []
+# Screenshot/benchmark stand-ins for the real hosters (plugins/demo.rs). Never in releases.
+demo = []
 
 [dev-dependencies]
 axum = { workspace = true, features = ["form", "query"] }
