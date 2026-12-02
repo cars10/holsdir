@@ -31,7 +31,7 @@ async function submit() {
         <label class="label" for="token">Setup token</label>
         <input id="token" v-model="setupToken" class="input num" autocomplete="off" spellcheck="false" required />
         <p class="hint">From the server log:</p>
-        <code class="num mt-2 block rounded-md border border-line-2 bg-bg px-3 py-2 text-[12px] text-text select-all">docker compose logs holsdir | grep token</code>
+        <code class="num mt-2 block rounded-md border border-line-2 bg-bg px-3 py-2 text-[12px] text-text select-all">docker compose logs holsdir</code>
       </div>
       <div>
         <label class="label" for="pw">Password</label>

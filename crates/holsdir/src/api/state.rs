@@ -27,7 +27,8 @@ impl AppState {
             // One multi-line event so the banner stays together even with concurrent logs.
             let bar = "#".repeat(72);
             tracing::warn!(
-                "no admin password set; open the web UI and enter this setup token:\n\
+                // Token on the first line too, so a line-by-line search of the log finds it.
+                "no admin password set; open the web UI and enter this setup token: {t}\n\
                  {bar}\n{bar}\n\n    {t}\n\n{bar}\n{bar}"
             );
         }
