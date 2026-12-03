@@ -133,9 +133,7 @@ fn failed_archives(p: &crate::model::PackageView) -> Vec<String> {
 /// holds only checksums and the like. Organizing removes it only when it moved something (music
 /// isn't), so it goes here, organizing or not; the extracted files stay where they are.
 pub(crate) async fn drop_download_dir(e: &Inner, p: &crate::model::PackageView) {
-    if p.archives.is_empty()
-        || e.settings().extract_cleanup == crate::settings::Cleanup::Keep
-    {
+    if p.archives.is_empty() || e.settings().extract_cleanup == crate::settings::Cleanup::Keep {
         return;
     }
     let Some(dir) = e.own_dir(p) else { return };
