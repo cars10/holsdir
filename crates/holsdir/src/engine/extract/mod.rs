@@ -322,6 +322,7 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
     } else if p.archives.iter().all(|a| a.status == ArchiveStatus::Done) {
         hooks::fire(e, "package_finished", Some(&p), &[]);
         crate::engine::organize::queue(e, &p).await;
+        package::drop_download_dir(e, &p).await;
     }
     e.emit_package(&p.id).await;
 }

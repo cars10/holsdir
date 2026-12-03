@@ -441,11 +441,10 @@ async fn extracts_to_separate_dir() {
         [".holsdir", "inner.txt", "movie.bin"],
         "both levels land in the extract dir (marked as ours), nested archive cleaned up there"
     );
-    assert_eq!(
-        files_in(&env.served("Show")),
-        [".holsdir"],
-        "download dir keeps nothing after cleanup"
-    );
+    // Not organizing: the emptied download folder goes too.
+    env.wait(&p.id, "download folder removal", |p| p.folder_removed)
+        .await;
+    assert!(!env.served("Show").exists());
 
     let mut bad = env.engine.settings();
     bad.extract_dir = Some("relative/path".into());

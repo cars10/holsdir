@@ -100,6 +100,7 @@ pub(crate) async fn finish(e: &Inner, package_id: &str, force: bool) -> bool {
         .await;
         hooks::fire(e, "package_finished", Some(&p), &[]);
         organize::queue(e, &p).await;
+        drop_download_dir(e, &p).await;
     } else {
         // Finished without extracting: package_failed already fired when extraction failed.
         e.log(
@@ -126,4 +127,50 @@ fn failed_archives(p: &crate::model::PackageView) -> Vec<String> {
         })
         .map(|a| a.first_part.clone())
         .collect()
+}
+
+/// Once its archives were extracted into a separate folder and cleaned up, the download folder
+/// holds only checksums and the like. Organizing removes it only when it moved something (music
+/// isn't), so it goes here, organizing or not; the extracted files stay where they are.
+pub(crate) async fn drop_download_dir(e: &Inner, p: &crate::model::PackageView) {
+    if p.archives.is_empty()
+        || e.settings().extract_cleanup == crate::settings::Cleanup::Keep
+    {
+        return;
+    }
+    let Some(dir) = e.own_dir(p) else { return };
+    if e.extract_dir(p) == dir || !only_leftovers(&dir).await {
+        return;
+    }
+    match e.remove_package_dir(&dir, p).await {
+        Ok(()) => {
+            let _ = db::set_folder_removed(&e.db, &p.id).await;
+            e.emit_package(&p.id).await;
+        }
+        Err(err) => tracing::warn!("removing {}: {err}", dir.display()),
+    }
+}
+
+/// Whether `dir` holds nothing a user would miss: the marker, checksum lists and nfo files.
+// shortcut: any subfolder counts as content, even an empty one; walk it if archives in
+// subfolders turn out to be common.
+async fn only_leftovers(dir: &std::path::Path) -> bool {
+    const LEFTOVER: &[&str] = &["sfv", "md5", "sha1", "sha256", "nfo"];
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return false;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let is_file = entry.file_type().await.is_ok_and(|t| t.is_file());
+        let ext = path
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(str::to_ascii_lowercase);
+        let leftover =
+            entry.file_name() == ".holsdir" || ext.is_some_and(|x| LEFTOVER.contains(&x.as_str()));
+        if !is_file || !leftover {
+            return false;
+        }
+    }
+    true
 }
