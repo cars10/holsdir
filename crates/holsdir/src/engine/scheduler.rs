@@ -198,6 +198,8 @@ impl Scheduler {
         if !db::claim_file(&self.e.db, &file.id).await? {
             return Ok(false);
         }
+        // `fill` may have listed the file before its link check stored the size and name.
+        let file = db::get_file(&self.e.db, &file.id).await?.unwrap_or(file);
         self.e.emit_file(&file.id).await;
         self.busy = true;
         if self.started.insert(file.package_id.clone())
