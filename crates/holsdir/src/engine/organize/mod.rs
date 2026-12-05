@@ -80,6 +80,8 @@ struct Moved {
     to: PathBuf,
     size: Option<i64>,
     unsorted: bool,
+    /// What the file was taken for, for the log: `movie "Nosferatu" (1922)`.
+    what: String,
 }
 
 async fn run(e: &Inner, id: &str) {
@@ -87,6 +89,7 @@ async fn run(e: &Inner, id: &str) {
         return;
     };
     e.emit_package(id).await;
+    e.log(Some(id), LogLevel::Info, "organizing").await;
     let result = organize(e, &p).await;
     // Report on everything moved for the package, including archives organized early.
     let p = db::get_package(&e.db, id).await.ok().flatten().unwrap_or(p);
@@ -98,14 +101,18 @@ async fn run(e: &Inner, id: &str) {
         Ok(()) => {
             let unsorted = p.moves.iter().filter(|m| m.unsorted).count();
             let first = p.moves.iter().find(|m| !m.unsorted).unwrap_or(&p.moves[0]);
-            let folder = Path::new(&first.target)
-                .parent()
-                .map(|d| d.display().to_string())
-                .unwrap_or_default();
+            // One file: its full path, so the log says where it is.
+            let place = match p.moves.len() {
+                1 => first.target.clone(),
+                _ => Path::new(&first.target)
+                    .parent()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default(),
+            };
             let note = match (p.moves.len(), unsorted) {
-                (n, 0) => format!("{n} file(s) → {folder}"),
-                (n, u) if u == n => format!("{n} file(s) not recognised → {folder}"),
-                (n, u) => format!("{n} file(s) → {folder}; {u} not recognised (unsorted)"),
+                (n, 0) => format!("{n} file(s) → {place}"),
+                (n, u) if u == n => format!("{n} file(s) not recognised → {place}"),
+                (n, u) => format!("{n} file(s) → {place}; {u} not recognised (unsorted)"),
             };
             let targets: Vec<&str> = p.moves.iter().map(|m| m.target.as_str()).collect();
             hooks::fire(
@@ -123,12 +130,12 @@ async fn run(e: &Inner, id: &str) {
         }
         Err(msg) => (OrganizeStatus::Failed, msg),
     };
-    let level = if status == OrganizeStatus::Failed {
-        LogLevel::Error
-    } else {
-        LogLevel::Info
+    let (level, verb) = match status {
+        OrganizeStatus::Failed => (LogLevel::Error, "organizing failed"),
+        OrganizeStatus::Partial => (LogLevel::Warn, "organized"),
+        _ => (LogLevel::Info, "organized"),
     };
-    e.log(Some(id), level, &format!("organize: {note}")).await;
+    e.log(Some(id), level, &format!("{verb}: {note}")).await;
     if let Err(err) = db::set_organize_status(&e.db, id, status, Some(&note)).await {
         tracing::error!(package = id, "{err}");
     }
@@ -168,10 +175,20 @@ async fn organize(e: &Inner, p: &PackageView) -> Result<(), String> {
     if anything_moved && s.extract_cleanup != Cleanup::Keep {
         let mut removed = true;
         for root in &roots {
-            if let Err(err) = e.remove_package_dir(root, p).await {
-                tracing::warn!("removing {}: {err}", root.display());
-                removed = false;
-            }
+            let (level, msg) = match e.remove_package_dir(root, p).await {
+                Ok(()) => (
+                    LogLevel::Info,
+                    format!("deleted {} (leftovers after organizing)", root.display()),
+                ),
+                Err(err) => {
+                    removed = false;
+                    (
+                        LogLevel::Warn,
+                        format!("deleting {} failed: {err}", root.display()),
+                    )
+                }
+            };
+            e.log(Some(&p.id), level, &msg).await;
         }
         if removed {
             let _ = db::set_folder_removed(&e.db, &p.id).await;
@@ -233,7 +250,12 @@ async fn record(e: &Inner, id: &str, moved: &[Moved]) {
         e.log(
             Some(id),
             LogLevel::Info,
-            &format!("moved {} → {}", m.from.display(), m.to.display()),
+            &format!(
+                "moved {} ({}) → {}",
+                m.from.display(),
+                m.what,
+                m.to.display()
+            ),
         )
         .await;
     }
@@ -260,7 +282,26 @@ async fn place(
         s.tmdb_api_key.as_deref(),
     );
     let mut moved = Vec::new();
-    for video in videos {
+    let result = place_videos(e, s, p, roots, &videos, &subtitles, &mut lookup, &mut moved).await;
+    // A failed lookup only costs the nicer names: worth a warning, not a failure.
+    for problem in lookup.problems() {
+        e.log(Some(&p.id), LogLevel::Warn, &problem).await;
+    }
+    result.map(|()| moved)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn place_videos(
+    e: &Inner,
+    s: &Settings,
+    p: &PackageView,
+    roots: &[PathBuf],
+    videos: &[&PathBuf],
+    subtitles: &[&PathBuf],
+    lookup: &mut Lookup<'_>,
+    moved: &mut Vec<Moved>,
+) -> Result<(), String> {
+    for &video in videos {
         let root = roots
             .iter()
             .find(|r| video.starts_with(r))
@@ -278,7 +319,8 @@ async fn place(
             .or(release.language.map(String::from))
             .unwrap_or_else(|| "en".into());
         let (vars, (name, dir, template)) =
-            names(&mut lookup, s, p, video, &release, &info, &lang).await;
+            names(lookup, s, p, video, &release, &info, &lang).await;
+        let what = describe(&release, &vars);
         let base = template::render(template, &vars)?;
         let base = match (base.is_absolute(), dir) {
             (true, _) => base,
@@ -319,8 +361,12 @@ async fn place(
                     from: (*sub).clone(),
                     to,
                     unsorted,
+                    what: "subtitles".into(),
                 }),
-                Err(err) => tracing::warn!("moving {}: {err}", sub.display()),
+                Err(err) => {
+                    let msg = format!("moving {} failed: {err}", sub.display());
+                    e.log(Some(&p.id), LogLevel::Warn, &msg).await;
+                }
             }
         }
         moved.push(Moved {
@@ -328,9 +374,24 @@ async fn place(
             from: video.clone(),
             to,
             unsorted,
+            what,
         });
     }
-    Ok(moved)
+    Ok(())
+}
+
+/// `movie "Nosferatu" (1922)`, `episode "Bonanza" S01E01`, `not recognised (unsorted)`.
+fn describe(r: &Release, v: &Vars) -> String {
+    let get = |k: &str| v.get(k).map(String::as_str).unwrap_or_default();
+    let year = match get("year") {
+        "" => String::new(),
+        y => format!(" ({y})"),
+    };
+    match r.kind {
+        Kind::Movie => format!("movie \"{}\"{year}", get("title")),
+        Kind::Episode => format!("episode \"{}\" {}", get("show"), get("sxe")),
+        Kind::Unknown => "not recognised (unsorted)".into(),
+    }
 }
 
 /// The file's own name first, then its folders (closest first), then the package.

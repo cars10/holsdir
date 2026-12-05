@@ -1,9 +1,8 @@
-use crate::model::LogEntry;
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
-use utoipa::{IntoParams, ToSchema};
+use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
@@ -15,8 +14,6 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(retry_extraction))
         .routes(routes!(get_passwords, set_passwords))
-        .routes(routes!(package_log))
-        .routes(routes!(log))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -56,35 +53,4 @@ async fn set_passwords(
     Json(list): Json<Vec<String>>,
 ) -> ApiResult<Json<Vec<String>>> {
     Ok(Json(state.engine.set_passwords(list).await?))
-}
-
-#[derive(Deserialize, IntoParams)]
-pub struct LogQuery {
-    /// Default 200, at most 1000.
-    pub limit: Option<i64>,
-}
-
-/// A package's log, newest first: downloads, extraction, hook output.
-#[utoipa::path(get, path = "/packages/{id}/log", tag = "extraction", params(("id" = Uuid, Path), LogQuery),
-    responses((status = 200, body = Vec<LogEntry>)))]
-async fn package_log(
-    State(state): State<AppState>,
-    Path(id): Path<Uuid>,
-    Query(q): Query<LogQuery>,
-) -> ApiResult<Json<Vec<LogEntry>>> {
-    Ok(Json(
-        state
-            .engine
-            .log(Some(&id.to_string()), q.limit.unwrap_or(200))
-            .await?,
-    ))
-}
-
-/// The log across all packages, newest first.
-#[utoipa::path(get, path = "/log", tag = "extraction", params(LogQuery), responses((status = 200, body = Vec<LogEntry>)))]
-async fn log(
-    State(state): State<AppState>,
-    Query(q): Query<LogQuery>,
-) -> ApiResult<Json<Vec<LogEntry>>> {
-    Ok(Json(state.engine.log(None, q.limit.unwrap_or(200)).await?))
 }

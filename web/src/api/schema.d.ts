@@ -261,7 +261,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The log across all packages, newest first. */
+        /** The log, newest first: downloads, extraction, organizing, user actions and hook output. */
         get: operations["log"];
         put?: never;
         post?: never;
@@ -409,7 +409,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A package's log, newest first: downloads, extraction, hook output. */
+        /** One package's log, newest first; also for removed packages. `package` is ignored. */
         get: operations["package_log"];
         put?: never;
         post?: never;
@@ -977,10 +977,20 @@ export interface components {
             staged: boolean;
         };
         LogEntry: {
+            /**
+             * Format: int64
+             * @description Grows with every entry: pass it as `before`/`after` to page.
+             */
+            id: number;
             level: components["schemas"]["LogLevel"];
             message: string;
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description Null for entries about holsdir as a whole (settings, accounts, added links).
+             */
             package_id?: string | null;
+            /** @description The package's name, kept after it was removed. */
+            package_name?: string | null;
             /** Format: int64 */
             ts: number;
         };
@@ -1914,6 +1924,16 @@ export interface operations {
     log: {
         parameters: {
             query?: {
+                /** @description Only this package's entries. */
+                package?: string | null;
+                /** @description Comma-separated levels, e.g. `error,warn`; default all. */
+                level?: string | null;
+                /** @description Text in the message or package name, case ignored. */
+                q?: string | null;
+                /** @description Only entries with a smaller id: the next (older) page. */
+                before?: number | null;
+                /** @description Only entries with a larger id: what's new since the last call. */
+                after?: number | null;
                 /** @description Default 200, at most 1000. */
                 limit?: number | null;
             };
@@ -1929,6 +1949,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LogEntry"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -2258,6 +2286,16 @@ export interface operations {
     package_log: {
         parameters: {
             query?: {
+                /** @description Only this package's entries. */
+                package?: string | null;
+                /** @description Comma-separated levels, e.g. `error,warn`; default all. */
+                level?: string | null;
+                /** @description Text in the message or package name, case ignored. */
+                q?: string | null;
+                /** @description Only entries with a smaller id: the next (older) page. */
+                before?: number | null;
+                /** @description Only entries with a larger id: what's new since the last call. */
+                after?: number | null;
                 /** @description Default 200, at most 1000. */
                 limit?: number | null;
             };
@@ -2275,6 +2313,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LogEntry"][];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

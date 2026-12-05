@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use crate::db::accounts::{self as acc, Account};
 use crate::db::packages as db;
-use crate::model::FileView;
+use crate::model::{FileView, LogLevel};
 use holsdir_hosters::{Credentials, DirectLink, HostError, Limits};
 
 use crate::engine::Inner;
@@ -141,11 +141,18 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
             }
             Err(err) => err,
         };
-        tracing::info!(file = file.id, route = %label, "route failed: {err}");
+        let via = match account {
+            Some(a) => format!("{} account {}", a.service, a.login),
+            None => "free download".into(),
+        };
+        let msg = format!("{}: {via} failed: {err}", file.name);
+        e.log(Some(&file.package_id), LogLevel::Warn, &msg).await;
         match (&err, account) {
             (HostError::AuthFailed(msg), Some(a)) => {
                 acc::set_invalid(&e.db, &a.id, msg).await?;
                 e.emit_account(&a.id).await;
+                let note = format!("{via}: login rejected ({msg}); not used until checked again");
+                e.log(None, LogLevel::Warn, &note).await;
                 account_trouble = true;
             }
             (HostError::QuotaExceeded, Some(a)) => {
@@ -157,11 +164,16 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
                 )
                 .await?;
                 e.emit_account(&a.id).await;
+                let note = format!("{via}: quota used up; not used for 3h");
+                e.log(None, LogLevel::Warn, &note).await;
                 account_trouble = true;
             }
             (HostError::AccountUnavailable { secs, reason }, Some(a)) => {
                 acc::set_unavailable(&e.db, &a.id, now() + *secs as i64, reason).await?;
                 e.emit_account(&a.id).await;
+                let wait = crate::engine::human::duration(std::time::Duration::from_secs(*secs));
+                let note = format!("{via}: unavailable ({reason}); not used for {wait}");
+                e.log(None, LogLevel::Warn, &note).await;
                 account_trouble = true;
             }
             (HostError::PremiumRequired, Some(_)) => account_trouble = true,

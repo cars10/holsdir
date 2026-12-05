@@ -11,12 +11,6 @@ pub(crate) async fn file_settled(e: &Inner, package_id: &str, file_name: &str, o
         return;
     };
     if ok {
-        e.log(
-            Some(package_id),
-            LogLevel::Info,
-            &format!("downloaded {file_name}"),
-        )
-        .await;
         hooks::fire(
             e,
             "file_done",
@@ -85,19 +79,17 @@ pub(crate) async fn finish(e: &Inner, package_id: &str, force: bool) -> bool {
     if let Err(err) = db::set_package_finished(&e.db, &p.id, &dir_name, &path).await {
         tracing::error!(package = p.id, "{err}");
     }
-    tracing::info!(package = p.id, dir = %dir_name, "package finished");
     e.emit_package(&p.id).await;
     let Ok(Some(p)) = db::get_package(&e.db, package_id).await else {
         return true;
     };
     let failed = failed_archives(&p);
     if failed.is_empty() {
-        e.log(
-            Some(package_id),
-            LogLevel::Info,
-            &format!("finished → {dir_name}"),
-        )
-        .await;
+        let mut msg = format!("finished: {path}");
+        if let Some(x) = p.extract_path.as_ref().filter(|x| **x != path) {
+            msg.push_str(&format!("; extracted to {x}"));
+        }
+        e.log(Some(package_id), LogLevel::Info, &msg).await;
         hooks::fire(e, "package_finished", Some(&p), &[]);
         organize::queue(e, &p).await;
         drop_download_dir(e, &p).await;
@@ -106,10 +98,7 @@ pub(crate) async fn finish(e: &Inner, package_id: &str, force: bool) -> bool {
         e.log(
             Some(package_id),
             LogLevel::Warn,
-            &format!(
-                "finished without extracting {} → {dir_name}",
-                failed.join(", ")
-            ),
+            &format!("finished without extracting {}: {path}", failed.join(", ")),
         )
         .await;
     }
@@ -140,13 +129,19 @@ pub(crate) async fn drop_download_dir(e: &Inner, p: &crate::model::PackageView) 
     if e.extract_dir(p) == dir || !only_leftovers(&dir).await {
         return;
     }
-    match e.remove_package_dir(&dir, p).await {
+    let (level, msg) = match e.remove_package_dir(&dir, p).await {
         Ok(()) => {
             let _ = db::set_folder_removed(&e.db, &p.id).await;
             e.emit_package(&p.id).await;
+            let msg = format!("deleted {}: only leftovers after extracting", dir.display());
+            (LogLevel::Info, msg)
         }
-        Err(err) => tracing::warn!("removing {}: {err}", dir.display()),
-    }
+        Err(err) => (
+            LogLevel::Warn,
+            format!("deleting {} failed: {err}", dir.display()),
+        ),
+    };
+    e.log(Some(&p.id), level, &msg).await;
 }
 
 /// Whether `dir` holds nothing a user would miss: the marker, checksum lists and nfo files.

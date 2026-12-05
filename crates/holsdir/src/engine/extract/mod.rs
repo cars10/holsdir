@@ -18,7 +18,7 @@ use sevenzip::{Entry, Error, NO_PASSWORD, SevenZip};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::{Inner, guard, hooks, package};
+use crate::engine::{Inner, guard, hooks, human, package};
 
 #[derive(Default)]
 pub(crate) struct ExtractState {
@@ -184,16 +184,17 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
         return;
     }
     emit(e, &set.id).await;
-    e.log(
-        Some(&p.id),
-        LogLevel::Info,
-        &format!("extracting {}", set.first_part),
-    )
-    .await;
+    let started = std::time::Instant::now();
 
     // Downloaded archives sit in the package dir; nested ones were extracted into the output dir.
     // shortcut: changing extract_dir while a nested set waits makes it "not found"; retry fixes it.
     let out = e.extract_dir(&p);
+    e.log(
+        Some(&p.id),
+        LogLevel::Info,
+        &format!("extracting {} into {}", set.first_part, out.display()),
+    )
+    .await;
     let dir = if set.depth == 0 {
         e.package_dir(&p)
     } else {
@@ -233,15 +234,17 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
                 let _ = archives::password_used(&e.db, pw).await;
             }
             let files = entries.iter().filter(|x| !x.is_dir);
-            let bytes = files.clone().map(|x| x.size as i64).sum();
+            let bytes: i64 = files.clone().map(|x| x.size as i64).sum();
+            let file_count = files.count();
             let _ = archives::set_extracted(
                 &e.db,
                 &set.id,
                 &out.display().to_string(),
                 bytes,
-                files.count() as i64,
+                file_count as i64,
             )
             .await;
+            let took = started.elapsed();
             cleanup(e, &p, &set, &dir).await;
             let nested = register_nested(e, &p, &set, &out, &entries).await;
             // Still active here, so the package can't finish (and move) while its videos are
@@ -253,18 +256,23 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
                 .collect();
             crate::engine::organize::early(e, &p, &out, &paths).await;
             let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Done, None).await;
-            let note = if nested > 0 {
-                format!(", {nested} nested archive(s) found")
-            } else {
-                String::new()
+            // Whether one was needed, never which: the log is readable with any API token.
+            let mut note = match password {
+                Some(_) => ", with a password".to_string(),
+                None => String::new(),
             };
+            if nested > 0 {
+                note.push_str(&format!("; {nested} nested archive(s) queued"));
+            }
             e.log(
                 Some(&p.id),
                 LogLevel::Info,
                 &format!(
-                    "extracted {} ({} entries{note})",
+                    "extracted {}: {} file(s), {} in {}{note}",
                     set.first_part,
-                    entries.len()
+                    file_count,
+                    human::bytes(bytes as u64),
+                    human::duration(took),
                 ),
             )
             .await;
@@ -446,20 +454,22 @@ async fn cleanup(e: &Inner, p: &PackageView, set: &ArchiveView, dir: &Path) {
     if mode == Cleanup::Keep {
         return;
     }
+    let mut cleaned = 0;
     for part in archives::parts(&e.db, &set.id).await.unwrap_or_default() {
         if !guard::is_plain_relative(&part) || !guard::is_plain_name(&p.dir_name) {
-            tracing::error!(package = p.id, "refusing to clean up {part:?}");
+            let msg = format!("refused to clean up {part:?}: not a plain file name");
+            e.log(Some(&p.id), LogLevel::Error, &msg).await;
             continue;
         }
         let path = dir.join(&part);
         let res = match mode {
             Cleanup::Delete => e.remove_package_file(p, &path).await,
             Cleanup::Trash if !e.owns_file(p, &path).await => {
-                tracing::error!(
-                    package = p.id,
-                    "refusing to move {} to the trash",
+                let msg = format!(
+                    "refused to move {} to the trash: not this package's",
                     path.display()
                 );
+                e.log(Some(&p.id), LogLevel::Error, &msg).await;
                 continue;
             }
             Cleanup::Trash => {
@@ -478,11 +488,25 @@ async fn cleanup(e: &Inner, p: &PackageView, set: &ArchiveView, dir: &Path) {
             }
             Cleanup::Keep => Ok(()),
         };
-        if let Err(err) = res
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!("cleanup {}: {err}", path.display());
+        match res {
+            Ok(()) => cleaned += 1,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                let msg = format!("cleanup of {} failed: {err}", path.display());
+                e.log(Some(&p.id), LogLevel::Warn, &msg).await;
+            }
         }
+    }
+    if cleaned > 0 {
+        let msg = match mode {
+            Cleanup::Trash => format!(
+                "moved {cleaned} archive part(s) of {} to {}",
+                set.first_part,
+                e.download_dir().join(".trash").join(&p.dir_name).display()
+            ),
+            _ => format!("deleted {cleaned} archive part(s) of {}", set.first_part),
+        };
+        e.log(Some(&p.id), LogLevel::Info, &msg).await;
     }
 }
 

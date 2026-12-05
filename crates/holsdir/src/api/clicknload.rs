@@ -48,6 +48,7 @@ impl Links {
             name: non_empty(&self.package),
             password: self.passwords.lines().find_map(non_empty),
             autostart: Some(false),
+            source: Some("Click'n'Load"),
             ..Default::default()
         }
     }
@@ -88,7 +89,7 @@ fn reply(result: Result<(), EngineError>) -> Response {
     match result {
         Ok(()) => "success\r\n".into_response(),
         Err(err) => {
-            tracing::info!("click'n'load rejected: {err}");
+            tracing::warn!("click'n'load rejected: {err}");
             (StatusCode::BAD_REQUEST, format!("failed {err}\r\n")).into_response()
         }
     }

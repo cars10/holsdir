@@ -137,6 +137,42 @@ async fn ranged_multi_connection_download() {
     );
 }
 
+/// The story of a package, from adding to removing, stays in the log after it is gone.
+#[tokio::test]
+async fn log_tells_what_happened_to_a_package() {
+    let env = Env::new("log").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let p = add(&engine, format!("http://{addr}/file/{}/story.bin", MB)).await;
+    wait_for(&engine, &p.id, 30, finished).await;
+    engine.remove_package(&p.id, true).await.unwrap();
+
+    let filter = holsdir::db::log::Filter {
+        package_id: Some(p.id.clone()),
+        limit: 100,
+        ..Default::default()
+    };
+    let log = engine.log(&filter).await.unwrap();
+    let messages: Vec<&str> = log.iter().rev().map(|l| l.message.as_str()).collect();
+    let dir = env.downloads().join("story");
+    for want in [
+        "added 1 link(s) (direct)".to_string(),
+        format!("downloading into {}", dir.display()),
+        "downloaded story.bin: 1.0 MiB".to_string(),
+        format!("finished: {}", dir.display()),
+        format!("removed; deleting {}", dir.display()),
+    ] {
+        assert!(
+            messages.iter().any(|m| m.starts_with(&want)),
+            "{want:?} missing in {messages:#?}"
+        );
+    }
+    assert!(
+        log.iter()
+            .all(|l| l.package_name.as_deref() == Some("story"))
+    );
+}
+
 #[tokio::test]
 async fn no_range_server_streams_whole_file() {
     let env = Env::new("norange").await;

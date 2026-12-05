@@ -12,6 +12,7 @@ pub mod auth;
 pub mod clicknload;
 mod error;
 mod extraction;
+mod log;
 mod packages;
 mod settings;
 mod state;
@@ -56,6 +57,7 @@ fn protected() -> OpenApiRouter<AppState> {
         .merge(packages::router())
         .merge(accounts::router())
         .merge(extraction::router())
+        .merge(log::router())
         .merge(settings::router())
         .merge(ws::router())
 }

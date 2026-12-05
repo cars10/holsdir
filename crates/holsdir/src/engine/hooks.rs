@@ -85,8 +85,7 @@ pub(crate) fn fire(
                 ),
                 Err(err) => (LogLevel::Warn, format!("{event}: `{command}` {err}")),
             };
-            tracing::debug!("hook {msg}");
-            let _ = crate::db::log::add(&db, package_id.as_deref(), level, &msg).await;
+            crate::engine::write_log(&db, package_id.as_deref(), level, &msg).await;
         });
     }
 }

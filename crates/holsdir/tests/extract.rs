@@ -253,7 +253,12 @@ async fn multivolume_password_nested_cleanup_and_hooks() {
             "hook {e} missing in:\n{events}"
         );
     }
-    let log = env.engine.log(Some(&p.id), 50).await.unwrap();
+    let filter = holsdir::db::log::Filter {
+        package_id: Some(p.id.clone()),
+        limit: 50,
+        ..Default::default()
+    };
+    let log = env.engine.log(&filter).await.unwrap();
     assert!(
         log.iter()
             .any(|l| l.message.starts_with("extracted Show.7z.001")),

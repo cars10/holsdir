@@ -341,7 +341,6 @@ function run(key: string, danger: boolean) {
       </button>
       <button
         class="btn h-[30px] w-[30px] px-0 text-muted"
-        :class="{ 'md:hidden': !actions.some((a) => a.show) }"
         :disabled="busy('action')"
         :popovertarget="`menu-${pkg.id}`"
         :aria-label="`Actions for ${pkg.name}`"
@@ -375,6 +374,13 @@ function run(key: string, danger: boolean) {
           <span class="font-medium">{{ confirming === 'remove' ? 'Remove? Click to confirm' : 'Remove' }}</span>
           <span class="text-xs" :class="confirming === 'remove' ? 'text-red' : 'text-muted'">{{ pkg.finished_at ? 'From the list, files stay' : 'Deletes partial files' }}</span>
         </button>
+        <RouterLink
+          :to="{ name: 'settings', params: { section: 'logs' }, query: { package: pkg.id } }"
+          class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2"
+          @click="menu?.hidePopover()"
+        >
+          <span class="font-medium">Show log</span><span class="text-xs text-muted">Everything that happened to it</span>
+        </RouterLink>
         <template v-for="a in actions" :key="a.key">
           <button
             v-if="a.show"

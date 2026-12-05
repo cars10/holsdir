@@ -74,6 +74,8 @@ impl Engine {
             input.priority,
         )
         .await?;
+        let msg = format!("{} account {} added", input.service, input.login.trim());
+        e.log(None, LogLevel::Info, &msg).await;
         e.emit_account(&id).await;
         check_in_background(e, &id);
         self.account(&id).await
@@ -107,6 +109,22 @@ impl Engine {
         if !acc::update(&e.db, id, update).await? {
             return Err(EngineError::NotFound);
         }
+        let mut what = Vec::new();
+        if let Some(on) = patch.enabled {
+            what.push(if on { "enabled" } else { "disabled" }.to_string());
+        }
+        if let Some(p) = patch.priority {
+            what.push(format!("priority {p}"));
+        }
+        if creds_changed {
+            what.push("new login details".into());
+        }
+        if !what.is_empty()
+            && let Ok(Some(a)) = acc::get(&e.db, id).await
+        {
+            let msg = format!("{} account {}: {}", a.service, a.login, what.join(", "));
+            e.log(None, LogLevel::Info, &msg).await;
+        }
         e.emit_account(id).await;
         if creds_changed {
             check_in_background(e, id);
@@ -116,9 +134,12 @@ impl Engine {
     }
 
     pub async fn remove_account(&self, id: &str) -> Result<(), EngineError> {
+        let a = self.account(id).await?;
         if !acc::delete(&self.inner.db, id).await? {
             return Err(EngineError::NotFound);
         }
+        let msg = format!("{} account {} removed", a.service, a.login);
+        self.inner.log(None, LogLevel::Info, &msg).await;
         self.inner
             .bus
             .send(Event::AccountRemoved { id: id.to_string() });
@@ -139,18 +160,48 @@ fn check_in_background(e: &Arc<Inner>, id: &str) {
     e.bus.send(Event::AccountChecking { id: id.to_string() });
     let (e, id) = (e.clone(), id.to_string());
     tokio::spawn(async move {
-        if let Err(err) = check(&e, &id).await {
+        if let Err(err) = check(&e, &id, true).await {
             tracing::warn!(account = id, "account check: {err}");
         }
         e.wake();
     });
 }
 
-/// Logs in with the account, stores what the service reports and announces it.
-pub(crate) async fn check(e: &Inner, id: &str) -> sqlx::Result<()> {
+/// Logs in with the account, stores what the service reports and announces it. The result is
+/// logged when asked for (`verbose`) or when it changed: routine checks every few minutes
+/// would bury everything else.
+pub(crate) async fn check(e: &Inner, id: &str, verbose: bool) -> sqlx::Result<()> {
+    let before = acc::get(&e.db, id).await?;
     let res = login(e, id).await;
+    if let (Some(b), Ok(Some(a))) = (before, acc::get(&e.db, id).await)
+        && (verbose || a.status != b.status || a.status_message != b.status_message)
+    {
+        let level = match a.status {
+            AccountStatus::Ok => LogLevel::Info,
+            _ => LogLevel::Warn,
+        };
+        e.log(None, level, &describe(&a)).await;
+    }
     e.emit_account(id).await;
     res
+}
+
+/// "ddownload account me: ok, premium until 2027-03-01, 1.2 TiB left"
+fn describe(a: &Account) -> String {
+    let mut parts = vec![format!("{:?}", a.status).to_lowercase()];
+    if a.premium
+        && let Some(t) = a.expires_at
+    {
+        parts.push(format!("premium until {}", crate::engine::human::date(t)));
+    }
+    if let Some(t) = a.traffic_left {
+        parts.push(format!(
+            "{} left",
+            crate::engine::human::bytes(t.max(0) as u64)
+        ));
+    }
+    parts.extend(a.status_message.clone());
+    format!("{} account {}: {}", a.service, a.login, parts.join(", "))
 }
 
 async fn login(e: &Inner, id: &str) -> sqlx::Result<()> {
@@ -312,7 +363,7 @@ pub(crate) async fn check_loop(engine: Weak<Inner>) {
             .collect::<Vec<_>>();
         for a in stale {
             e.bus.send(Event::AccountChecking { id: a.id.clone() });
-            if let Err(err) = check(&e, &a.id).await {
+            if let Err(err) = check(&e, &a.id, false).await {
                 tracing::warn!(account = a.id, "account check: {err}");
             }
         }

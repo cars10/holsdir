@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::error::DlError;
 use crate::engine::transfer::{self, Job, Transfer};
-use crate::engine::{Cmd, Inner, guard, hooks, http, links, package, router, verify};
+use crate::engine::{Cmd, Inner, guard, hooks, http, human, links, package, router, verify};
 
 /// Running transfers persist their chunk map this often.
 const PERSIST_EVERY: Duration = Duration::from_secs(3);
@@ -33,6 +33,7 @@ struct Running {
     transfer: Arc<Transfer>,
     last_session: u64,
     speed: f64,
+    started: Instant,
 }
 
 struct Done {
@@ -119,7 +120,9 @@ impl Scheduler {
                 _ = tokio::time::sleep(retry_in) => fill = true,
             }
             if fill && let Err(e) = self.fill().await {
-                tracing::error!("scheduler: {e}");
+                self.e
+                    .log(None, LogLevel::Error, &format!("scheduler: {e}"))
+                    .await;
             }
         }
     }
@@ -150,6 +153,9 @@ impl Scheduler {
             let waiting = db::next_retry_at(&self.e.db).await?.is_some();
             if !waiting {
                 self.busy = false;
+                self.e
+                    .log(None, LogLevel::Info, "download queue is empty")
+                    .await;
                 hooks::fire(&self.e, "queue_empty", None, &[]);
             }
         }
@@ -205,6 +211,9 @@ impl Scheduler {
         if self.started.insert(file.package_id.clone())
             && let Some(p) = db::get_package(&self.e.db, &file.package_id).await?
         {
+            let dir = self.e.download_dir().join(&dir_name);
+            let msg = format!("downloading into {}", dir.display());
+            self.e.log(Some(&p.id), LogLevel::Info, &msg).await;
             hooks::fire(&self.e, "download_started", Some(&p), &[]);
         }
 
@@ -259,6 +268,7 @@ impl Scheduler {
                 transfer,
                 last_session: 0,
                 speed: 0.0,
+                started: Instant::now(),
             },
         );
         Ok(true)
@@ -291,12 +301,19 @@ impl Scheduler {
         // Some((name, ok)) when the file reached a final state.
         let mut settled: Option<(String, bool)> = None;
         let res = match done.result {
-            Ok((name, size)) => return self.complete(&file.id, &name, size).await,
+            Ok((name, size)) => {
+                let took = (running.started.elapsed(), running.transfer.session_bytes());
+                return self.complete(&file.id, &name, size, Some(took)).await;
+            }
             // Only a stop cancels, and a stop removes the transfer first. Should one get here
             // anyway, the file goes back to the queue instead of hanging as "downloading".
             Err(DlError::Cancelled) => db::set_status(db, &file.id, FileStatus::Queued).await,
             Err(DlError::Offline(s)) => {
                 settled = Some((file.name.clone(), false));
+                let msg = format!("{}: offline (HTTP {s})", file.name);
+                self.e
+                    .log(Some(&file.package_id), LogLevel::Warn, &msg)
+                    .await;
                 db::set_failed(
                     db,
                     &file.id,
@@ -310,18 +327,25 @@ impl Scheduler {
                 self.give_up(&file, &msg).await
             }
             Err(DlError::Wait { secs, reason }) => {
-                tracing::info!(file = file.id, "waiting {secs}s: {reason}");
+                let wait = human::duration(Duration::from_secs(secs));
+                let msg = format!("{}: waiting {wait}: {reason}", file.name);
+                self.e
+                    .log(Some(&file.package_id), LogLevel::Info, &msg)
+                    .await;
                 let at = crate::db::now() + secs as i64;
                 db::set_waiting(db, &file.id, file.retries, at, &reason).await
             }
             // No retry limit: an outage must not fail downloads for good.
             Err(DlError::Network(msg)) => {
                 let wait = backoff_secs(retries);
-                tracing::info!(
-                    file = file.id,
-                    retries,
-                    "network trouble, retrying in {wait}s: {msg}"
+                let log = format!(
+                    "{}: network trouble, retrying in {}: {msg}",
+                    file.name,
+                    human::duration(Duration::from_secs(wait as u64))
                 );
+                self.e
+                    .log(Some(&file.package_id), LogLevel::Warn, &log)
+                    .await;
                 let at = crate::db::now() + wait;
                 db::set_waiting(db, &file.id, retries, at, &format!("network: {msg}")).await
             }
@@ -346,14 +370,31 @@ impl Scheduler {
         }
     }
 
-    /// The file is downloaded.
-    async fn complete(&self, id: &str, name: &str, size: u64) {
+    /// The file is downloaded. `took`: how long this attempt ran and the bytes it moved.
+    async fn complete(&self, id: &str, name: &str, size: u64, took: Option<(Duration, u64)>) {
         let Ok(Some(file)) = db::get_file(&self.e.db, id).await else {
             return;
         };
         if let Err(e) = db::set_done(&self.e.db, id, name, size as i64).await {
             tracing::error!(file = id, "saving result: {e}");
         }
+        let detail = match took {
+            Some((d, moved)) if moved == size => human::transfer(size, Some(d)),
+            Some((d, moved)) => format!(
+                "{}, resumed: {}",
+                human::bytes(size),
+                human::transfer(moved, Some(d))
+            ),
+            None => human::bytes(size),
+        };
+        let via = match file.route.as_deref() {
+            Some("free") | None => "free download".to_string(),
+            Some(service) => format!("{service} account"),
+        };
+        let msg = format!("downloaded {name}: {detail}, via {via}");
+        self.e
+            .log(Some(&file.package_id), LogLevel::Info, &msg)
+            .await;
         self.e.emit_file(id).await;
         package::file_settled(&self.e, &file.package_id, name, true).await;
     }
@@ -361,7 +402,7 @@ impl Scheduler {
     /// Records the downloads a stop caught already finished, instead of throwing them away.
     async fn keep(&self, completed: Vec<(String, String, u64)>) {
         for (id, name, size) in completed {
-            self.complete(&id, &name, size).await;
+            self.complete(&id, &name, size, None).await;
         }
     }
 
@@ -381,7 +422,14 @@ impl Scheduler {
                 .await;
         }
         let wait = backoff_secs(retries);
-        tracing::info!(file = file.id, retries, "retrying in {wait}s: {msg}");
+        let log = format!(
+            "{}: retry {retries}/{max} in {}: {msg}",
+            file.name,
+            human::duration(Duration::from_secs(wait as u64))
+        );
+        self.e
+            .log(Some(&file.package_id), LogLevel::Warn, &log)
+            .await;
         let at = crate::db::now() + wait;
         db::set_waiting(&self.e.db, &file.id, retries, at, msg).await
     }
@@ -471,17 +519,32 @@ impl Scheduler {
             return false;
         };
         self.stop(|_, r| r.package_id == id).await;
+        // An unfinished package's partial files are useless without it, so they always go.
+        let dirs = if p.finished_at.is_none() || delete_files {
+            self.e.package_roots(&p).await
+        } else {
+            Vec::new()
+        };
+        let msg = match (p.finished_at, dirs.is_empty()) {
+            (_, false) => format!("removed; deleting {}", list_dirs(&dirs)),
+            (Some(_), true) if !p.folder_removed && p.download_path.is_some() => format!(
+                "removed from the list; files stay in {}",
+                p.download_path.as_deref().unwrap_or_default()
+            ),
+            _ => "removed from the list".to_string(),
+        };
+        // Before the rows go, so the entry still finds the package's name.
+        self.e.log(Some(id), LogLevel::Info, &msg).await;
         // Rows first, so the extraction worker can't take up another of its sets; then running
         // extractions stop, before the folder goes.
         if let Err(e) = db::delete_package(&self.e.db, id).await {
-            tracing::error!(package = id, "{e}");
+            self.e
+                .log(Some(id), LogLevel::Error, &format!("removing failed: {e}"))
+                .await;
             return false;
         }
         crate::engine::extract::cancel_package(&self.e, id).await;
-        // An unfinished package's partial files are useless without it, so they always go.
-        if p.finished_at.is_none() || delete_files {
-            self.discard(&p).await;
-        }
+        self.discard(&p, &dirs).await;
         self.e
             .bus
             .send(Event::PackageRemoved { id: id.to_string() });
@@ -504,25 +567,32 @@ impl Scheduler {
             Ok(true) => {}
             Ok(false) => return false,
             Err(e) => {
-                tracing::error!(package = id, "{e}");
+                let msg = format!("redownload failed: {e}");
+                self.e.log(Some(id), LogLevel::Error, &msg).await;
                 return false;
             }
         }
         crate::engine::extract::cancel_package(&self.e, id).await;
-        self.discard(&p).await;
+        let dirs = self.e.package_roots(&p).await;
+        self.discard(&p, &dirs).await;
         // Starting over: `download_started` fires again.
         self.started.remove(id);
-        self.e
-            .log(Some(id), LogLevel::Info, "redownloading from scratch")
-            .await;
+        let mut msg = "redownloading from scratch".to_string();
+        if !dirs.is_empty() {
+            msg.push_str(&format!("; deleting {}", list_dirs(&dirs)));
+        }
+        if !start {
+            msg.push_str("; paused");
+        }
+        self.e.log(Some(id), LogLevel::Info, &msg).await;
         self.e.emit_package(id).await;
         true
     }
 
     /// The package's folders go in the background: a big delete would hold up this loop.
-    async fn discard(&self, p: &crate::model::PackageView) {
-        for dir in self.e.package_roots(p).await {
-            self.e.discard_package_dir(&dir, p).await;
+    async fn discard(&self, p: &crate::model::PackageView, dirs: &[PathBuf]) {
+        for dir in dirs {
+            self.e.discard_package_dir(dir, p).await;
         }
     }
 
@@ -555,6 +625,16 @@ impl Scheduler {
             .await?
             .ok_or(EngineError::NotFound)?;
         links::apply(&self.e, &file, action).await?;
+        let done = match action {
+            links::LinkAction::Pause => "paused",
+            links::LinkAction::Resume => "resumed",
+            links::LinkAction::Redownload => "downloading again from scratch",
+            links::LinkAction::Remove => "link removed",
+        };
+        let msg = format!("{}: {done}", file.name);
+        self.e
+            .log(Some(&file.package_id), LogLevel::Info, &msg)
+            .await;
         // The last link went: so does the package.
         if let Some(p) = db::get_package(&self.e.db, &file.package_id).await?
             && p.files.is_empty()
@@ -606,6 +686,13 @@ impl Scheduler {
         }
         completed
     }
+}
+
+fn list_dirs(dirs: &[PathBuf]) -> String {
+    dirs.iter()
+        .map(|d| d.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn backoff_secs(retries: i64) -> i64 {

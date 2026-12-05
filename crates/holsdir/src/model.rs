@@ -169,9 +169,14 @@ pub enum LogLevel {
 
 #[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
 pub struct LogEntry {
-    #[schema(format = Uuid)]
-    pub package_id: Option<String>,
+    /// Grows with every entry: pass it as `before`/`after` to page.
+    pub id: i64,
     pub ts: i64,
     pub level: LogLevel,
+    /// Null for entries about holsdir as a whole (settings, accounts, added links).
+    #[schema(format = Uuid)]
+    pub package_id: Option<String>,
+    /// The package's name, kept after it was removed.
+    pub package_name: Option<String>,
     pub message: String,
 }

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use crate::db::packages as db;
 use crate::events::Event;
-use crate::model::{FileStatus, PackageView};
+use crate::model::{FileStatus, LogLevel, PackageView};
 
 use super::{Engine, EngineError, http};
 
@@ -33,6 +33,10 @@ impl Engine {
         for id in ids {
             let p = self.package(id).await?;
             if p.files.is_empty() {
+                // Before the rows go, so the entry still finds the package's name.
+                self.inner
+                    .log(Some(id), LogLevel::Info, "removed: no links left")
+                    .await;
                 db::delete_package(&self.inner.db, id).await?;
                 self.inner
                     .bus
@@ -50,6 +54,10 @@ impl Engine {
             return Ok(());
         }
         let sources = self.staged_sources(ids).await?;
+        for (package, names) in self.names_by_package(ids).await? {
+            let msg = format!("removed {} link(s): {}", names.len(), names.join(", "));
+            self.inner.log(Some(&package), LogLevel::Info, &msg).await;
+        }
         db::delete_files(&self.inner.db, ids).await?;
         self.settle(&sources).await
     }
@@ -101,7 +109,18 @@ impl Engine {
                 ));
             }
         };
+        let moving = self.names_by_package(ids).await?;
         db::move_files(&self.inner.db, ids, &target).await?;
+        let to = self.package(&target).await?.name;
+        for (package, names) in moving.iter().filter(|(p, _)| *p != target) {
+            let from = self.package(package).await?.name;
+            let list = names.join(", ");
+            let n = names.len();
+            let msg = format!("moved {n} link(s) to \"{to}\": {list}");
+            self.inner.log(Some(package), LogLevel::Info, &msg).await;
+            let msg = format!("got {n} link(s) from \"{from}\": {list}");
+            self.inner.log(Some(&target), LogLevel::Info, &msg).await;
+        }
         self.inner.emit_package(&target).await;
         let emptied: Vec<String> = sources.into_iter().filter(|s| *s != target).collect();
         self.settle(&emptied).await?;
@@ -113,13 +132,31 @@ impl Engine {
     /// checked.
     pub async fn recheck_links(&self, id: &str) -> Result<PackageView, EngineError> {
         let p = self.package(id).await?;
-        self.check_in_background(
-            p.files
-                .iter()
-                .filter(|f| f.status != FileStatus::Done)
-                .map(|f| (f.id.clone(), f.hoster.clone(), f.url.clone()))
-                .collect(),
-        );
+        let files: Vec<_> = p
+            .files
+            .iter()
+            .filter(|f| f.status != FileStatus::Done)
+            .map(|f| (f.id.clone(), f.hoster.clone(), f.url.clone()))
+            .collect();
+        if !files.is_empty() {
+            let msg = format!("checking {} link(s) again", files.len());
+            self.inner.log(Some(id), LogLevel::Info, &msg).await;
+        }
+        self.check_in_background(files);
         Ok(p)
+    }
+
+    /// The files' names per package, packages in a stable order.
+    async fn names_by_package(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<(String, Vec<String>)>, EngineError> {
+        let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for id in ids {
+            if let Some(f) = db::get_file(&self.inner.db, id).await? {
+                out.entry(f.package_id).or_default().push(f.name);
+            }
+        }
+        Ok(out.into_iter().collect())
     }
 }

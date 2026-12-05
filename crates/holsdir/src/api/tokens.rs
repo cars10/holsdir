@@ -11,6 +11,7 @@ use crate::api::auth::{random_token, sha256_hex};
 use crate::api::error::{ApiError, ApiResult};
 use crate::api::state::AppState;
 use crate::db::auth::{self as db, ApiToken};
+use crate::model::LogLevel;
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -51,6 +52,8 @@ async fn create_token(
     }
     let token = random_token();
     let info = db::create_token(&state.db, name, &sha256_hex(&token)).await?;
+    let msg = format!("API token \"{name}\" created");
+    state.engine.write_log(None, LogLevel::Info, &msg).await;
     Ok((StatusCode::CREATED, Json(CreatedToken { info, token })))
 }
 
@@ -62,8 +65,17 @@ async fn delete_token(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
+    let name = db::list_tokens(&state.db)
+        .await?
+        .into_iter()
+        .find(|t| t.id == id.to_string())
+        .map(|t| t.name);
     match db::delete_token(&state.db, &id.to_string()).await? {
-        true => Ok(StatusCode::NO_CONTENT),
+        true => {
+            let msg = format!("API token \"{}\" revoked", name.unwrap_or_default());
+            state.engine.write_log(None, LogLevel::Info, &msg).await;
+            Ok(StatusCode::NO_CONTENT)
+        }
         false => Err(ApiError::NotFound),
     }
 }

@@ -41,6 +41,8 @@ pub struct Lookup<'a> {
     tmdb_key: Option<&'a str>,
     /// One per run: a package of 10 episodes searches the show once.
     shows: HashMap<ShowKey, Option<(Show, Title)>>,
+    /// Failed calls, for the package log. A Mutex: `get` takes `&self` across awaits.
+    problems: std::sync::Mutex<Vec<String>>,
 }
 
 impl<'a> Lookup<'a> {
@@ -56,6 +58,20 @@ impl<'a> Lookup<'a> {
             tmdb,
             tmdb_key: tmdb_key.filter(|k| !k.trim().is_empty()),
             shows: HashMap::new(),
+            problems: Default::default(),
+        }
+    }
+
+    /// What went wrong so far, once per kind of failure; empties the list.
+    pub fn problems(&self) -> Vec<String> {
+        std::mem::take(&mut *self.problems.lock().unwrap())
+    }
+
+    fn problem(&self, msg: String) {
+        tracing::warn!("{msg}");
+        let mut p = self.problems.lock().unwrap();
+        if !p.contains(&msg) {
+            p.push(msg);
         }
     }
 
@@ -78,12 +94,13 @@ impl<'a> Lookup<'a> {
         let res = match req.send().await {
             Ok(r) if r.status().is_success() => r,
             Ok(r) if r.status() == reqwest::StatusCode::NOT_FOUND => return None,
+            // The path only: the query may hold the API key.
             Ok(r) => {
-                tracing::warn!(url, status = %r.status(), "metadata lookup failed");
+                self.problem(format!("name lookup at {url} failed: HTTP {}", r.status()));
                 return None;
             }
             Err(e) => {
-                tracing::warn!(url, "metadata lookup failed: {e}");
+                self.problem(format!("name lookup at {url} failed: {}", e.without_url()));
                 return None;
             }
         };

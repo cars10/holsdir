@@ -96,6 +96,7 @@ async fn add_package(
         autostart: req.autostart,
         extract: req.extract,
         organize: req.organize,
+        source: None,
     };
     intake_reply(state.engine.start_links(intake)?, req.background).await
 }

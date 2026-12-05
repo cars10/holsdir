@@ -76,6 +76,9 @@ reorder command. Keep it out of there.
 
 - Every state change goes to SQLite first, then the bus (`emit_file`, `emit_package`,
   `emit_account`).
+- Log what happens through `Inner::log` / `engine::write_log` (package or global): it writes the
+  UI log and the server output at once. Say where files went (full paths) and why things failed;
+  never log secrets (passwords, keys, hook settings). Plain `tracing::` is for internals only.
 - Comments explain why, not what. A known limitation gets a `shortcut: <limit>, <when to upgrade>`
   comment.
 - Commit only when asked.

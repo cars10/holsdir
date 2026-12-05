@@ -600,11 +600,74 @@
     "/api/v1/log": {
       "get": {
         "tags": [
-          "extraction"
+          "log"
         ],
-        "summary": "The log across all packages, newest first.",
+        "summary": "The log, newest first: downloads, extraction, organizing, user actions and hook output.",
         "operationId": "log",
         "parameters": [
+          {
+            "name": "package",
+            "in": "query",
+            "description": "Only this package's entries.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "description": "Comma-separated levels, e.g. `error,warn`; default all.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Text in the message or package name, case ignored.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only entries with a smaller id: the next (older) page.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Only entries with a larger id: what's new since the last call.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
           {
             "name": "limit",
             "in": "query",
@@ -628,6 +691,15 @@
                   "items": {
                     "$ref": "#/components/schemas/LogEntry"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1057,9 +1129,9 @@
     "/api/v1/packages/{id}/log": {
       "get": {
         "tags": [
-          "extraction"
+          "log"
         ],
-        "summary": "A package's log, newest first: downloads, extraction, hook output.",
+        "summary": "One package's log, newest first; also for removed packages. `package` is ignored.",
         "operationId": "package_log",
         "parameters": [
           {
@@ -1069,6 +1141,69 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "package",
+            "in": "query",
+            "description": "Only this package's entries.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "description": "Comma-separated levels, e.g. `error,warn`; default all.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Text in the message or package name, case ignored.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only entries with a smaller id: the next (older) page.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Only entries with a larger id: what's new since the last call.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
             }
           },
           {
@@ -1094,6 +1229,15 @@
                   "items": {
                     "$ref": "#/components/schemas/LogEntry"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -2650,11 +2794,17 @@
       "LogEntry": {
         "type": "object",
         "required": [
+          "id",
           "ts",
           "level",
           "message"
         ],
         "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Grows with every entry: pass it as `before`/`after` to page."
+          },
           "level": {
             "$ref": "#/components/schemas/LogLevel"
           },
@@ -2666,7 +2816,15 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Null for entries about holsdir as a whole (settings, accounts, added links)."
+          },
+          "package_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The package's name, kept after it was removed."
           },
           "ts": {
             "type": "integer",

@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::db::packages as db;
 use crate::events::Event;
-use crate::model::PackageView;
+use crate::model::{LogLevel, PackageView};
 use futures_util::{Stream, StreamExt, stream};
 use holsdir_hosters::FileInfo;
 use regex::Regex;
@@ -45,6 +45,8 @@ pub struct Intake {
     pub extract: Option<bool>,
     /// Organize when finished; None follows the `organize` setting.
     pub organize: Option<bool>,
+    /// Where the links came from, for the log ("Click'n'Load"); None: the API or the web UI.
+    pub source: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -132,8 +134,13 @@ impl Engine {
             name: intake.name.clone().filter(|n| !n.trim().is_empty()),
             staged: self.staged(intake.autostart),
         };
+        let source = match intake.source {
+            Some(s) => format!(" from {s}"),
+            None => String::new(),
+        };
+        let label = format!("{} link(s){source}", urls.len());
         let this = self.clone();
-        Ok(self.track(view, async move {
+        Ok(self.track(view, label, async move {
             let (entries, rejected) = this
                 .collect(urls, intake.password.as_deref(), intake.name.as_deref())
                 .await;
@@ -144,6 +151,7 @@ impl Engine {
                     intake.password.as_deref(),
                     intake.autostart,
                     (intake.extract, intake.organize),
+                    &source,
                 )
                 .await?;
             Ok(IntakeResult { packages, rejected })
@@ -175,7 +183,7 @@ impl Engine {
         };
         let this = self.clone();
         let content = content.to_string();
-        self.track(view, async move {
+        self.track(view, "a DLC container".into(), async move {
             let e = &this.inner;
             let dlc = holsdir_hosters::dlc::decrypt(&e.ctx, &e.dlc_service, &content)
                 .await
@@ -189,9 +197,10 @@ impl Engine {
                 let (entries, rejected) = this.collect(urls, None, p.name.as_deref()).await;
                 result.rejected.extend(rejected);
                 let groups = group(entries, p.name.as_deref());
-                result
-                    .packages
-                    .extend(this.create(groups, None, autostart, overrides).await?);
+                let created = this
+                    .create(groups, None, autostart, overrides, " from a DLC container")
+                    .await?;
+                result.packages.extend(created);
             }
             Ok(result)
         })
@@ -206,6 +215,7 @@ impl Engine {
     fn track(
         &self,
         view: IntakeView,
+        label: String,
         work: impl Future<Output = Result<IntakeResult, EngineError>> + Send + 'static,
     ) -> Started {
         let e = self.inner.clone();
@@ -216,6 +226,7 @@ impl Engine {
             let id = id.clone();
             async move {
                 let res = work.await;
+                log_intake(&e, &label, &res).await;
                 e.intakes.lock().unwrap().remove(&id);
                 let (rejected, error) = match &res {
                     Ok(r) => (r.rejected.clone(), None),
@@ -323,6 +334,7 @@ impl Engine {
         password: Option<&str>,
         autostart: Option<bool>,
         (extract, organize): (Option<bool>, Option<bool>),
+        source: &str,
     ) -> Result<Vec<PackageView>, EngineError> {
         let e = &self.inner;
         let staged = self.staged(autostart);
@@ -377,6 +389,12 @@ impl Engine {
                     return Err(err);
                 }
             };
+            e.log(
+                Some(&package.id),
+                LogLevel::Info,
+                &added(&package, source, staged),
+            )
+            .await;
             e.bus.send(Event::Package {
                 package: package.clone(),
             });
@@ -413,6 +431,7 @@ impl Engine {
         tokio::spawn(async move {
             let (ids, links): (Vec<_>, Vec<_>) =
                 files.into_iter().map(|(id, h, url)| (id, (h, url))).unzip();
+            let mut failed = HashSet::new();
             let mut results = pin!(check_links(&e, links));
             while let Some((i, info)) = results.next().await {
                 if let Some(info) = info {
@@ -424,6 +443,8 @@ impl Engine {
                     if let Err(err) = res.await {
                         tracing::warn!(file = %ids[i], "storing link check failed: {err}");
                     }
+                } else {
+                    failed.insert(ids[i].clone());
                 }
                 e.checking.lock().unwrap().remove(&ids[i]);
                 // Also when nothing was found: clients stop showing it as being checked.
@@ -431,6 +452,7 @@ impl Engine {
                 // It may start now (or again, when found online again).
                 e.wake();
             }
+            log_checks(&e, &ids, &failed).await;
         });
     }
 
@@ -510,6 +532,85 @@ fn check_links(
         })
         .buffer_unordered(CHECK_PARALLEL)
         .flat_map(stream::iter)
+}
+
+/// "added 4 link(s) (ddownload), 3.2 GiB; waiting for review"
+fn added(p: &PackageView, source: &str, staged: bool) -> String {
+    let hosters: std::collections::BTreeSet<&str> =
+        p.files.iter().map(|f| f.hoster.as_str()).collect();
+    let size: i64 = p.files.iter().filter_map(|f| f.size).sum();
+    let size = match size {
+        0 => String::new(),
+        n => format!(", {}", crate::engine::human::bytes(n as u64)),
+    };
+    let next = if staged {
+        "waiting for review"
+    } else {
+        "queued"
+    };
+    format!(
+        "added {} link(s){source} ({}){size}; {next}",
+        p.files.len(),
+        hosters.into_iter().collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// How an intake ended, in the log: rejected links are easy to miss in the UI.
+async fn log_intake(e: &Inner, label: &str, res: &Result<IntakeResult, EngineError>) {
+    let r = match res {
+        Ok(r) => r,
+        Err(err) => {
+            let msg = format!("adding {label} failed: {err}");
+            return e.log(None, LogLevel::Error, &msg).await;
+        }
+    };
+    let names: Vec<&str> = r.packages.iter().map(|p| p.name.as_str()).collect();
+    let mut msg = format!("added {label}: {} package(s)", names.len());
+    if !names.is_empty() {
+        msg.push_str(&format!(" ({})", names.join(", ")));
+    }
+    if r.rejected.is_empty() {
+        return e.log(None, LogLevel::Info, &msg).await;
+    }
+    msg.push_str(&format!("; {} rejected:", r.rejected.len()));
+    for x in &r.rejected {
+        msg.push_str(&format!("\n{}: {}", x.url, x.reason));
+    }
+    e.log(None, LogLevel::Warn, &msg).await;
+}
+
+/// One entry per package once its links are checked: offline links name themselves.
+async fn log_checks(e: &Inner, ids: &[String], failed: &HashSet<String>) {
+    let mut by_package: HashMap<String, Vec<crate::model::FileView>> = HashMap::new();
+    for id in ids {
+        if let Ok(Some(f)) = db::get_file(&e.db, id).await {
+            by_package.entry(f.package_id.clone()).or_default().push(f);
+        }
+    }
+    for (package, files) in by_package {
+        let online = files.iter().filter(|f| f.online == Some(true)).count();
+        let offline: Vec<&str> = files
+            .iter()
+            .filter(|f| f.online == Some(false))
+            .map(|f| f.name.as_str())
+            .collect();
+        let unknown = files.iter().filter(|f| failed.contains(&f.id)).count();
+        let mut msg = format!("link check: {online} online");
+        if unknown > 0 {
+            msg.push_str(&format!(", {unknown} could not be checked"));
+        }
+        let level = if offline.is_empty() {
+            LogLevel::Info
+        } else {
+            msg.push_str(&format!(
+                ", {} offline: {}",
+                offline.len(),
+                offline.join(", ")
+            ));
+            LogLevel::Warn
+        };
+        e.log(Some(&package), level, &msg).await;
+    }
 }
 
 fn file_name(en: &Entry, i: usize) -> String {

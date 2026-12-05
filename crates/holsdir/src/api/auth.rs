@@ -18,6 +18,8 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::model::LogLevel;
+
 use crate::api::error::{ApiError, ApiResult};
 use crate::api::state::AppState;
 use crate::db::auth as db;
@@ -202,7 +204,10 @@ async fn setup(
     }
     db::set_admin_password_hash(&state.db, &hash).await?;
     db::set_onboarding(&state.db, Some(ONBOARDING_STEPS[0])).await?;
-    tracing::info!("admin password set");
+    state
+        .engine
+        .write_log(None, LogLevel::Info, "admin password set")
+        .await;
     Ok(start_session(&state).await?.into_response())
 }
 
@@ -241,7 +246,10 @@ async fn login(
         return Err(ApiError::Unauthorized);
     };
     if !verify_password(req.password, hash).await {
-        tracing::warn!("failed login attempt");
+        state
+            .engine
+            .write_log(None, LogLevel::Warn, "failed login attempt")
+            .await;
         return Err(ApiError::Unauthorized);
     }
     Ok(start_session(&state).await?.into_response())

@@ -10,6 +10,7 @@ pub mod extract;
 mod guard;
 mod hooks;
 pub mod http;
+mod human;
 mod intake;
 mod links;
 pub mod organize;
@@ -348,7 +349,6 @@ impl Inner {
     }
 
     async fn refused(&self, p: &PackageView, path: &Path) -> std::io::Error {
-        tracing::error!(package = p.id, "refusing to delete {}", path.display());
         self.log(
             Some(&p.id),
             LogLevel::Error,
@@ -380,21 +380,52 @@ impl Inner {
         let trash = dir.with_file_name(format!("{DISCARD_PREFIX}{}", crate::new_id()));
         match guard::rename_new(dir, &trash).await {
             Ok(()) => {
+                let (db, id, dir) = (self.db.clone(), p.id.clone(), dir.to_path_buf());
                 tokio::spawn(async move {
                     if let Err(e) = tokio::fs::remove_dir_all(&trash).await {
-                        tracing::warn!("removing {}: {e}", trash.display());
+                        let msg = format!("deleting {} failed: {e}", dir.display());
+                        write_log(&db, Some(&id), LogLevel::Warn, &msg).await;
                     }
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => tracing::warn!("removing {}: {e}", dir.display()),
+            Err(e) => {
+                let msg = format!("deleting {} failed: {e}", dir.display());
+                self.log(Some(&p.id), LogLevel::Warn, &msg).await;
+            }
         }
     }
 
     async fn log(&self, package_id: Option<&str>, level: LogLevel, message: &str) {
-        if let Err(err) = crate::db::log::add(&self.db, package_id, level, message).await {
-            tracing::warn!("writing package log: {err}");
+        write_log(&self.db, package_id, level, message).await;
+    }
+}
+
+/// Writes to the log the UI shows and to the server's own output, so `docker logs` has
+/// everything the UI has.
+pub(crate) async fn write_log(
+    db: &SqlitePool,
+    package_id: Option<&str>,
+    level: LogLevel,
+    message: &str,
+) {
+    let name = match crate::db::log::add(db, package_id, level, message).await {
+        Ok(name) => name,
+        Err(err) => {
+            tracing::warn!("writing log: {err}");
+            None
         }
+    };
+    let line = match (&name, package_id) {
+        (Some(name), _) => format!("[{name}] {message}"),
+        (None, Some(id)) => format!("[{id}] {message}"),
+        (None, None) => message.to_string(),
+    };
+    match level {
+        LogLevel::Error => tracing::error!(target: "holsdir", "{line}"),
+        LogLevel::Warn => tracing::warn!(target: "holsdir", "{line}"),
+        LogLevel::Info => tracing::info!(target: "holsdir", "{line}"),
+        LogLevel::Hook => tracing::info!(target: "holsdir", "hook: {line}"),
     }
 }
 
@@ -409,19 +440,26 @@ impl Engine {
         db::reset_running(&db).await?;
         crate::db::archives::reset_running(&db).await?;
         db::reset_organizing(&db).await?;
-        if cfg.sevenzip.is_none() {
-            tracing::warn!("7-Zip (7zz or 7z) not found in PATH: archives won't be extracted");
-        }
-        if cfg.mediainfo.is_none() {
-            tracing::warn!(
-                "mediainfo not found in PATH: quality tags come from release names only"
-            );
-        }
         let settings = crate::db::settings::load(&db).await?;
         let download_dir = download_dir(&settings, &cfg.download_dir);
+        let started = format!(
+            "holsdir {} started; downloading to {}",
+            crate::VERSION,
+            download_dir.display()
+        );
+        write_log(&db, None, LogLevel::Info, &started).await;
+        if cfg.sevenzip.is_none() {
+            let msg = "7-Zip (7zz or 7z) not found in PATH: archives won't be extracted";
+            write_log(&db, None, LogLevel::Warn, msg).await;
+        }
+        if cfg.mediainfo.is_none() {
+            let msg = "mediainfo not found in PATH: quality tags come from release names only";
+            write_log(&db, None, LogLevel::Warn, msg).await;
+        }
         // Not fatal: the folder can be fixed in the settings once the UI is up.
         if let Err(e) = tokio::fs::create_dir_all(&download_dir).await {
-            tracing::error!("download folder {}: {e}", download_dir.display());
+            let msg = format!("download folder {}: {e}", download_dir.display());
+            write_log(&db, None, LogLevel::Error, &msg).await;
         }
         tokio::spawn(sweep_discarded(vec![download_dir.clone()]));
         let (tx, rx) = mpsc::unbounded_channel();
@@ -521,6 +559,19 @@ impl Engine {
         }
         crate::db::settings::save(&self.inner.db, &settings).await?;
         *self.inner.settings.write().unwrap() = settings.clone();
+        if settings.paused != old.paused {
+            let msg = if settings.paused {
+                "all downloads paused"
+            } else {
+                "all downloads resumed"
+            };
+            self.inner.log(None, LogLevel::Info, msg).await;
+        }
+        let changes = settings_changes(&old, &settings);
+        if !changes.is_empty() {
+            let msg = format!("settings changed: {}", changes.join("; "));
+            self.inner.log(None, LogLevel::Info, &msg).await;
+        }
         self.inner
             .cmd
             .send(Cmd::SettingsChanged)
@@ -636,6 +687,12 @@ impl Engine {
             return Err(EngineError::Invalid("package is not staged".into()));
         }
         self.inner.emit_package(id).await;
+        let msg = if start {
+            "confirmed: queued for download"
+        } else {
+            "confirmed: added paused"
+        };
+        self.inner.log(Some(id), LogLevel::Info, msg).await;
         if let Ok(p) = self.package(id).await {
             hooks::fire(&self.inner, "package_queued", Some(&p), &[]);
         }
@@ -649,13 +706,20 @@ impl Engine {
             return Err(EngineError::Invalid("name must not be empty".into()));
         }
         let p = self.package(id).await?;
+        if p.name == name {
+            return Ok(());
+        }
         db::rename_package(&self.inner.db, id, name).await?;
+        crate::db::log::rename_package(&self.inner.db, id, name).await?;
+        let mut msg = format!("renamed \"{}\" → \"{name}\"", p.name);
         // Nothing on disk yet: the download folder follows the new name.
         let base = http::sanitize(name);
         if p.staged && base != p.dir_name {
             let dir_name = self.unique_dir_name(&base).await?;
             db::set_dir_name(&self.inner.db, id, &dir_name).await?;
+            msg.push_str(&format!("; folder name {dir_name}"));
         }
+        self.inner.log(Some(id), LogLevel::Info, &msg).await;
         self.inner.emit_package(id).await;
         Ok(())
     }
@@ -669,6 +733,12 @@ impl Engine {
         if let Some(pw) = password {
             crate::db::archives::add_password(&self.inner.db, pw).await?;
         }
+        // Never the password itself: the log is readable with any API token.
+        let msg = match password {
+            Some(_) => "archive password set",
+            None => "archive password cleared",
+        };
+        self.inner.log(Some(id), LogLevel::Info, msg).await;
         self.inner.emit_package(id).await;
         Ok(())
     }
@@ -677,16 +747,22 @@ impl Engine {
     pub async fn pause_package(&self, id: &str) -> Result<(), EngineError> {
         self.package(id).await?;
         self.request(|reply| Cmd::Pause(id.to_string(), reply))
-            .await
+            .await?;
+        self.inner.log(Some(id), LogLevel::Info, "paused").await;
+        Ok(())
     }
 
     /// Queues paused and failed files again (failed ones start with a fresh retry budget).
     pub async fn resume_package(&self, id: &str) -> Result<(), EngineError> {
         self.package(id).await?;
         let from = [FileStatus::Paused, FileStatus::Failed];
-        for file in
-            db::transition_package_files(&self.inner.db, id, &from, FileStatus::Queued).await?
-        {
+        let files =
+            db::transition_package_files(&self.inner.db, id, &from, FileStatus::Queued).await?;
+        if !files.is_empty() {
+            let msg = format!("resumed: {} link(s) queued", files.len());
+            self.inner.log(Some(id), LogLevel::Info, &msg).await;
+        }
+        for file in files {
             self.inner.emit_file(&file).await;
         }
         self.inner.wake();
@@ -747,7 +823,8 @@ impl Engine {
                 "7-Zip was not found on the server".into(),
             ));
         }
-        if let Some(pw) = password.map(str::trim).filter(|p| !p.is_empty()) {
+        let password = password.map(str::trim).filter(|p| !p.is_empty());
+        if let Some(pw) = password {
             db::set_package_password(&self.inner.db, id, Some(pw)).await?;
             crate::db::archives::add_password(&self.inner.db, pw).await?;
         }
@@ -758,6 +835,16 @@ impl Engine {
                 "nothing to extract: no archives, still downloading, or extracted already".into(),
             ));
         }
+        let with = if password.is_some() {
+            " with a new password"
+        } else {
+            ""
+        };
+        let msg = format!(
+            "extraction requested{with}: {} archive(s)",
+            retried + new as u64
+        );
+        self.inner.log(Some(id), LogLevel::Info, &msg).await;
         // An organize run before extracting found no videos; it runs again once extracted.
         db::clear_empty_organize(&self.inner.db, id).await?;
         self.inner.emit_package(id).await;
@@ -797,10 +884,14 @@ impl Engine {
 
     pub async fn log(
         &self,
-        package_id: Option<&str>,
-        limit: i64,
+        filter: &crate::db::log::Filter,
     ) -> Result<Vec<crate::model::LogEntry>, EngineError> {
-        Ok(crate::db::log::list(&self.inner.db, package_id, limit.clamp(1, 1000)).await?)
+        Ok(crate::db::log::list(&self.inner.db, filter).await?)
+    }
+
+    /// Adds an entry to the log (and the server output), e.g. for API actions.
+    pub async fn write_log(&self, package_id: Option<&str>, level: LogLevel, message: &str) {
+        self.inner.log(package_id, level, message).await;
     }
 
     /// Organizes a finished package now (again, if it was organized before).
@@ -812,6 +903,9 @@ impl Engine {
         if !db::queue_organize(&self.inner.db, id, true).await? {
             return Err(EngineError::Invalid("package is being organized".into()));
         }
+        self.inner
+            .log(Some(id), LogLevel::Info, "organize requested")
+            .await;
         self.inner.emit_package(id).await;
         self.inner.organize.notify.notify_one();
         Ok(())
@@ -822,6 +916,8 @@ impl Engine {
         if !db::set_package_extract(&self.inner.db, id, extract).await? {
             return Err(EngineError::NotFound);
         }
+        let msg = format!("extract: {}", override_label(extract));
+        self.inner.log(Some(id), LogLevel::Info, &msg).await;
         self.inner.emit_package(id).await;
         Ok(())
     }
@@ -831,6 +927,8 @@ impl Engine {
         if !db::set_package_organize(&self.inner.db, id, organize).await? {
             return Err(EngineError::NotFound);
         }
+        let msg = format!("organize: {}", override_label(organize));
+        self.inner.log(Some(id), LogLevel::Info, &msg).await;
         self.inner.emit_package(id).await;
         Ok(())
     }
@@ -869,6 +967,40 @@ async fn check_writable(what: &str, dir: &Path) -> Result<(), EngineError> {
     }
     .await;
     res.map_err(|e| EngineError::Invalid(format!("{what} {} is not writable: {e}", dir.display())))
+}
+
+fn override_label(v: Option<bool>) -> &'static str {
+    match v {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "as in settings",
+    }
+}
+
+/// Settings whose values may not appear in the log, which any API token can read.
+const SECRET_SETTINGS: &[&str] = &["tmdb_api_key", "hooks"];
+
+/// `name: old → new` per changed setting; secret ones by name only. `paused` is logged apart.
+fn settings_changes(old: &Settings, new: &Settings) -> Vec<String> {
+    let (Ok(serde_json::Value::Object(old)), Ok(serde_json::Value::Object(new))) =
+        (serde_json::to_value(old), serde_json::to_value(new))
+    else {
+        return Vec::new();
+    };
+    let short = |v: Option<&serde_json::Value>| {
+        let s = v.map_or_else(|| "null".into(), |v| v.to_string());
+        match s.char_indices().nth(80) {
+            Some((i, _)) => format!("{}…", &s[..i]),
+            None => s,
+        }
+    };
+    new.iter()
+        .filter(|(k, v)| *k != "paused" && old.get(*k) != Some(*v))
+        .map(|(k, v)| match SECRET_SETTINGS.contains(&k.as_str()) {
+            true => k.clone(),
+            false => format!("{k}: {} → {}", short(old.get(k)), short(Some(v))),
+        })
+        .collect()
 }
 
 fn download_dir(settings: &Settings, default: &Path) -> PathBuf {
