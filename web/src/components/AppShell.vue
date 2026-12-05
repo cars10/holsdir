@@ -8,7 +8,7 @@ import { useAuth } from '../stores/auth'
 import { useLive } from '../stores/live'
 import { useDefaults } from '../stores/defaults'
 import { theme, toggleTheme } from '../theme'
-import { dragging, listenGlobally } from '../intake'
+import { dragging, editable, listenGlobally } from '../intake'
 
 const nav = [
   { label: 'Dashboard', icon: 'dashboard', to: '/' },
@@ -31,6 +31,13 @@ watch(() => route.name, defaults.load, { immediate: true })
 onUnmounted(live.disconnect)
 const stopIntake = listenGlobally(router)
 onUnmounted(stopIntake)
+// Links added anywhere show up for review on Add links, unless the user is typing somewhere.
+watch(
+  () => live.newStagedIntake,
+  () => {
+    if (route.path !== '/add' && !editable(document.activeElement)) router.push('/add')
+  },
+)
 
 async function logout() {
   live.disconnect()

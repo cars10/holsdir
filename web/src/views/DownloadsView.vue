@@ -8,6 +8,9 @@ import { packageState } from '../packageState'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
 import { useSwipe } from '../swipe'
+import { useSelection } from '../selection'
+import SelectAllBox from '../components/SelectAllBox.vue'
+import BulkRemove from '../components/BulkRemove.vue'
 
 const live = useLive()
 // The tab lives in ?tab= so a reload lands on the same one; replace, so tabs don't fill the history.
@@ -35,6 +38,9 @@ const groups = computed(() => {
 })
 const shown = computed(() => groups.value[filter.value])
 const paused = computed(() => groups.value.all.filter((p) => !p.finished_at && p.files.some((f) => f.status === 'paused')))
+
+// Ticked for removing several at once; only what the current tab shows counts.
+const picked = useSelection(() => shown.value)
 
 const { busy, run } = useBusy()
 // Moves a package past its neighbour in the Unfinished list. One move at a time: a second one
@@ -77,12 +83,24 @@ useSwipe({ strip, pane, keys: tabs.map((t) => t.key), current: () => filter.valu
   </div>
 
   <div ref="pane" class="card overflow-hidden">
+    <!-- Select several to remove them at once. Rows' padding, so the box lines up with theirs. -->
+    <div v-if="shown.length > 1" class="card-head px-4 sm:px-5">
+      <SelectAllBox :all="picked.all.value" :some="picked.some.value" label="Select all packages in this tab" @change="picked.setAll" />
+      <span class="flex-1 truncate">
+        <template v-if="picked.chosen.value.length">{{ picked.chosen.value.length }} of {{ shown.length }} selected</template>
+        <template v-else>{{ shown.length }} packages</template>
+      </span>
+      <BulkRemove v-if="picked.chosen.value.length" :packages="picked.chosen.value" />
+    </div>
     <PackageRow
       v-for="(p, i) in shown"
       :key="p.id"
       :pkg="p"
       :order="filter === 'unfinished' ? { up: i > 0 && !busy('move'), down: i < shown.length - 1 && !busy('move') } : undefined"
+      :selectable="shown.length > 1"
+      :selected="picked.has(p.id)"
       @move="(by) => move(i, by)"
+      @update:selected="(on) => picked.set(p.id, on)"
     />
     <div v-if="!shown.length" class="px-5 py-10 text-center text-muted">
       <template v-if="!live.connected">Connecting…</template>

@@ -70,6 +70,8 @@ pub struct IntakeView {
     pub links: usize,
     /// The package name, if one was given.
     pub name: Option<String>,
+    /// Its packages will wait for review on Add links (not started right away).
+    pub staged: bool,
 }
 
 /// An intake running in the background; `finish` waits for its result.
@@ -128,6 +130,7 @@ impl Engine {
             id: crate::new_id(),
             links: urls.len(),
             name: intake.name.clone().filter(|n| !n.trim().is_empty()),
+            staged: self.staged(intake.autostart),
         };
         let this = self.clone();
         Ok(self.track(view, async move {
@@ -168,6 +171,7 @@ impl Engine {
             id: crate::new_id(),
             links: 0,
             name: None,
+            staged: self.staged(autostart),
         };
         let this = self.clone();
         let content = content.to_string();
@@ -191,6 +195,10 @@ impl Engine {
             }
             Ok(result)
         })
+    }
+
+    fn staged(&self, autostart: Option<bool>) -> bool {
+        !autostart.unwrap_or(self.inner.settings().auto_confirm)
     }
 
     /// Announces the intake, runs it in its own task (so it finishes even when the client that
@@ -317,7 +325,7 @@ impl Engine {
         (extract, organize): (Option<bool>, Option<bool>),
     ) -> Result<Vec<PackageView>, EngineError> {
         let e = &self.inner;
-        let staged = !autostart.unwrap_or(e.settings().auto_confirm);
+        let staged = self.staged(autostart);
         let mut out = Vec::new();
         for (name, mut entries) in groups {
             let dir_name = self.unique_dir_name(&http::sanitize(&name)).await?;

@@ -41,6 +41,14 @@ services:
 
 Then open http://IP.OF.YOUR.NAS:8080 .
 
+### Forgot your password?
+
+```sh
+docker exec -it holsdir holsdir reset-password
+```
+
+This sets a new admin password and logs out every browser. API tokens keep working.
+
 ## Configuration
 
 You can pass the following environment variables via docker:

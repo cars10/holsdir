@@ -7,6 +7,8 @@ import Icon from './Icon.vue'
 import { bytes } from '../format'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
+import { useSelection } from '../selection'
+import SelectAllBox from './SelectAllBox.vue'
 
 defineProps<{ to?: string }>()
 
@@ -17,15 +19,9 @@ const stagedSize = computed(() => staged.value.flatMap((p) => p.files).reduce((s
 // server and shows up here as an intake, then as packages.
 const intakes = computed(() => [...live.intakes.values()])
 
-// Packages ticked for merging; the first one (in list order) receives the links.
-const selected = ref(new Set<string>())
-function select(id: string, on: boolean) {
-  const next = new Set(selected.value)
-  if (on) next.add(id)
-  else next.delete(id)
-  selected.value = next
-}
-const mergeable = computed(() => staged.value.filter((p) => selected.value.has(p.id)))
+// Packages ticked for merging or discarding; on merge the first one (in list order) receives
+// the links.
+const { chosen: mergeable, all: allSelected, some, set: select, setAll: selectAll, has: isSelected, selected } = useSelection(() => staged.value)
 const mergeError = ref<string | null>(null)
 const { busy, run } = useBusy()
 const merge = () =>
@@ -38,6 +34,16 @@ const merge = () =>
     if (!err) selected.value = new Set([target.id])
   })
 
+// All at once: each package is independent.
+const discard = () =>
+  run('staged', async () => {
+    const res = await Promise.all(
+      mergeable.value.map((p) => api.DELETE('/api/v1/packages/{id}', { params: { path: { id: p.id }, query: { delete_files: false } } })),
+    )
+    const err = res.find((r) => r.error)?.error
+    mergeError.value = err ? errorMessage(err) : null
+  })
+
 // start=false puts them into Downloads paused, to be started from there. All at once: each
 // package is independent.
 const confirmAll = (start: boolean) =>
@@ -46,7 +52,9 @@ const confirmAll = (start: boolean) =>
 
 <template>
   <div class="card flex flex-col">
-    <div class="card-head">
+    <!-- Same padding as the package rows, so the select-all box lines up with theirs. -->
+    <div class="card-head px-4 sm:px-5">
+      <SelectAllBox v-if="staged.length > 1" :all="allSelected" :some="some" label="Select all staged packages" @change="selectAll" />
       <!-- to: the title links there, filling the header up to the Merge button. -->
       <component :is="to ? 'RouterLink' : 'div'" :to="to" class="flex flex-1 items-center gap-2 self-stretch" :class="{ 'hover:text-text': to }">
         Staged <span class="font-normal text-muted">· {{ staged.length }} package{{ staged.length === 1 ? '' : 's' }}</span>
@@ -56,13 +64,16 @@ const confirmAll = (start: boolean) =>
       <button v-if="mergeable.length > 1" class="btn h-[28px] px-2.5 text-xs font-medium" :disabled="busy('staged')" :title="`All links into ${mergeable[0]!.name}`" @click="merge">
         Merge {{ mergeable.length }} packages
       </button>
+      <button v-if="staged.length > 1 && mergeable.length" class="btn h-[28px] px-2.5 text-xs font-medium hover:text-red" :disabled="busy('staged')" @click="discard">
+        Discard {{ mergeable.length }}
+      </button>
     </div>
     <p v-if="mergeError" class="px-5 pb-2 text-xs text-red" role="alert">{{ mergeError }}</p>
     <StagedPackage
       v-for="p in staged"
       :key="p.id"
       :pkg="p"
-      :selected="selected.has(p.id)"
+      :selected="isSelected(p.id)"
       :selectable="staged.length > 1"
       @update:selected="(on) => select(p.id, on)"
     />

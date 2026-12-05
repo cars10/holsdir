@@ -31,6 +31,9 @@ export const useLive = defineStore('live', () => {
   // Links still being collected (folders listed, names checked, containers decrypted).
   const intakes = shallowRef(new Map<string, Schemas['IntakeView']>())
   const intakeNotices = ref<IntakeNotice[]>([])
+  // The latest intake started while connected whose links go to review, from any client
+  // (another tab, Click'n'Load, the API). Open tabs follow it to Add links.
+  const newStagedIntake = ref<string | null>(null)
   const totalSpeed = ref(0)
   const paused = ref(false)
   const connected = ref(false)
@@ -53,6 +56,7 @@ export const useLive = defineStore('live', () => {
         archiveProgress.value = new Map(Object.entries(ev.archive_progress))
         break
       case 'intake':
+        if (ev.intake.staged && !intakes.value.has(ev.intake.id)) newStagedIntake.value = ev.intake.id
         intakes.value.set(ev.intake.id, ev.intake)
         triggerRef(intakes)
         break
@@ -177,6 +181,7 @@ export const useLive = defineStore('live', () => {
     accountChecking,
     intakes,
     intakeNotices,
+    newStagedIntake,
     totalSpeed,
     paused,
     connected,

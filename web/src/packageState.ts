@@ -135,3 +135,24 @@ export function byHoster(p: Package) {
 /** The Extract/Organize chips in an expanded package, staged or not. */
 export const chip = 'inline-flex h-[24px] items-center gap-1 rounded-xs px-2.5 text-[11.5px] font-semibold'
 export const chipOff = 'bg-panel-2 text-muted ring-1 ring-line-2 ring-inset'
+
+/** What the link checks found, for a package's status line: staged ones, and unfinished ones in
+ *  Downloads. `checking`: ids whose check runs right now. */
+export function onlineSummary(files: Schemas['FileView'][], checking: Set<string>) {
+  const n = files.length
+  const off = files.filter((f) => f.online === false).length
+  const pending = files.filter((f) => checking.has(f.id)).length
+  const unchecked = files.filter((f) => f.online == null).length
+  if (pending) return { text: `checking ${n - pending}/${n}${off ? ` · ${off} offline` : ''}`, cls: off ? 'text-red' : 'text-muted', dot: 'bg-faint animate-pulse' }
+  if (off) return { text: `${off}/${n} offline`, cls: 'text-red', dot: 'bg-red' }
+  if (unchecked) return { text: `${n - unchecked}/${n} online · ${unchecked} not checked`, cls: 'text-muted', dot: 'bg-faint' }
+  return { text: `${n}/${n} online`, cls: 'text-green', dot: 'bg-green' }
+}
+
+/** One link's check result as a dot: its colour and tooltip. */
+export function onlineDot(f: Schemas['FileView'], checking: Set<string>) {
+  if (checking.has(f.id)) return { cls: 'bg-faint animate-pulse', title: 'checking…' }
+  if (f.online === true) return { cls: 'bg-green', title: 'online' }
+  if (f.online === false) return { cls: 'bg-red', title: 'offline' }
+  return { cls: 'bg-faint', title: 'not checked' }
+}

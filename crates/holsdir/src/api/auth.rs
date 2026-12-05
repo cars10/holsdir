@@ -206,6 +206,24 @@ async fn setup(
     Ok(start_session(&state).await?.into_response())
 }
 
+/// Sets a new admin password and ends every session: `holsdir reset-password` in the container.
+pub async fn reset_password(db: &sqlx::SqlitePool, password: String) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        db::admin_password_hash(db).await?.is_some(),
+        "no admin password set yet: set one in the web UI with the setup token from the log"
+    );
+    anyhow::ensure!(
+        password.len() >= MIN_PASSWORD_LEN,
+        "password must be at least {MIN_PASSWORD_LEN} characters"
+    );
+    let hash = hash_password(password)
+        .await
+        .map_err(|_| anyhow::anyhow!("hashing the password failed"))?;
+    db::set_admin_password_hash(db, &hash).await?;
+    db::delete_sessions(db, false).await?;
+    Ok(())
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct LoginRequest {
     pub password: String,

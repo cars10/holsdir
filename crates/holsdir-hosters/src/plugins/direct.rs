@@ -1,11 +1,15 @@
 //! Plain http(s) links on any server: the catch-all for links no other plugin handles.
 
 use async_trait::async_trait;
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
+use reqwest::{Method, StatusCode};
 
 use crate::{
     AccountInfo, Credentials, Ctx, DirectLink, FileInfo, HostError, HostResult, Hoster, Limits,
-    ServiceInfo,
+    ServiceInfo, disposition_filename,
 };
+
+const MAX_REDIRECTS: usize = 5;
 
 pub struct Direct;
 
@@ -34,9 +38,12 @@ impl Hoster for Direct {
         }
     }
 
-    /// The engine's probe request learns name and size; nothing to do up front.
-    async fn check(&self, _ctx: &Ctx, urls: &[String]) -> Vec<HostResult<FileInfo>> {
-        urls.iter().map(|_| Ok(FileInfo::default())).collect()
+    async fn check(&self, ctx: &Ctx, urls: &[String]) -> Vec<HostResult<FileInfo>> {
+        let mut out = Vec::with_capacity(urls.len());
+        for url in urls {
+            out.push(check_one(ctx, url).await);
+        }
+        out
     }
 
     async fn account_info(&self, _ctx: &Ctx, _creds: &Credentials) -> HostResult<AccountInfo> {
@@ -54,4 +61,61 @@ impl Hoster for Direct {
     ) -> HostResult<DirectLink> {
         Ok(DirectLink::new(url, 0))
     }
+}
+
+/// Online state, name and size from the server's headers. HEAD first; when the server refuses it
+/// (405, or a signed URL that is only valid for GET), a GET for the first byte like the engine's
+/// probe.
+async fn check_one(ctx: &Ctx, url: &str) -> HostResult<FileInfo> {
+    let res = match request(ctx, Method::HEAD, url).await? {
+        r if r.status().is_success() || gone(r.status()) => r,
+        _ => request(ctx, Method::GET, url).await?,
+    };
+    let status = res.status();
+    if gone(status) {
+        return Ok(FileInfo {
+            online: Some(false),
+            ..Default::default()
+        });
+    }
+    if !status.is_success() {
+        return Err(HostError::Temporary(format!("HTTP {status}")));
+    }
+    let header = |name| res.headers().get(name).and_then(|v| v.to_str().ok());
+    let size = match status {
+        // Content-Range: bytes 0-0/12345
+        StatusCode::PARTIAL_CONTENT => {
+            header(CONTENT_RANGE).and_then(|v| v.rsplit('/').next()?.parse().ok())
+        }
+        _ => header(CONTENT_LENGTH).and_then(|v| v.parse().ok()),
+    };
+    Ok(FileInfo {
+        name: header(CONTENT_DISPOSITION).and_then(disposition_filename),
+        // Some servers answer HEAD with a length of 0 for content they generate.
+        size: size.filter(|&s| s > 0),
+        online: Some(true),
+        md5: None,
+    })
+}
+
+fn gone(status: StatusCode) -> bool {
+    status == StatusCode::NOT_FOUND || status == StatusCode::GONE
+}
+
+/// Follows redirects itself: the shared client doesn't, the plugins need to see them.
+async fn request(ctx: &Ctx, method: Method, url: &str) -> HostResult<reqwest::Response> {
+    let bad_url = |e: url::ParseError| HostError::Temporary(format!("bad link: {e}"));
+    let mut url = url::Url::parse(url).map_err(bad_url)?;
+    for _ in 0..=MAX_REDIRECTS {
+        let mut req = ctx.client.request(method.clone(), url.clone());
+        if method == Method::GET {
+            req = req.header(RANGE, "bytes=0-0");
+        }
+        let res = req.send().await?;
+        match super::location(&res) {
+            Some(next) => url = url.join(&next).map_err(bad_url)?,
+            None => return Ok(res),
+        }
+    }
+    Err(HostError::Temporary("too many redirects".into()))
 }

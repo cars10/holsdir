@@ -12,6 +12,9 @@ import { bytes, duration } from '../format'
 import { queueOf, swapInQueue } from '../queue'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
+import { useSelection } from '../selection'
+import SelectAllBox from '../components/SelectAllBox.vue'
+import BulkRemove from '../components/BulkRemove.vue'
 
 type Package = Schemas['PackageView']
 
@@ -34,6 +37,8 @@ onUnmounted(() => ticks.forEach(clearInterval))
 const queue = computed(() => queueOf(live.list))
 
 const { busy, run } = useBusy()
+// Ticked for removing several at once.
+const picked = useSelection(() => queue.value)
 // One key for all rows: a second move before the first is stored would swap stale priorities.
 const move = (index: number, by: -1 | 1) => run('move', () => swapInQueue(queue.value, queue.value[index]!.id, queue.value[index + by]!.id))
 
@@ -141,19 +146,27 @@ const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Ex
 
       <!-- Up next -->
       <section class="card overflow-hidden">
-        <RouterLink to="/downloads" class="card-head hover:text-text">
-          <h2>Up next</h2>
-          <span class="text-muted">· {{ queue.length }} package{{ queue.length === 1 ? '' : 's' }}</span>
-          <div class="flex-1" />
-          <span aria-hidden="true">→</span>
-        </RouterLink>
+        <!-- Rows' padding, so the select-all box lines up with theirs. -->
+        <div class="card-head px-4 sm:px-5">
+          <SelectAllBox v-if="queue.length > 1" :all="picked.all.value" :some="picked.some.value" label="Select all queued packages" @change="picked.setAll" />
+          <RouterLink to="/downloads" class="flex flex-1 items-center gap-2 self-stretch hover:text-text">
+            <h2>Up next</h2>
+            <span class="text-muted">· {{ queue.length }} package{{ queue.length === 1 ? '' : 's' }}</span>
+            <div class="flex-1" />
+            <span aria-hidden="true">→</span>
+          </RouterLink>
+          <BulkRemove v-if="queue.length > 1 && picked.chosen.value.length" :packages="picked.chosen.value" />
+        </div>
         <div v-if="queue.length" class="border-t border-line">
           <PackageRow
             v-for="(p, i) in queue"
             :key="p.id"
             :pkg="p"
             :order="{ up: i > 0 && !busy('move'), down: i < queue.length - 1 && !busy('move') }"
+            :selectable="queue.length > 1"
+            :selected="picked.has(p.id)"
             @move="(by) => move(i, by)"
+            @update:selected="(on) => picked.set(p.id, on)"
           />
         </div>
         <p v-if="!queue.length" class="border-t border-line px-5 py-8 text-center text-muted">

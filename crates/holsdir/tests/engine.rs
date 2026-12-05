@@ -220,7 +220,8 @@ async fn missing_file_goes_offline() {
         p.files[0].status == FileStatus::Offline
     })
     .await;
-    assert!(p.files[0].error.as_deref().unwrap().contains("404"));
+    // The link check finds it before any download starts.
+    assert_eq!(p.files[0].online, Some(false));
 }
 
 #[tokio::test]

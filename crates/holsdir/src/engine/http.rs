@@ -7,6 +7,7 @@ use reqwest::{Client, StatusCode};
 use url::Url;
 
 use crate::engine::error::DlError;
+pub use holsdir_hosters::disposition_filename;
 
 pub fn client() -> Client {
     Client::builder()
@@ -65,29 +66,6 @@ pub async fn probe(
         ranges,
         filename,
     })
-}
-
-/// Extracts the file name from a Content-Disposition header (RFC 6266, incl. `filename*`).
-pub fn disposition_filename(header: &str) -> Option<String> {
-    let mut plain = None;
-    for part in header.split(';').map(str::trim) {
-        let Some((key, value)) = part.split_once('=') else {
-            continue;
-        };
-        match key.trim().to_ascii_lowercase().as_str() {
-            "filename*" => {
-                // UTF-8''name%20here
-                let encoded = value.splitn(3, '\'').nth(2)?;
-                let decoded = percent_encoding::percent_decode_str(encoded)
-                    .decode_utf8()
-                    .ok()?;
-                return Some(decoded.into_owned()).filter(|s| !s.is_empty());
-            }
-            "filename" => plain = Some(value.trim().trim_matches('"').to_string()),
-            _ => {}
-        }
-    }
-    plain.filter(|s| !s.is_empty())
 }
 
 /// The last path segment of the URL, percent-decoded.

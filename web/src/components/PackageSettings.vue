@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// The first rows of an expanded package, staged or not: where it goes, what happens when it is
-// downloaded, its password. The slot adds rows below (what was extracted and organized).
+// The top of an expanded package, staged or not: one summary line (where it goes, what happens
+// when it is downloaded) with a Settings button that opens the controls for those and the
+// password. The slot adds label/value rows below (what was extracted and organized).
 import { computed, ref, watch } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import { bytes } from '../format'
@@ -48,22 +49,56 @@ watch(
   () => props.pkg.password,
   (v) => (password.value = v ?? ''),
 )
+// Behind a button: occasional changes, and the links are what an open package is for.
+const editing = ref(false)
+// Text colours of the step chips' states, for the summary line.
+const stateText: Record<string, string> = { done: 'text-green', running: 'text-blue', waiting: 'text-amber', paused: 'text-muted', warn: 'text-amber', failed: 'text-red', skipped: 'text-faint' }
+const pathTitle = computed(() => {
+  if (!props.pkg.download_path) return `Saves to ${saveTo.value}`
+  const parts = [`Downloaded to ${saveTo.value}`, bytes(total.value), `${doneFiles.value} file${doneFiles.value === 1 ? '' : 's'}`]
+  if (offlineFiles.value) parts.push(`${offlineFiles.value} offline`)
+  if (props.pkg.folder_removed) parts.push('folder deleted after organizing')
+  return parts.join(' · ')
+})
+
 const savePassword = () => password.value !== (props.pkg.password ?? '') && patch('password', { password: password.value })
 </script>
 
 <template>
-  <dl class="grid grid-cols-1 items-baseline gap-x-4 gap-y-1 sm:grid-cols-[88px_minmax(0,1fr)] sm:gap-y-2.5 border-t border-line bg-panel-2 px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px]">
-    <dt class="caps">{{ pkg.download_path ? 'Downloaded' : 'Save to' }}</dt>
-    <dd class="min-w-0">
-      <MidTruncate class="num" :class="{ 'text-muted': !pkg.download_path }" :text="saveTo" />
-      <div v-if="pkg.download_path" class="text-xs text-muted">
-        {{ bytes(total) }} · {{ doneFiles }} file{{ doneFiles === 1 ? '' : 's' }}<template v-if="offlineFiles"> · {{ offlineFiles }} offline</template>
-        <span v-if="pkg.folder_removed" class="text-faint"> · folder deleted after organizing</span>
-      </div>
-    </dd>
+  <div>
+    <!-- pkg-pad: indented to the package name (see PackageItem). -->
+    <!-- Right under the package's status line, so it reads as part of the header. -->
+    <div class="pkg-pad -mt-1 flex min-w-0 items-center gap-x-3 pb-3 text-xs text-muted">
+      <span class="flex min-w-0 items-center gap-1.5" :title="pathTitle">
+        <!-- The glyph starts 2/16 into its box: pulled left so it lines up with the status dot above. -->
+        <Icon name="folder" :size="13" class="-ml-[1.5px] text-faint" />
+        <MidTruncate class="num" :text="saveTo" />
+      </span>
+      <span v-for="{ step, toggle } in steps" :key="step.label" class="inline-flex shrink-0 items-center gap-1" :title="toggle ? `${stepNames[step.label]} when done: ${toggle.on ? 'on' : 'off'}` : step.note">
+        <template v-if="toggle">
+          <Icon :name="toggle.on ? 'check' : 'x'" :size="12" :class="toggle.on ? (step.label === 'EX' ? 'text-violet' : 'text-accent') : 'text-faint'" />
+          <span :class="{ 'text-faint line-through': !toggle.on }">{{ stepNames[step.label] }}</span>
+        </template>
+        <template v-else>
+          <Icon v-if="stepStyle[step.state].icon" :name="stepStyle[step.state].icon!" :size="12" :class="[stateText[step.state], { 'motion-safe:animate-spin': step.state === 'running' }]" />
+          <span :class="stateText[step.state]">{{ stepNames[step.label] }}</span>
+        </template>
+      </span>
+      <span v-if="pkg.password" class="shrink-0 text-faint" title="Has an archive password"><Icon name="key" :size="13" /></span>
+      <button
+        type="button"
+        class="ml-auto inline-flex shrink-0 items-center gap-1 rounded px-1 font-medium hover:text-text"
+        :class="{ 'text-text': editing }"
+        :aria-expanded="editing"
+        :aria-label="`Settings for ${pkg.name}`"
+        @click="editing = !editing"
+      >
+        <Icon name="settings" :size="13" /><span class="hidden sm:inline">Settings</span>
+      </button>
+    </div>
 
-    <dt class="caps">When done</dt>
-    <dd class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted">
+    <div v-if="editing" class="pkg-pad flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line bg-panel-2 py-2.5 text-xs text-muted">
+      <span class="caps">When done</span>
       <span v-for="{ step, toggle } in steps" :key="step.label" class="inline-flex items-center gap-1.5">
         <button
           v-if="toggle"
@@ -83,26 +118,23 @@ const savePassword = () => password.value !== (props.pkg.password ?? '') && patc
           {{ step.note }}
         </template>
       </span>
-    </dd>
-
-    <template v-if="!pkg.finished_at || pkg.password">
-      <dt class="caps"><label :for="`pw-${pkg.id}`">Password</label></dt>
-      <dd>
+      <label v-if="!pkg.finished_at || pkg.password" class="inline-flex items-center gap-2">
+        <span class="caps">Password</span>
         <input
           v-if="!pkg.finished_at"
-          :id="`pw-${pkg.id}`"
           v-model="password"
-          class="input num h-[28px] w-56 max-w-full text-xs"
+          class="input num h-[26px] w-44 max-w-full text-xs"
           placeholder="none"
           autocomplete="off"
           @keydown.enter.prevent="savePassword"
           @blur="savePassword"
         />
-        <span v-else class="num text-muted">{{ pkg.password }}</span>
-      </dd>
-    </template>
+        <span v-else class="num">{{ pkg.password }}</span>
+      </label>
+    </div>
+    <p v-if="error" class="pkg-pad border-t border-line bg-panel-2 py-2 text-xs text-red" role="alert">{{ error }}</p>
 
-    <slot />
-    <p v-if="error" class="text-xs sm:col-span-2 text-red" role="alert">{{ error }}</p>
-  </dl>
+    <!-- What was extracted and organized. empty: the slot's rows are all conditional. -->
+    <dl class="pkg-pad grid grid-cols-1 items-baseline gap-x-4 gap-y-1 border-t border-line bg-panel-2 py-3 text-[12.5px] empty:hidden sm:grid-cols-[88px_minmax(0,1fr)] sm:gap-y-2.5"><slot /></dl>
+  </div>
 </template>

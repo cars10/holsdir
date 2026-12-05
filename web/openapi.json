@@ -2621,7 +2621,8 @@
         "description": "Links still being collected (folders listed, names checked) before they become packages.\nThis waits on hosters or the DLC service, so clients get it as a live event.",
         "required": [
           "id",
-          "links"
+          "links",
+          "staged"
         ],
         "properties": {
           "id": {
@@ -2639,6 +2640,10 @@
               "null"
             ],
             "description": "The package name, if one was given."
+          },
+          "staged": {
+            "type": "boolean",
+            "description": "Its packages will wait for review on Add links (not started right away)."
           }
         }
       },

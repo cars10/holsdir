@@ -9,19 +9,19 @@ const opened = reactive(new Set<string>())
 import { computed, onUnmounted, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import { ago, bytes, duration, speed } from '../format'
-import { barClass, packageState, type Tone } from '../packageState'
+import { barClass, onlineDot, onlineSummary, packageState, type Tone } from '../packageState'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
 import HosterIcon from './HosterIcon.vue'
 import MidTruncate from './MidTruncate.vue'
 import Icon from './Icon.vue'
-import PackageHeader from './PackageHeader.vue'
-import PackageSettings from './PackageSettings.vue'
+import PackageItem from './PackageItem.vue'
 
-// One package on Downloads and the dashboard. Same header and settings rows as StagedPackage,
-// plus the progress bar. order: shows ↑/↓ to move it in the download queue. flat: never expands.
-const props = defineProps<{ pkg: Schemas['PackageView']; order?: { up: boolean; down: boolean }; flat?: boolean }>()
-const emit = defineEmits<{ move: [by: -1 | 1] }>()
+// One package on Downloads and the dashboard, in the shell it shares with StagedPackage
+// (PackageItem): progress bar and status, actions, and link rows with progress. order: shows ↑/↓ to move it in the download queue. flat: never expands.
+// selectable: a checkbox for removing several at once (only useful with more than one package).
+const props = defineProps<{ pkg: Schemas['PackageView']; order?: { up: boolean; down: boolean }; flat?: boolean; selectable?: boolean; selected?: boolean }>()
+const emit = defineEmits<{ move: [by: -1 | 1]; 'update:selected': [value: boolean] }>()
 const live = useLive()
 // Every button here waits for its request: no second click while the first is on its way.
 const { busy, run: act } = useBusy()
@@ -64,6 +64,8 @@ const meta = computed(() => {
   if (!props.pkg.finished_at && done.value > 0) return `${dlPct.value.toFixed(0)}% · ${bytes(done.value)} / ${bytes(total.value)}`
   return bytes(total.value)
 })
+// The link checks matter until the files are in: whether a link can still be downloaded.
+const online = computed(() => (props.pkg.finished_at ? null : onlineSummary(props.pkg.files, live.checking)))
 const toneText: Record<Tone, string> = { green: 'text-green', blue: 'text-blue', amber: 'text-amber', red: 'text-red', violet: 'text-violet', gray: 'text-muted' }
 const canToggle = computed(() => !props.pkg.finished_at && props.pkg.files.some((f) => !['done', 'offline'].includes(f.status)))
 const blocked = computed(() => props.pkg.archives.filter((a) => a.status === 'failed' || a.status === 'needs_password'))
@@ -134,12 +136,18 @@ function filePct(f: Schemas['FileView']) {
 
 function fileNote(f: Schemas['FileView']) {
   const p = live.progress.get(f.id)
-  const via = f.route ? ` · via ${f.route}` : ''
   if (f.status === 'downloading' && p?.verifying) return 'verifying checksum'
-  if (f.status === 'downloading' && p) return `${p.connections} conn · ${speed(p.speed)}${via}`
+  if (f.status === 'downloading' && p) return `${p.connections} conn · ${speed(p.speed)}`
   if (f.status === 'waiting' && f.retry_at) return `retry in ${duration(f.retry_at - Date.now() / 1000)} · ${f.error ?? ''}`
   if (f.error) return f.error
   return f.status
+}
+
+const noteClass = (f: Schemas['FileView']) => (f.error && f.status !== 'downloading' ? 'text-red' : 'text-muted')
+function archiveText(a: Schemas['PackageView']['archives'][number]) {
+  if (a.error) return a.error
+  const pct = a.status === 'extracting' ? ` · ${(live.archiveProgress.get(a.id) ?? 0).toFixed(0)}%` : ''
+  return `${archiveNote[a.status]}${pct}${a.depth ? ' · nested' : ''}`
 }
 
 // Per-link actions, only while downloading: a finished package is already extracted and moved.
@@ -178,9 +186,12 @@ const linkBlocked = (la: LinkAction) => unpacking.value && (la === 'redownload' 
 
 const linkTitle: Record<LinkAction, string> = { pause: 'Pause link', resume: 'Start link', redownload: 'Redownload link', remove: 'Remove link' }
 const linkIcon: Record<LinkAction, 'pause' | 'play' | 'refresh' | 'trash'> = { pause: 'pause', resume: 'play', redownload: 'refresh', remove: 'trash' }
-// Files and archives share the columns; the actions column only while links can change.
+// Files and archives share the columns (name, status, bar, size, actions); the actions column
+// only while links can change.
 const rowGrid = computed(() =>
-  linkActions.value ? 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_200px_110px_90px]' : 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_200px_110px]',
+  linkActions.value
+    ? 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_minmax(0,180px)_120px_80px_84px]'
+    : 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_minmax(0,180px)_120px_80px]',
 )
 const canPause = (f: Schemas['FileView']) => ['queued', 'waiting', 'downloading'].includes(f.status)
 const canResume = (f: Schemas['FileView']) => ['paused', 'failed'].includes(f.status)
@@ -279,104 +290,125 @@ function run(key: string, danger: boolean) {
 </script>
 
 <template>
-  <div class="group border-b border-line transition-colors last:border-b-0 hover:bg-panel-2/60">
-    <PackageHeader v-model:open="open" :pkg="pkg" :flat="flat">
-      <template #name><span class="truncate font-semibold" :class="{ 'text-muted': pkg.finished_at && state.tone === 'green' }" :title="pkg.name">{{ pkg.name }}</span></template>
-      <!-- Finished packages need no bar: the status says it all. -->
-      <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-xs bg-line">
-        <span class="block h-full rounded-xs transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 || extracting.length }]" :style="{ width: `${pct}%` }" />
-      </span>
-      <span class="num mt-1 block truncate text-xs text-muted">
-        <span class="inline-flex items-center gap-1 font-medium align-bottom" :class="toneText[state.tone]"><Icon v-if="pkg.finished_at && state.tone === 'green'" name="check" :size="12" />{{ state.label }}</span>
-        · {{ meta }}
-      </span>
-      <!-- Speed and time left while bytes are moving; when it finished, once it has. -->
-      <template #side>
-        <span class="num hidden w-24 shrink-0 text-right md:block">
-          <template v-if="rate > 0">
-            <span class="block">{{ speed(rate) }}</span>
-            <span class="block text-xs text-muted">{{ duration(eta) }} left</span>
-          </template>
-          <span v-else-if="pkg.finished_at" class="text-xs text-muted" :title="new Date(pkg.finished_at * 1000).toLocaleString()">{{ ago(pkg.finished_at) }}</span>
-        </span>
+  <PackageItem v-model:open="open" :pkg="pkg" :flat="flat" :selectable="selectable" :selected="selected" @update:selected="(on) => emit('update:selected', on)">
+    <template #name><span class="truncate font-semibold" :class="{ 'text-muted': pkg.finished_at && state.tone === 'green' }" :title="pkg.name">{{ pkg.name }}</span></template>
+    <!-- Finished packages need no bar: the status says it all. -->
+    <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-xs bg-line">
+      <span class="block h-full rounded-xs transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 || extracting.length }]" :style="{ width: `${pct}%` }" />
+    </span>
+    <span class="num mt-1 block truncate text-xs text-muted">
+      <!-- Online and size first, like a staged package; the state last. -->
+      <template v-if="online">
+        <span class="inline-flex items-center gap-1.5 font-medium align-bottom" :class="online.cls"><span class="size-2 shrink-0 rounded-xs" :class="online.dot" />{{ online.text }}</span> ·
       </template>
-      <template #actions>
-        <template v-if="order">
-          <!-- Reordering is occasional: only on hover/focus, so the row stays calm. -->
-          <button class="btn hidden h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100 md:inline-flex" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)"><Icon name="up" :size="14" /></button>
-          <button class="btn hidden h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100 md:inline-flex" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)"><Icon name="down" :size="14" /></button>
+      {{ meta }} ·
+      <span class="inline-flex items-center gap-1 font-medium align-bottom" :class="toneText[state.tone]"><Icon v-if="pkg.finished_at && state.tone === 'green'" name="check" :size="12" />{{ state.label }}</span>
+    </span>
+    <!-- Speed and time left while bytes are moving; when it finished, once it has. -->
+    <template #side>
+      <span class="num hidden w-24 shrink-0 text-right md:block">
+        <template v-if="rate > 0">
+          <span class="block">{{ speed(rate) }}</span>
+          <span class="block text-xs text-muted">{{ duration(eta) }} left</span>
         </template>
-        <button
-          v-if="canToggle"
-          class="btn hidden h-[30px] px-2.5 md:inline-flex"
-          :disabled="busy('toggle') || busy('action')"
-          :aria-label="`${state.active ? 'Pause' : 'Start'} ${pkg.name}`"
-          @click="toggle"
-        >
-          <Icon :name="state.active ? 'pause' : 'play'" :size="13" />{{ state.active ? 'Pause' : 'Start' }}
-        </button>
-        <button
-          class="btn hidden h-[30px] px-0 md:inline-flex"
-          :disabled="busy('action')"
-          :class="removeArmed ? 'w-auto px-2 text-xs text-red' : 'w-[30px] text-muted'"
-          :aria-label="removeArmed ? `Confirm removing ${pkg.name}` : `Remove ${pkg.name}`"
-          :title="pkg.finished_at ? 'Remove from list (keeps files)' : 'Remove (deletes partial files)'"
-          @click="removeClick"
-        >
-          <template v-if="removeArmed">Remove?</template><Icon v-else name="trash" :size="14" />
-        </button>
-        <button
-          class="btn h-[30px] w-[30px] px-0 text-muted"
-          :class="{ 'md:hidden': !actions.some((a) => a.show) }"
-          :disabled="busy('action')"
-          :popovertarget="`menu-${pkg.id}`"
-          :aria-label="`Actions for ${pkg.name}`"
-        >
-          <Icon name="more" :size="16" />
-        </button>
-        <div
-          :id="`menu-${pkg.id}`"
-          ref="menu"
-          popover
-          class="m-0 w-60 rounded-lg border border-line-2 bg-panel p-1 text-text shadow-xl"
-          :style="{ position: 'fixed', top: `${menuPos.top}px`, right: `${menuPos.right}px`, left: 'auto', bottom: 'auto' }"
-          @beforetoggle="placeMenu"
-        >
-          <template v-if="order">
-            <button class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 disabled:opacity-50 md:hidden" :disabled="!order.up" @click="moveClick(-1)">
-              <span class="font-medium">Move up</span><span class="text-xs text-muted">Download earlier</span>
-            </button>
-            <button class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 disabled:opacity-50 md:hidden" :disabled="!order.down" @click="moveClick(1)">
-              <span class="font-medium">Move down</span><span class="text-xs text-muted">Download later</span>
-            </button>
-          </template>
-          <button v-if="canToggle" class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 disabled:opacity-50 md:hidden" :disabled="busy('toggle')" @click="toggleClick">
-            <span class="font-medium">{{ state.active ? 'Pause' : 'Start' }}</span><span class="text-xs text-muted">{{ state.active ? 'Stop downloading for now' : 'Download now' }}</span>
-          </button>
-          <button
-            class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 md:hidden"
-            :class="confirming === 'remove' ? 'bg-red/10 text-red hover:bg-red/15' : ''"
-            @click="run('remove', !pkg.finished_at)"
-          >
-            <span class="font-medium">{{ confirming === 'remove' ? 'Remove? Click to confirm' : 'Remove' }}</span>
-            <span class="text-xs" :class="confirming === 'remove' ? 'text-red' : 'text-muted'">{{ pkg.finished_at ? 'From the list, files stay' : 'Deletes partial files' }}</span>
-          </button>
-          <template v-for="a in actions" :key="a.key">
-            <button
-              v-if="a.show"
-              class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2"
-              :class="confirming === a.key ? 'bg-red/10 text-red hover:bg-red/15' : ''"
-              @click="run(a.key, a.danger)"
-            >
-              <span class="font-medium">{{ confirming === a.key ? `${a.label}? Click to confirm` : a.label }}</span>
-              <span class="text-xs" :class="confirming === a.key ? 'text-red' : 'text-muted'">{{ a.note }}</span>
-            </button>
-          </template>
-        </div>
+        <span v-else-if="pkg.finished_at" class="text-xs text-muted" :title="new Date(pkg.finished_at * 1000).toLocaleString()">{{ ago(pkg.finished_at) }}</span>
+      </span>
+    </template>
+    <template #actions>
+      <template v-if="order">
+        <!-- Reordering is occasional: only on hover/focus, so the row stays calm. -->
+        <button class="btn hidden h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100 md:inline-flex" :disabled="!order.up" :aria-label="`Move ${pkg.name} up`" title="Download earlier" @click="emit('move', -1)"><Icon name="up" :size="14" /></button>
+        <button class="btn hidden h-[30px] w-[26px] px-0 text-muted opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100 md:inline-flex" :disabled="!order.down" :aria-label="`Move ${pkg.name} down`" title="Download later" @click="emit('move', 1)"><Icon name="down" :size="14" /></button>
       </template>
-    </PackageHeader>
-    <div v-if="actionError" class="border-t border-line bg-red/5 px-4 sm:px-5 py-2 sm:pl-10 text-xs text-red">{{ actionError }}</div>
-    <PackageSettings v-if="open" :pkg="pkg">
+      <button
+        v-if="canToggle"
+        class="btn hidden h-[30px] px-2.5 md:inline-flex"
+        :disabled="busy('toggle') || busy('action')"
+        :aria-label="`${state.active ? 'Pause' : 'Start'} ${pkg.name}`"
+        @click="toggle"
+      >
+        <Icon :name="state.active ? 'pause' : 'play'" :size="13" />{{ state.active ? 'Pause' : 'Start' }}
+      </button>
+      <button
+        class="btn hidden h-[30px] px-0 md:inline-flex"
+        :disabled="busy('action')"
+        :class="removeArmed ? 'w-auto px-2 text-xs text-red' : 'w-[30px] text-muted'"
+        :aria-label="removeArmed ? `Confirm removing ${pkg.name}` : `Remove ${pkg.name}`"
+        :title="pkg.finished_at ? 'Remove from list (keeps files)' : 'Remove (deletes partial files)'"
+        @click="removeClick"
+      >
+        <template v-if="removeArmed">Remove?</template><Icon v-else name="trash" :size="14" />
+      </button>
+      <button
+        class="btn h-[30px] w-[30px] px-0 text-muted"
+        :class="{ 'md:hidden': !actions.some((a) => a.show) }"
+        :disabled="busy('action')"
+        :popovertarget="`menu-${pkg.id}`"
+        :aria-label="`Actions for ${pkg.name}`"
+      >
+        <Icon name="more" :size="16" />
+      </button>
+      <div
+        :id="`menu-${pkg.id}`"
+        ref="menu"
+        popover
+        class="m-0 w-60 rounded-lg border border-line-2 bg-panel p-1 text-text shadow-xl"
+        :style="{ position: 'fixed', top: `${menuPos.top}px`, right: `${menuPos.right}px`, left: 'auto', bottom: 'auto' }"
+        @beforetoggle="placeMenu"
+      >
+        <template v-if="order">
+          <button class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 disabled:opacity-50 md:hidden" :disabled="!order.up" @click="moveClick(-1)">
+            <span class="font-medium">Move up</span><span class="text-xs text-muted">Download earlier</span>
+          </button>
+          <button class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 disabled:opacity-50 md:hidden" :disabled="!order.down" @click="moveClick(1)">
+            <span class="font-medium">Move down</span><span class="text-xs text-muted">Download later</span>
+          </button>
+        </template>
+        <button v-if="canToggle" class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 disabled:opacity-50 md:hidden" :disabled="busy('toggle')" @click="toggleClick">
+          <span class="font-medium">{{ state.active ? 'Pause' : 'Start' }}</span><span class="text-xs text-muted">{{ state.active ? 'Stop downloading for now' : 'Download now' }}</span>
+        </button>
+        <button
+          class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2 md:hidden"
+          :class="confirming === 'remove' ? 'bg-red/10 text-red hover:bg-red/15' : ''"
+          @click="run('remove', !pkg.finished_at)"
+        >
+          <span class="font-medium">{{ confirming === 'remove' ? 'Remove? Click to confirm' : 'Remove' }}</span>
+          <span class="text-xs" :class="confirming === 'remove' ? 'text-red' : 'text-muted'">{{ pkg.finished_at ? 'From the list, files stay' : 'Deletes partial files' }}</span>
+        </button>
+        <template v-for="a in actions" :key="a.key">
+          <button
+            v-if="a.show"
+            class="flex w-full flex-col items-start rounded-md px-3 py-2 text-left hover:bg-panel-2"
+            :class="confirming === a.key ? 'bg-red/10 text-red hover:bg-red/15' : ''"
+            @click="run(a.key, a.danger)"
+          >
+            <span class="font-medium">{{ confirming === a.key ? `${a.label}? Click to confirm` : a.label }}</span>
+            <span class="text-xs" :class="confirming === a.key ? 'text-red' : 'text-muted'">{{ a.note }}</span>
+          </button>
+        </template>
+      </div>
+    </template>
+    <template #below>
+      <div v-if="actionError" class="border-t border-line bg-red/5 pkg-pad py-2 text-xs text-red">{{ actionError }}</div>
+      <form v-if="blocked.length" class="flex flex-wrap items-center gap-2 border-t border-line bg-red/5 pkg-pad py-3" @submit.prevent="retry">
+        <span class="text-xs text-red">{{ blocked[0]?.error }}</span>
+        <div class="flex-1" />
+        <input v-model="password" class="input num h-[30px] w-48" placeholder="archive password" autocomplete="off" />
+        <button class="btn h-[30px] px-2.5" :disabled="busy('retry')">{{ busy('retry') ? 'Retrying…' : 'Retry extraction' }}</button>
+        <button
+          v-if="!pkg.finished_at && !pkg.archives.some((a) => a.status === 'extracting' || a.status === 'organizing' || a.status === 'pending')"
+          type="button"
+          class="btn h-[30px] px-2.5"
+          :disabled="busy('retry')"
+          title="Move the files out as they are; redownload a broken part first to fix it instead"
+          @click="finishAnyway"
+        >
+          Finish without extracting
+        </button>
+        <span v-if="retryError" class="w-full text-xs text-red">{{ retryError }}</span>
+      </form>
+    </template>
+    <template #results>
       <template v-if="extracted.length">
         <dt class="caps">Extracted</dt>
         <dd class="flex min-w-0 flex-col gap-1.5">
@@ -405,71 +437,57 @@ function run(key: string, danger: boolean) {
           </div>
         </dd>
       </template>
-    </PackageSettings>
-    <form v-if="blocked.length" class="flex flex-wrap items-center gap-2 border-t border-line bg-red/5 px-4 sm:px-5 py-3 sm:pl-10" @submit.prevent="retry">
-      <span class="text-xs text-red">{{ blocked[0]?.error }}</span>
-      <div class="flex-1" />
-      <input v-model="password" class="input num h-[30px] w-48" placeholder="archive password" autocomplete="off" />
-      <button class="btn h-[30px] px-2.5" :disabled="busy('retry')">{{ busy('retry') ? 'Retrying…' : 'Retry extraction' }}</button>
-      <button
-        v-if="!pkg.finished_at && !pkg.archives.some((a) => a.status === 'extracting' || a.status === 'organizing' || a.status === 'pending')"
-        type="button"
-        class="btn h-[30px] px-2.5"
-        :disabled="busy('retry')"
-        title="Move the files out as they are; redownload a broken part first to fix it instead"
-        @click="finishAnyway"
-      >
-        Finish without extracting
-      </button>
-      <span v-if="retryError" class="w-full text-xs text-red">{{ retryError }}</span>
-    </form>
-    <ul v-if="open" class="bg-panel-2">
-      <li v-for="f in pkg.files" :key="f.id" class="group/link grid items-center gap-x-4 gap-y-1 border-t border-line px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px]" :class="rowGrid">
-        <div class="min-w-0">
-          <div class="flex min-w-0 items-center gap-2">
-            <HosterIcon :url="f.url" :title="f.hoster" />
-            <MidTruncate class="num" :text="f.name" />
-            <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint hover:text-accent" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>
+    </template>
+    <template #links>
+      <ul>
+        <li v-for="f in pkg.files" :key="f.id" class="group/link link-row grid items-center gap-x-4 gap-y-1" :class="rowGrid">
+          <div class="min-w-0">
+            <div class="flex min-w-0 items-center gap-2">
+              <span v-if="online" class="size-1.5 shrink-0 rounded-xs" :class="onlineDot(f, live.checking).cls" :title="onlineDot(f, live.checking).title" />
+              <HosterIcon :url="f.url" :title="f.hoster" />
+              <MidTruncate class="num" :text="f.name" />
+              <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 hover:text-accent focus-visible:opacity-100" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>
+            </div>
+            <div class="truncate text-xs md:hidden" :class="[noteClass(f), online ? 'pl-[36px]' : 'pl-[22px]']" :title="fileNote(f)">{{ fileNote(f) }}</div>
           </div>
-          <div class="truncate pl-[22px] text-xs" :class="f.error && f.status !== 'downloading' ? 'text-red' : 'text-muted'" :title="fileNote(f)">{{ fileNote(f) }}</div>
-        </div>
-        <div class="order-2 col-span-2 h-1.5 overflow-hidden rounded-xs bg-line md:order-none md:col-span-1">
-          <div class="h-full rounded-xs" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
-        </div>
-        <span class="num hidden text-right text-muted md:block">{{ f.size != null ? bytes(f.size) : '–' }}</span>
-        <!-- Occasional actions: shown on hover/focus so the list stays calm; always on touch. -->
-        <div v-if="linkActions" class="order-1 flex justify-end gap-1 md:order-none">
-          <button
-            v-for="la in linkButtons(f)"
-            :key="la"
-            class="btn h-[26px] px-0 text-muted"
-            :class="linkArmed === `${f.id}:${la}` ? 'w-auto px-2 text-xs text-red' : 'w-[26px] opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100'"
-            :disabled="busy(`link:${f.id}`) || linkBlocked(la)"
-            :title="linkBlocked(la) ? `${linkTitle[la]}: not while extracting` : linkTitle[la]"
-            :aria-label="`${linkTitle[la]}: ${f.name}`"
-            @click="linkClick(f, la)"
-          >
-            <template v-if="linkArmed === `${f.id}:${la}`">{{ la === 'remove' ? 'Remove?' : 'Redownload?' }}</template>
-            <Icon v-else :name="linkIcon[la]" :size="13" />
-          </button>
-        </div>
-      </li>
-    </ul>
-    <ul v-if="open && pkg.archives.length" class="bg-panel-2">
-      <li v-for="a in pkg.archives" :key="a.id" class="grid items-center gap-x-4 gap-y-1 border-t border-line px-4 sm:px-5 py-3 sm:pl-10 text-[12.5px]" :class="rowGrid">
-        <div class="min-w-0">
-          <div class="flex min-w-0 items-center gap-2" :title="a.first_part">
-            <Icon name="archive" :size="14" class="shrink-0 text-violet" />
-            <MidTruncate class="num" :text="'↳ '.repeat(a.depth) + archiveName(a.first_part)" />
+          <span class="hidden truncate text-xs md:block" :class="noteClass(f)" :title="fileNote(f)">{{ fileNote(f) }}</span>
+          <div class="order-2 col-span-2 h-1 overflow-hidden rounded-xs bg-line md:order-none md:col-span-1">
+            <div class="h-full rounded-xs" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
           </div>
-          <div class="truncate pl-[22px] text-xs" :class="a.error ? 'text-red' : 'text-muted'" :title="a.error ?? undefined">{{ a.error ?? archiveNote[a.status] }}<template v-if="a.status === 'extracting'"> · {{ (live.archiveProgress.get(a.id) ?? 0).toFixed(0) }}%</template><template v-if="a.depth && !a.error"> · nested</template></div>
-        </div>
-        <div class="col-span-2 h-1.5 overflow-hidden rounded-xs bg-line md:col-span-1">
-          <div class="h-full rounded-xs" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' || a.status === 'organizing' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
-        </div>
-        <span class="num hidden text-right text-xs text-muted md:block">{{ a.status === 'extracting' ? `${(live.archiveProgress.get(a.id) ?? 0).toFixed(0)}%` : 'archive' }}</span>
-        <span v-if="linkActions" class="hidden md:block" />
-      </li>
-    </ul>
-  </div>
+          <span class="num hidden text-right text-muted md:block">{{ f.size != null ? bytes(f.size) : '–' }}</span>
+          <!-- Occasional actions: shown on hover/focus so the list stays calm; always on touch. -->
+          <div v-if="linkActions" class="order-1 flex justify-end gap-1 md:order-none">
+            <button
+              v-for="la in linkButtons(f)"
+              :key="la"
+              class="btn h-[24px] px-0 text-muted"
+              :class="linkArmed === `${f.id}:${la}` ? 'w-auto px-2 text-xs text-red' : 'w-[24px] opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100'"
+              :disabled="busy(`link:${f.id}`) || linkBlocked(la)"
+              :title="linkBlocked(la) ? `${linkTitle[la]}: not while extracting` : linkTitle[la]"
+              :aria-label="`${linkTitle[la]}: ${f.name}`"
+              @click="linkClick(f, la)"
+            >
+              <template v-if="linkArmed === `${f.id}:${la}`">{{ la === 'remove' ? 'Remove?' : 'Redownload?' }}</template>
+              <Icon v-else :name="linkIcon[la]" :size="13" />
+            </button>
+          </div>
+        </li>
+        <li v-for="a in pkg.archives" :key="a.id" class="link-row grid items-center gap-x-4 gap-y-1" :class="rowGrid">
+          <div class="min-w-0">
+            <div class="flex min-w-0 items-center gap-2" :title="a.first_part">
+              <Icon name="archive" :size="14" class="shrink-0 text-violet" />
+              <MidTruncate class="num" :text="'↳ '.repeat(a.depth) + archiveName(a.first_part)" />
+            </div>
+            <div class="truncate pl-[22px] text-xs md:hidden" :class="a.error ? 'text-red' : 'text-muted'" :title="a.error ?? undefined">{{ archiveText(a) }}</div>
+          </div>
+          <span class="hidden truncate text-xs md:block" :class="a.error ? 'text-red' : 'text-muted'" :title="a.error ?? undefined">{{ archiveText(a) }}</span>
+          <div class="col-span-2 h-1 overflow-hidden rounded-xs bg-line md:col-span-1">
+            <div class="h-full rounded-xs" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' || a.status === 'organizing' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
+          </div>
+          <span class="num hidden text-right text-xs text-muted md:block">archive</span>
+          <span v-if="linkActions" class="hidden md:block" />
+        </li>
+      </ul>
+    </template>
+  </PackageItem>
 </template>

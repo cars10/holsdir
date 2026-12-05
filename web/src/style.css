@@ -174,3 +174,17 @@ body {
     @apply mt-1.5 text-[13px] leading-snug text-muted;
   }
 }
+
+/* Content under a package's name (PackageItem): indented to the name from sm up; phones use the
+   full width. Utilities, so link-row can build on it. */
+@utility pkg-pad {
+  padding-inline: 1rem;
+  @variant sm {
+    padding-left: var(--pkg-indent, 2.5rem);
+    padding-right: 1.25rem;
+  }
+}
+/* One link (or archive) in an open package's link block. */
+@utility link-row {
+  @apply pkg-pad border-t border-line/50 py-1.5 text-[12.5px] first:border-t-0;
+}

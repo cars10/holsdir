@@ -467,3 +467,73 @@ async fn registry_routes_links() {
     assert_eq!(id("ftp://example.com/file.zip"), None);
     assert!(r.crawler_for("https://1fichier.com/dir/abc").is_some());
 }
+
+// ---------- Direct ----------
+
+#[tokio::test]
+async fn direct_check() {
+    use axum::http::Method;
+    use holsdir_hosters::plugins::Direct;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route(
+            "/file",
+            get(|| async {
+                (
+                    [(
+                        header::CONTENT_DISPOSITION,
+                        r#"attachment; filename="real.zip""#,
+                    )],
+                    vec![0u8; 1234],
+                )
+            }),
+        )
+        .route(
+            "/moved",
+            get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/file")]) }),
+        )
+        .route("/gone", get(|| async { StatusCode::GONE }))
+        // Signed-URL style: HEAD is refused, a ranged GET works.
+        .route(
+            "/get-only",
+            axum::routing::any(|m: Method, h: HeaderMap| async move {
+                match (m, h.contains_key(header::RANGE)) {
+                    (Method::GET, true) => (
+                        StatusCode::PARTIAL_CONTENT,
+                        [(header::CONTENT_RANGE, "bytes 0-0/999")],
+                        vec![0u8],
+                    )
+                        .into_response(),
+                    _ => StatusCode::FORBIDDEN.into_response(),
+                }
+            }),
+        )
+        .route(
+            "/broken",
+            get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let urls: Vec<String> = ["file", "moved", "missing", "gone", "get-only", "broken"]
+        .iter()
+        .map(|p| format!("{base}/{p}"))
+        .collect();
+    let res = Direct.check(&Ctx::new(), &urls).await;
+
+    let file = res[0].as_ref().unwrap();
+    assert_eq!(
+        (file.online, file.name.as_deref(), file.size),
+        (Some(true), Some("real.zip"), Some(1234))
+    );
+    assert_eq!(res[1], res[0], "redirects are followed");
+    assert_eq!(res[2].as_ref().unwrap().online, Some(false));
+    assert_eq!(res[3].as_ref().unwrap().online, Some(false));
+    let get_only = res[4].as_ref().unwrap();
+    assert_eq!((get_only.online, get_only.size), (Some(true), Some(999)));
+    assert!(
+        res[5].is_err(),
+        "a server error says nothing about the file"
+    );
+}

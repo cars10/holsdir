@@ -79,6 +79,8 @@ function onPick(e: Event) {
       <div class="flex flex-col gap-3 p-5">
         <textarea
           v-model="text"
+          @keydown.enter.ctrl.exact.prevent="!busy('add') && urls.length && submit()"
+          @keydown.enter.meta.exact.prevent="!busy('add') && urls.length && submit()"
           class="num min-h-48 w-full resize-y rounded-md border border-line bg-panel-2 p-3 text-[12px] leading-relaxed outline-none focus:border-accent"
           placeholder="https://ddownload.com/…&#10;https://1fichier.com/?…"
         />

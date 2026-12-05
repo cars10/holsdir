@@ -5,7 +5,7 @@ import type { Router } from 'vue-router'
 export const incoming = ref<{ text?: string; file?: File } | null>(null)
 export const dragging = ref(false)
 
-function editable(t: EventTarget | null) {
+export function editable(t: EventTarget | null) {
   return t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))
 }
 

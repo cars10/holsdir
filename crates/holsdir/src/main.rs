@@ -20,6 +20,8 @@ enum Command {
     Openapi,
     /// Exit 0 if the local server answers /healthz (for container health checks).
     Health,
+    /// Set a new admin password and log out every session. Reads it from stdin.
+    ResetPassword,
 }
 
 #[tokio::main]
@@ -34,7 +36,59 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Serve => serve().await,
         Command::Health => health(),
+        Command::ResetPassword => reset_password().await,
     }
+}
+
+async fn reset_password() -> anyhow::Result<()> {
+    let config = Config::load().context("loading config")?;
+    let password = read_password("New admin password: ")?;
+    if read_password("Repeat it: ")? != password {
+        anyhow::bail!("the passwords don't match");
+    }
+    // The running server shares the database (WAL), so the new password works right away.
+    let db = holsdir::db::connect(&config.data_dir)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))
+        .context("opening database")?;
+    holsdir::api::auth::reset_password(&db, password).await?;
+    println!("Password changed; all sessions are logged out.");
+    Ok(())
+}
+
+/// One line from stdin, typed without echo when it is a terminal (`docker exec -it`).
+fn read_password(prompt: &str) -> anyhow::Result<String> {
+    use std::io::Write;
+    eprint!("{prompt}");
+    std::io::stderr().flush()?;
+    #[cfg(unix)]
+    let restore = {
+        use rustix::termios::{LocalModes, OptionalActions, isatty, tcgetattr, tcsetattr};
+        let stdin = std::io::stdin();
+        match isatty(&stdin) {
+            true => {
+                let saved = tcgetattr(&stdin)?;
+                let mut quiet = saved.clone();
+                quiet.local_modes -= LocalModes::ECHO;
+                tcsetattr(&stdin, OptionalActions::Now, &quiet)?;
+                Some(saved)
+            }
+            false => None,
+        }
+    };
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    #[cfg(unix)]
+    if let Some(saved) = restore {
+        rustix::termios::tcsetattr(
+            std::io::stdin(),
+            rustix::termios::OptionalActions::Now,
+            &saved,
+        )?;
+        eprintln!();
+    }
+    read?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
 async fn serve() -> anyhow::Result<()> {

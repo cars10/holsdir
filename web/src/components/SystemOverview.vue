@@ -39,7 +39,7 @@ const roleLabel: Record<string, string> = { data: 'Data', downloads: 'Downloads'
   <div v-if="system && settings" class="card">
     <div class="flex items-start gap-4 border-b border-line px-5 py-3">
       <span class="w-28 shrink-0 text-muted">Version</span>
-      <span class="num">holsdir {{ system.version }} <span class="text-muted">· up {{ duration(system.uptime_secs) }}</span></span>
+      <span class="num">holsdir {{ system.version }} <span class="text-muted">· up {{ duration(system.uptime_secs) }} ·</span> <a href="https://holsdir.dev" target="_blank" rel="noopener noreferrer" class="text-accent hover:underline">holsdir.dev</a></span>
     </div>
     <div class="flex items-start gap-4 border-b border-line px-5 py-3">
       <span class="w-28 shrink-0 text-muted">Accounts</span>

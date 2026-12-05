@@ -973,6 +973,8 @@ export interface components {
             links: number;
             /** @description The package name, if one was given. */
             name?: string | null;
+            /** @description Its packages will wait for review on Add links (not started right away). */
+            staged: boolean;
         };
         LogEntry: {
             level: components["schemas"]["LogLevel"];

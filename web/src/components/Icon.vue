@@ -13,6 +13,8 @@ import {
   DocumentTextIcon,
   EllipsisHorizontalIcon,
   ExclamationTriangleIcon,
+  FolderIcon,
+  KeyIcon,
   MoonIcon,
   PauseIcon,
   PencilIcon,
@@ -37,6 +39,8 @@ import {
   DocumentTextIcon as DocumentTextIconMicro,
   EllipsisHorizontalIcon as EllipsisHorizontalIconMicro,
   ExclamationTriangleIcon as ExclamationTriangleIconMicro,
+  FolderIcon as FolderIconMicro,
+  KeyIcon as KeyIconMicro,
   MoonIcon as MoonIconMicro,
   PauseIcon as PauseIconMicro,
   PencilIcon as PencilIconMicro,
@@ -72,6 +76,8 @@ const icons = {
   alert: [ExclamationTriangleIcon, ExclamationTriangleIconMicro],
   up: [ChevronUpIcon, ChevronUpIconMicro],
   down: [ChevronDownIcon, ChevronDownIconMicro],
+  folder: [FolderIcon, FolderIconMicro],
+  key: [KeyIcon, KeyIconMicro],
 }
 
 export type IconName = keyof typeof icons
