@@ -63,24 +63,26 @@ const total = computed(() => props.pkg.files.reduce((s, f) => s + (f.size ?? 0),
 const done = computed(() => props.pkg.files.reduce((s, f) => s + live.fileDone(f), 0))
 const rate = computed(() => props.pkg.files.reduce((s, f) => s + (live.progress.get(f.id)?.speed ?? 0), 0))
 const dlPct = computed(() => (total.value ? Math.min(100, (done.value / total.value) * 100) : 0))
-// While sets extract (nested ones included), the bar follows them instead of the finished download.
+// Once nothing is left to fetch, the bar follows the sets that extract (nested ones included). Before
+// that it stays on the download, like DownloadBar: one set's progress says nothing about the package.
+const toFetch = computed(() => props.pkg.files.some((f) => ['queued', 'downloading', 'waiting'].includes(f.status)))
 const extracting = computed(() => props.pkg.archives.filter((a) => a.status === 'extracting'))
 const exPct = computed(() => {
   const a = extracting.value
-  return a.length ? a.reduce((s, x) => s + (live.archiveProgress.get(x.id) ?? 0), 0) / a.length : null
+  return a.length && !toFetch.value ? a.reduce((s, x) => s + (live.archiveProgress.get(x.id) ?? 0), 0) / a.length : null
 })
 const pct = computed(() => exPct.value ?? dlPct.value)
 const eta = computed(() => (rate.value ? (total.value - done.value) / rate.value : null))
 // Dead links never get a size: the total is what can be downloaded.
 const sizeKnown = computed(() => props.pkg.files.every((f) => f.size != null || f.status === 'offline'))
-// The line under the bar: the running archive while extracting, progress while partly
-// downloaded, otherwise just the size.
+// The line under the bar, matching it: the running archive, progress while partly downloaded,
+// otherwise just the size.
 const meta = computed(() => {
   const ex = extracting.value[0]
-  if (ex) {
+  if (ex && exPct.value != null) {
     const all = props.pkg.archives
     const n = all.length > 1 ? ` (${all.indexOf(ex) + 1}/${all.length})` : ''
-    return `${exPct.value!.toFixed(0)}% · ${ex.depth ? 'nested ' : ''}${archiveName(basename(ex.first_part))}${n}`
+    return `${exPct.value.toFixed(0)}% · ${ex.depth ? 'nested ' : ''}${archiveName(basename(ex.first_part))}${n}`
   }
   if (!sizeKnown.value) return bytes(done.value)
   if (!props.pkg.finished_at && done.value > 0) return `${dlPct.value.toFixed(0)}% · ${bytes(done.value)} / ${bytes(total.value)}`
