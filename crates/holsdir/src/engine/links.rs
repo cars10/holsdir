@@ -1,17 +1,22 @@
 //! Actions on single links of a running (confirmed, unfinished) package: pause, resume,
-//! redownload, remove. Staged packages are edited in `edit.rs`.
+//! redownload, remove, replace. Staged packages are edited in `edit.rs`, except for replace.
 
 use crate::db::{archives, packages as db};
 use crate::model::{ArchiveStatus, FileStatus, FileView, PackageView};
 
 use super::{Cmd, Engine, EngineError, Inner, guard};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) enum LinkAction {
     Pause,
     Resume,
     Redownload,
     Remove,
+    /// A new URL, e.g. for a dead link, already matched to its hoster.
+    Replace {
+        hoster: String,
+        url: String,
+    },
 }
 
 impl Engine {
@@ -35,12 +40,45 @@ impl Engine {
         self.link_action(id, LinkAction::Remove).await
     }
 
+    /// Gives a link a new URL (e.g. from a mirror), unless it's downloading or done. It then
+    /// downloads from scratch; in a staged package it's checked instead.
+    pub async fn replace_link(&self, id: &str, url: &str) -> Result<(), EngineError> {
+        let invalid = |msg: &str| Err(EngineError::Invalid(msg.into()));
+        let url = url.trim();
+        if url::Url::parse(url).is_err() || url.contains(char::is_whitespace) {
+            return invalid("not a link");
+        }
+        let registry = &self.inner.registry;
+        if registry.crawler_for(url).is_some() {
+            return invalid("that's a folder; paste the link of the file itself");
+        }
+        let Some(hoster) = registry.hoster_for(url) else {
+            return invalid("no plugin for this host");
+        };
+        // Its result would be stored for the new link.
+        if self.inner.checking.lock().unwrap().contains(id) {
+            return invalid("the link is being checked; wait a moment");
+        }
+        let (hoster, url) = (hoster.info().id.to_string(), hoster.normalize(url));
+        let action = LinkAction::Replace {
+            hoster: hoster.clone(),
+            url: url.clone(),
+        };
+        self.link_action(id, action).await?;
+        if let Some(f) = db::get_file(&self.inner.db, id).await?
+            && self.package(&f.package_id).await?.staged
+        {
+            self.check_in_background(vec![(f.id, hoster, url)]);
+        }
+        Ok(())
+    }
+
     async fn link_action(&self, id: &str, action: LinkAction) -> Result<(), EngineError> {
         let f = db::get_file(&self.inner.db, id)
             .await?
             .ok_or(EngineError::NotFound)?;
         let p = self.package(&f.package_id).await?;
-        if p.staged {
+        if p.staged && !matches!(action, LinkAction::Replace { .. }) {
             return Err(EngineError::Invalid("package is not confirmed yet".into()));
         }
         // shortcut: a finished package may be extracted and
@@ -101,7 +139,7 @@ pub(crate) async fn release_sets(e: &Inner, f: &FileView) -> Result<(), EngineEr
 
 /// Runs in the scheduler, after `release_sets` and after the link's transfer (if any) was
 /// stopped. A package left without links is the scheduler's to remove.
-pub(crate) async fn apply(e: &Inner, f: &FileView, action: LinkAction) -> Result<(), EngineError> {
+pub(crate) async fn apply(e: &Inner, f: &FileView, action: &LinkAction) -> Result<(), EngineError> {
     let p = db::get_package(&e.db, &f.package_id)
         .await?
         .ok_or(EngineError::NotFound)?;
@@ -126,6 +164,11 @@ pub(crate) async fn apply(e: &Inner, f: &FileView, action: LinkAction) -> Result
             db::reset_file(&e.db, &f.id, FileStatus::Queued).await?;
             e.emit_package(&p.id).await;
         }
+        LinkAction::Replace { hoster, url } => {
+            delete_part(e, &p, f).await;
+            db::replace_link(&e.db, &f.id, hoster, url).await?;
+            e.emit_package(&p.id).await;
+        }
         LinkAction::Remove => {
             delete_on_disk(e, &p, f).await;
             db::delete_files(&e.db, std::slice::from_ref(&f.id)).await?;
@@ -138,10 +181,28 @@ pub(crate) async fn apply(e: &Inner, f: &FileView, action: LinkAction) -> Result
             e.emit_package(&p.id).await;
             // The removed link may have been the last one the package waited for.
             super::extract::register_sets(e, &p).await;
-            super::package::finish_if_complete(e, &p.id).await;
+            // With others still missing it can't finish, and would report that once per removed link.
+            if p.files.iter().all(|f| f.status == FileStatus::Done) {
+                super::package::finish_if_complete(e, &p.id).await;
+            }
         }
     }
     Ok(())
+}
+
+/// What was downloaded so far of an unfinished file. Not the file itself: the name may belong to
+/// another link of the package that is done.
+pub(crate) async fn delete_part(e: &Inner, p: &PackageView, f: &FileView) {
+    if !guard::is_plain_name(&f.name) {
+        return;
+    }
+    let path = e
+        .download_dir()
+        .join(&p.dir_name)
+        .join(format!("{}.part", f.name));
+    if let Err(err) = e.remove_package_file(p, &path).await {
+        tracing::warn!("removing {}: {err}", path.display());
+    }
 }
 
 /// The file and its `.part` in the package folder; the package is unfinished, so it's there.
@@ -150,10 +211,16 @@ async fn delete_on_disk(e: &Inner, p: &PackageView, f: &FileView) {
         tracing::error!(file = f.id, "refusing to delete {:?}", f.name);
         return;
     }
-    let dir = e.download_dir().join(&p.dir_name);
-    for path in [dir.join(&f.name), dir.join(format!("{}.part", f.name))] {
-        if let Err(err) = e.remove_package_file(p, &path).await {
-            tracing::warn!("removing {}: {err}", path.display());
-        }
+    delete_part(e, p, f).await;
+    // The same file from a mirror, already downloaded: the name on disk is that one's.
+    if p.files
+        .iter()
+        .any(|o| o.id != f.id && o.name == f.name && o.status == FileStatus::Done)
+    {
+        return;
+    }
+    let path = e.download_dir().join(&p.dir_name).join(&f.name);
+    if let Err(err) = e.remove_package_file(p, &path).await {
+        tracing::warn!("removing {}: {err}", path.display());
     }
 }

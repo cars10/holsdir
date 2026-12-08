@@ -437,7 +437,7 @@ async fn refuses_path_traversal() {
 }
 
 #[tokio::test]
-async fn missing_part_is_reported() {
+async fn missing_part_holds_the_package_back() {
     let Some(env) = Env::new("missing").await else {
         return;
     };
@@ -449,18 +449,24 @@ async fn missing_part_is_reported() {
 
     let p = env.add(urls, "Set").await;
     let p = env
-        .wait(&p.id, "failed set", |p| {
-            p.archives.iter().any(|a| a.status == ArchiveStatus::Failed)
+        .wait(&p.id, "dead part", |p| {
+            p.files.iter().all(|f| f.status.is_finished())
         })
         .await;
-    assert!(
-        p.archives[0]
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("Set.7z.002"),
-        "{:?}",
-        p.archives
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let now = env.engine.package(&p.id).await.unwrap();
+    assert!(now.finished_at.is_none() && now.archives.is_empty());
+    let events = env.hook_events();
+    assert_eq!(events.matches("package_failed").count(), 1, "{events}");
+
+    // It's back: only that part downloads, and the set extracts by itself.
+    env.publish(&["Set.7z.002"]);
+    env.engine.recheck_links(&p.id).await.unwrap();
+    env.wait(&p.id, "extraction", |p| p.finished_at.is_some())
+        .await;
+    assert_eq!(
+        std::fs::read(env.served("Set").join("big.bin")).unwrap(),
+        data
     );
 }
 

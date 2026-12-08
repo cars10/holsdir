@@ -9,13 +9,15 @@ const opened = reactive(new Set<string>())
 import { computed, onUnmounted, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import { ago, bytes, duration, speed } from '../format'
-import { barClass, onlineDot, onlineSummary, packageState, type Tone } from '../packageState'
+import { barClass, onlineSummary, packageState, type Tone } from '../packageState'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
-import HosterIcon from './HosterIcon.vue'
+import LinkName from './LinkName.vue'
 import MidTruncate from './MidTruncate.vue'
 import Icon from './Icon.vue'
 import PackageItem from './PackageItem.vue'
+import ProblemPanel from './ProblemPanel.vue'
+import ReplaceLink from './ReplaceLink.vue'
 
 // One package on Downloads and the dashboard, in the shell it shares with StagedPackage
 // (PackageItem): progress bar and status, actions, and link rows with progress. order: shows ↑/↓ to move it in the download queue. flat: never expands.
@@ -34,13 +36,29 @@ const menuPos = ref({ top: 0, right: 0 })
 // The action awaiting its second click; destructive ones need confirming.
 const confirming = ref<string | null>(null)
 const actionError = ref<string | null>(null)
+const send = (key: string, request: () => Promise<{ error?: unknown }>) =>
+  act(key, async () => {
+    actionError.value = null
+    const { error } = await request()
+    if (error) actionError.value = errorMessage(error)
+  })
+// The button outside the menu that asks for its second click: what it does can't be taken back.
+const armed = ref<string | null>(null)
+let disarm: ReturnType<typeof setTimeout> | undefined
+function confirmed(key: string, run: () => unknown) {
+  clearTimeout(disarm)
+  if (armed.value === key) {
+    armed.value = null
+    return run()
+  }
+  armed.value = key
+  disarm = setTimeout(() => (armed.value = null), 3000)
+}
 
 const state = computed(() => {
   const s = packageState(props.pkg)
   return live.verifying(props.pkg.files) ? { ...s, label: 'Verifying' } : s
 })
-// Organizing that is off in the settings is not set up: no ORG step unless the package was
-// organized anyway (Organize now).
 const total = computed(() => props.pkg.files.reduce((s, f) => s + (f.size ?? 0), 0))
 const done = computed(() => props.pkg.files.reduce((s, f) => s + live.fileDone(f), 0))
 const rate = computed(() => props.pkg.files.reduce((s, f) => s + (live.progress.get(f.id)?.speed ?? 0), 0))
@@ -53,7 +71,8 @@ const exPct = computed(() => {
 })
 const pct = computed(() => exPct.value ?? dlPct.value)
 const eta = computed(() => (rate.value ? (total.value - done.value) / rate.value : null))
-const sizeKnown = computed(() => props.pkg.files.every((f) => f.size != null))
+// Dead links never get a size: the total is what can be downloaded.
+const sizeKnown = computed(() => props.pkg.files.every((f) => f.size != null || f.status === 'offline'))
 // The line under the bar: the running archive while extracting, progress while partly
 // downloaded, otherwise just the size.
 const meta = computed(() => {
@@ -71,28 +90,6 @@ const meta = computed(() => {
 const online = computed(() => (props.pkg.finished_at ? null : onlineSummary(props.pkg.files, live.checking)))
 const toneText: Record<Tone, string> = { green: 'text-green', blue: 'text-blue', amber: 'text-amber', red: 'text-red', violet: 'text-violet', gray: 'text-muted' }
 const canToggle = computed(() => !props.pkg.finished_at && props.pkg.files.some((f) => !['done', 'offline'].includes(f.status)))
-const blocked = computed(() => props.pkg.archives.filter((a) => a.status === 'failed' || a.status === 'needs_password'))
-const password = ref('')
-const retryError = ref<string | null>(null)
-
-// A failed extraction holds the package back (unfinished); this gives up on it.
-const finishAnyway = () =>
-  act('retry', async () => {
-    retryError.value = null
-    const { error } = await api.POST('/api/v1/packages/{id}/finish', { params: { path: { id: props.pkg.id } } })
-    if (error) retryError.value = errorMessage(error)
-  })
-
-const retry = () =>
-  act('retry', async () => {
-    retryError.value = null
-    const { error } = await api.POST('/api/v1/packages/{id}/extract', {
-      params: { path: { id: props.pkg.id } },
-      body: { password: password.value || null },
-    })
-    if (error) retryError.value = errorMessage(error)
-    else password.value = ''
-  })
 
 const archiveTone: Record<Schemas['ArchiveStatus'], Tone> = {
   pending: 'gray',
@@ -112,13 +109,13 @@ const archiveNote: Record<Schemas['ArchiveStatus'], string> = {
   needs_password: 'needs password',
 }
 
-// "x.part1.rar" / "x.7z.001" → "x": the set, not its first file.
 const extracted = computed(() => props.pkg.archives.filter((a) => a.extracted_to))
 
 function basename(path: string) {
   return path.split('/').pop() ?? path
 }
 
+// "x.part1.rar" / "x.7z.001" → "x": the set, not its first file.
 function archiveName(first: string) {
   return first.replace(/(\.part0*1)?\.(rar|zip|7z)(\.0*1)?$/i, '').replace(/\.0*1$/, '')
 }
@@ -155,34 +152,51 @@ function archiveText(a: Schemas['PackageView']['archives'][number]) {
 
 // Per-link actions, only while downloading: a finished package is already extracted and moved.
 const linkActions = computed(() => !props.pkg.finished_at)
-// The link action awaiting its second click, as `${file id}:${action}`.
-const linkArmed = ref<string | null>(null)
 type LinkAction = 'pause' | 'resume' | 'redownload' | 'remove'
 
 function linkClick(f: Schemas['FileView'], action: LinkAction) {
-  const key = `${f.id}:${action}`
-  if ((action === 'redownload' || action === 'remove') && linkArmed.value !== key) {
-    linkArmed.value = key
-    setTimeout(() => linkArmed.value === key && (linkArmed.value = null), 3000)
-    return
-  }
-  linkArmed.value = null
+  const params = { path: { id: f.id } }
   // One key per link: its actions all change the same file.
-  return act(`link:${f.id}`, async () => {
-    actionError.value = null
-    const params = { path: { id: f.id } }
-    const { error } =
+  const go = () =>
+    send(`link:${f.id}`, () =>
       action === 'remove'
-        ? await api.DELETE('/api/v1/links/{id}', { params })
+        ? api.DELETE('/api/v1/links/{id}', { params })
         : action === 'pause'
-          ? await api.POST('/api/v1/links/{id}/pause', { params })
+          ? api.POST('/api/v1/links/{id}/pause', { params })
           : action === 'resume'
-            ? await api.POST('/api/v1/links/{id}/resume', { params })
-            : await api.POST('/api/v1/links/{id}/redownload', { params })
-    if (error) actionError.value = errorMessage(error)
-  })
+            ? api.POST('/api/v1/links/{id}/resume', { params })
+            : api.POST('/api/v1/links/{id}/redownload', { params }),
+    )
+  return action === 'redownload' || action === 'remove' ? confirmed(`${f.id}:${action}`, go) : go()
 }
 
+// --- Missing files: the same quick fixes as in a staged package.
+const offline = computed(() => (props.pkg.finished_at ? [] : props.pkg.files.filter((f) => f.status === 'offline')))
+const failed = computed(() => (props.pkg.finished_at ? [] : props.pkg.files.filter((f) => f.status === 'failed')))
+const missing = computed(() => offline.value.length + failed.value.length)
+// Nothing left to wait for: the package can finish with what is there.
+const canFinish = computed(
+  () =>
+    missing.value > 0 &&
+    missing.value < props.pkg.files.length &&
+    props.pkg.files.every((f) => ['done', 'offline', 'failed'].includes(f.status)) &&
+    !props.pkg.archives.some((a) => ['pending', 'extracting', 'organizing'].includes(a.status)),
+)
+/** The missing file getting a new link. */
+const replacing = ref<string | null>(null)
+const replaceable = (f: Schemas['FileView']) => linkActions.value && (f.status === 'offline' || f.status === 'failed')
+function replaceOffline() {
+  open.value = true
+  replacing.value = offline.value[0]!.id
+}
+const checking = computed(() => props.pkg.files.some((f) => live.checking.has(f.id)))
+const recheck = () => send('action', () => api.POST('/api/v1/packages/{id}/check', { params: { path: { id: props.pkg.id } } }))
+const finish = () => send('action', () => api.POST('/api/v1/packages/{id}/finish', { params: { path: { id: props.pkg.id } } }))
+const each = async (files: Schemas['FileView'][], request: (params: { path: { id: string } }) => Promise<{ error?: unknown }>) =>
+  (await Promise.all(files.map((f) => request({ path: { id: f.id } })))).find((r) => r.error) ?? {}
+// Not the package's resume: that would start paused links too.
+const retryFailed = () => send('action', () => each(failed.value, (params) => api.POST('/api/v1/links/{id}/resume', { params })))
+const removeOffline = () => send('action', () => each(offline.value, (params) => api.DELETE('/api/v1/links/{id}', { params })))
 // Redownload and remove delete files the extractor may be reading right now.
 const unpacking = computed(() => props.pkg.archives.some((a) => a.status === 'extracting' || a.status === 'organizing'))
 const linkBlocked = (la: LinkAction) => unpacking.value && (la === 'redownload' || la === 'remove')
@@ -198,13 +212,13 @@ const rowGrid = computed(() =>
 )
 const canPause = (f: Schemas['FileView']) => ['queued', 'waiting', 'downloading'].includes(f.status)
 const canResume = (f: Schemas['FileView']) => ['paused', 'failed'].includes(f.status)
-// Anything to throw away or fetch again: some bytes in, or past queued.
-const canRedownload = (f: Schemas['FileView']) => live.fileDone(f) > 0 || !['queued', 'paused'].includes(f.status)
+// Anything to throw away or fetch again: some bytes in, or past queued. A dead link has nothing to
+// fetch; it's checked again or replaced.
+const canRedownload = (f: Schemas['FileView']) => f.status !== 'offline' && (live.fileDone(f) > 0 || !['queued', 'paused'].includes(f.status))
 
 // While one asks for its second click, it's the only one: the confirm text needs the room.
 function linkButtons(f: Schemas['FileView']): LinkAction[] {
-  const armed = linkArmed.value?.startsWith(`${f.id}:`) ? (linkArmed.value.split(':')[1] as LinkAction) : null
-  if (armed) return [armed]
+  if (armed.value?.startsWith(`${f.id}:`)) return [armed.value.split(':')[1] as LinkAction]
   const all: [boolean, LinkAction][] = [[canPause(f), 'pause'], [canResume(f), 'resume'], [canRedownload(f), 'redownload'], [true, 'remove']]
   return all.filter(([show]) => show).map(([, a]) => a)
 }
@@ -254,12 +268,8 @@ const actions = computed(() => [
 
 // Trash button: one click removes a finished package (files stay); an unfinished one asks first,
 // since its partial files are deleted.
-const removeArmed = ref(false)
-function removeClick() {
-  if (props.pkg.finished_at || removeArmed.value) return run('remove', false)
-  removeArmed.value = true
-  setTimeout(() => (removeArmed.value = false), 3000)
-}
+const removeArmed = computed(() => armed.value === 'package')
+const removeClick = () => (props.pkg.finished_at ? run('remove', false) : confirmed('package', () => run('remove', false)))
 
 // Phones get ↑/↓, start/pause and remove in the menu instead: the hover-only buttons can't be
 // reached by touch, and the rest would take room from the name.
@@ -276,19 +286,16 @@ function toggleClick() {
 function run(key: string, danger: boolean) {
   if (danger && confirming.value !== key) return (confirming.value = key)
   menu.value?.hidePopover()
-  return act('action', async () => {
-    actionError.value = null
-    const id = { path: { id: props.pkg.id } }
-    const { error } =
-      key === 'organize'
-        ? await api.POST('/api/v1/packages/{id}/organize', { params: id })
-        : key === 'extract-now'
-        ? await api.POST('/api/v1/packages/{id}/extract', { params: id, body: { password: null } })
+  const id = { path: { id: props.pkg.id } }
+  return send('action', () =>
+    key === 'organize'
+      ? api.POST('/api/v1/packages/{id}/organize', { params: id })
+      : key === 'extract-now'
+        ? api.POST('/api/v1/packages/{id}/extract', { params: id, body: { password: null } })
         : key === 'redownload' || key === 'reset'
-        ? await api.POST('/api/v1/packages/{id}/redownload', { params: { ...id, query: { start: key === 'redownload' } } })
-        : await api.DELETE('/api/v1/packages/{id}', { params: { ...id, query: { delete_files: key === 'delete' } } })
-    if (error) actionError.value = errorMessage(error)
-  })
+          ? api.POST('/api/v1/packages/{id}/redownload', { params: { ...id, query: { start: key === 'redownload' } } })
+          : api.DELETE('/api/v1/packages/{id}', { params: { ...id, query: { delete_files: key === 'delete' } } }),
+  )
 }
 </script>
 
@@ -305,7 +312,8 @@ function run(key: string, danger: boolean) {
         <span class="inline-flex items-center gap-1.5 font-medium align-bottom" :class="online.cls"><span class="size-2 shrink-0 rounded-xs" :class="online.dot" />{{ online.text }}</span> ·
       </template>
       {{ meta }} ·
-      <span class="inline-flex items-center gap-1 font-medium align-bottom" :class="toneText[state.tone]"><Icon v-if="pkg.finished_at && state.tone === 'green'" name="check" :size="12" />{{ state.label }}</span>
+      <!-- Plain inline: a long reason is cut where the line ends, not dropped as a whole. -->
+      <span class="font-medium" :class="toneText[state.tone]" :title="state.label"><Icon v-if="pkg.finished_at && state.tone === 'green'" name="check" :size="12" class="mr-1 inline align-[-2px]" />{{ state.label }}</span>
     </span>
     <!-- Speed and time left while bytes are moving; when it finished, once it has. -->
     <template #side>
@@ -399,23 +407,14 @@ function run(key: string, danger: boolean) {
     </template>
     <template #below>
       <div v-if="actionError" class="border-t border-line bg-red/5 pkg-pad py-2 text-xs text-red">{{ actionError }}</div>
-      <form v-if="blocked.length" class="flex flex-wrap items-center gap-2 border-t border-line bg-red/5 pkg-pad py-3" @submit.prevent="retry">
-        <span class="text-xs text-red">{{ blocked[0]?.error }}</span>
-        <div class="flex-1" />
-        <input v-model="password" class="input num h-[30px] w-48" placeholder="archive password" autocomplete="off" />
-        <button class="btn h-[30px] px-2.5" :disabled="busy('retry')">{{ busy('retry') ? 'Retrying…' : 'Retry extraction' }}</button>
-        <button
-          v-if="!pkg.finished_at && !pkg.archives.some((a) => a.status === 'extracting' || a.status === 'organizing' || a.status === 'pending')"
-          type="button"
-          class="btn h-[30px] px-2.5"
-          :disabled="busy('retry')"
-          title="Move the files out as they are; redownload a broken part first to fix it instead"
-          @click="finishAnyway"
-        >
-          Finish without extracting
-        </button>
-        <span v-if="retryError" class="w-full text-xs text-red">{{ retryError }}</span>
-      </form>
+      <div v-if="missing" class="-mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 pkg-pad pb-3">
+        <button v-if="failed.length" class="quick-btn" :disabled="busy('action')" @click="retryFailed">Retry {{ failed.length }} failed</button>
+        <button v-if="offline.length" class="quick-btn" :disabled="busy('action') || checking" @click="recheck">{{ checking ? 'Checking…' : 'Check again' }}</button>
+        <button v-if="offline.length" class="quick-btn" :disabled="busy('action') || checking" @click="replaceOffline">Replace {{ offline.length }} offline</button>
+        <button v-if="offline.length" class="quick-btn" :class="{ 'text-red hover:text-red': armed === 'remove' }" :disabled="busy('action') || unpacking" @click="confirmed('remove', removeOffline)">Remove {{ offline.length }} offline{{ armed === 'remove' ? '? Click to confirm' : '' }}</button>
+        <button v-if="canFinish" class="quick-btn" :class="{ 'text-red hover:text-red': armed === 'finish' }" :disabled="busy('action')" title="Keeps what is there. Single links can't be fixed afterwards." @click="confirmed('finish', finish)">Finish without {{ missing }} missing{{ armed === 'finish' ? '? Click to confirm' : '' }}</button>
+      </div>
+      <ProblemPanel :pkg="pkg" />
     </template>
     <template #results>
       <template v-if="extracted.length">
@@ -451,35 +450,35 @@ function run(key: string, danger: boolean) {
       <ul>
         <li v-for="f in pkg.files" :key="f.id" class="group/link link-row grid items-center gap-x-4 gap-y-1" :class="rowGrid">
           <div class="min-w-0">
-            <div class="flex min-w-0 items-center gap-2">
-              <span v-if="online" class="size-1.5 shrink-0 rounded-xs" :class="onlineDot(f, live.checking).cls" :title="onlineDot(f, live.checking).title" />
-              <HosterIcon :url="f.url" :title="f.hoster" />
-              <MidTruncate class="num" :text="f.name" />
-              <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 hover:text-accent focus-visible:opacity-100" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>
-            </div>
+            <LinkName :file="f" :dot="!!online" />
             <div class="truncate text-xs md:hidden" :class="[noteClass(f), online ? 'pl-[36px]' : 'pl-[22px]']" :title="fileNote(f)">{{ fileNote(f) }}</div>
           </div>
           <span class="hidden truncate text-xs md:block" :class="noteClass(f)" :title="fileNote(f)">{{ fileNote(f) }}</span>
           <div class="order-2 col-span-2 h-1 overflow-hidden rounded-xs bg-line md:order-none md:col-span-1">
             <div class="bar-fill" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
           </div>
-          <span class="num hidden text-right text-muted md:block">{{ f.size != null ? bytes(f.size) : '–' }}</span>
+          <!-- As in a staged package: in place of the size. Phones have no size column, so it's
+               with the actions there. -->
+          <button v-if="replaceable(f)" class="hidden text-right font-medium text-accent hover:underline disabled:opacity-50 md:block" :disabled="live.checking.has(f.id)" :aria-label="`Replace link of ${f.name}`" @click="replacing = f.id">Replace</button>
+          <span v-else class="num hidden text-right text-muted md:block">{{ f.size != null ? bytes(f.size) : '–' }}</span>
           <!-- Occasional actions: shown on hover/focus so the list stays calm; always on touch. -->
           <div v-if="linkActions" class="order-1 flex justify-end gap-1 md:order-none">
+            <button v-if="replaceable(f)" class="px-2 font-medium text-accent disabled:opacity-50 md:hidden" :disabled="live.checking.has(f.id)" :aria-label="`Replace link of ${f.name}`" @click="replacing = f.id">Replace</button>
             <button
               v-for="la in linkButtons(f)"
               :key="la"
               class="btn h-[24px] px-0 text-muted"
-              :class="linkArmed === `${f.id}:${la}` ? 'w-auto px-2 text-xs text-red' : 'w-[24px] opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100'"
+              :class="armed === `${f.id}:${la}` ? 'w-auto px-2 text-xs text-red' : 'w-[24px] opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100'"
               :disabled="busy(`link:${f.id}`) || linkBlocked(la)"
               :title="linkBlocked(la) ? `${linkTitle[la]}: not while extracting` : linkTitle[la]"
               :aria-label="`${linkTitle[la]}: ${f.name}`"
               @click="linkClick(f, la)"
             >
-              <template v-if="linkArmed === `${f.id}:${la}`">{{ la === 'remove' ? 'Remove?' : 'Redownload?' }}</template>
+              <template v-if="armed === `${f.id}:${la}`">{{ la === 'remove' ? 'Remove?' : 'Redownload?' }}</template>
               <Icon v-else :name="linkIcon[la]" :size="13" />
             </button>
           </div>
+          <ReplaceLink v-if="replacing === f.id && replaceable(f)" class="order-3 col-span-full max-w-2xl md:order-none" :file="f" @close="replacing = null" />
         </li>
         <li v-for="a in pkg.archives" :key="a.id" class="link-row grid items-center gap-x-4 gap-y-1" :class="rowGrid">
           <div class="min-w-0">

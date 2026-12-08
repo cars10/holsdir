@@ -2,12 +2,14 @@
 
 use std::time::Duration;
 
-use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
+use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use reqwest::{Client, StatusCode};
 use url::Url;
 
 use crate::engine::error::DlError;
 pub use holsdir_hosters::disposition_filename;
+
+pub const EMPTY_FILE: &str = "the hoster sent an empty file (0 bytes)";
 
 pub fn client() -> Client {
     Client::builder()
@@ -25,6 +27,8 @@ pub struct Probe {
     pub size: Option<u64>,
     pub ranges: bool,
     pub filename: Option<String>,
+    /// The answer is a web page, not something sent as a file.
+    pub page: bool,
 }
 
 /// Asks for the first byte to learn size, range support and the server's file name.
@@ -38,6 +42,10 @@ pub async fn probe(
         .fold(client.get(url), |r, (k, v)| r.header(k, v));
     let res = req.header(RANGE, "bytes=0-0").send().await?;
     let status = res.status();
+    // Not even a first byte to send.
+    if status == StatusCode::RANGE_NOT_SATISFIABLE {
+        return Err(DlError::Temporary(EMPTY_FILE.into()));
+    }
     if !status.is_success() {
         return Err(DlError::from_status(status));
     }
@@ -46,6 +54,11 @@ pub async fn probe(
         .get(CONTENT_DISPOSITION)
         .and_then(|v| v.to_str().ok())
         .and_then(disposition_filename);
+    let page = filename.is_none()
+        && headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/html"));
     let (size, ranges) = if status == StatusCode::PARTIAL_CONTENT {
         // Content-Range: bytes 0-0/12345
         let total = headers
@@ -65,7 +78,18 @@ pub async fn probe(
         size,
         ranges,
         filename,
+        page,
     })
+}
+
+/// Whether a web page is a plausible download under this name: `index.html`, `show.php`, or no
+/// extension at all. For `movie.part3.rar` it's an error page.
+pub fn may_be_page(name: &str) -> bool {
+    match name.rsplit_once('.') {
+        Some((_, ext)) => ["html", "htm", "xhtml", "php", "asp", "aspx", "jsp"]
+            .contains(&ext.to_ascii_lowercase().as_str()),
+        None => true,
+    }
 }
 
 /// The last path segment of the URL, percent-decoded.

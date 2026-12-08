@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { queueOf, swapInQueue } from '../queue'
 import PackageRow from '../components/PackageRow.vue'
-import { packageState } from '../packageState'
+import { packageState, problems } from '../packageState'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
 import { useSwipe } from '../swipe'
@@ -26,14 +26,11 @@ const groups = computed(() => {
   const all = live.list.filter((p) => !p.staged).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1))
   return {
     all,
-    // Still downloading (offline links don't count) or still extracting: what the server hasn't
-    // finished yet. In download order, so ↑/↓ match what you see.
-    unfinished: queueOf(live.list).filter(
-      (p) => p.files.some((f) => f.status !== 'done' && f.status !== 'offline') || p.archives.some((a) => a.status === 'pending' || a.status === 'extracting' || a.status === 'organizing'),
-    ),
+    // In download order, so ↑/↓ match what you see.
+    unfinished: queueOf(live.list),
     active: all.filter((p) => packageState(p).active),
     finished: all.filter((p) => p.finished_at),
-    attention: all.filter((p) => ['red'].includes(packageState(p).tone)),
+    attention: all.filter((p) => problems(p).length),
   }
 })
 const shown = computed(() => groups.value[filter.value])

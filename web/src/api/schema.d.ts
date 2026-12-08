@@ -277,6 +277,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/links/{id}/replace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Gives a queued, offline or failed link a new URL, e.g. from a mirror. It downloads from scratch;
+         *     in a staged package it's checked in the background instead.
+         */
+        post: operations["replace_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/links/{id}/resume": {
         parameters: {
             query?: never;
@@ -437,7 +457,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Finishes a package whose extraction failed, without extracting: its files stay as they are. */
+        /**
+         * Finishes a package that waits because files are missing or an extraction failed, with what is
+         *     there. Archives that weren't extracted stay as they are.
+         */
         post: operations["finish_package"];
         delete?: never;
         options?: never;
@@ -1161,6 +1184,9 @@ export interface components {
         Rendered: {
             error?: string | null;
             path?: string | null;
+        };
+        ReplaceLink: {
+            url: string;
         };
         RetryExtraction: {
             /** @description Saved as the package password before retrying. */
@@ -2006,6 +2032,45 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    replace_link: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceLink"];
+            };
+        };
         responses: {
             204: {
                 headers: {

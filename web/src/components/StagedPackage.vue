@@ -4,10 +4,10 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import { bytes } from '../format'
-import { byHoster, onlineDot, onlineSummary } from '../packageState'
-import HosterIcon from './HosterIcon.vue'
-import MidTruncate from './MidTruncate.vue'
+import { byHoster, onlineSummary } from '../packageState'
+import LinkName from './LinkName.vue'
 import PackageItem from './PackageItem.vue'
+import ReplaceLink from './ReplaceLink.vue'
 import { useLive } from '../stores/live'
 import Icon from './Icon.vue'
 import { useBusy } from '../busy'
@@ -65,6 +65,13 @@ function pick(id: string, on: boolean) {
   picked.value = next
 }
 
+/** The dead link getting a new URL. */
+const replacing = ref<string | null>(null)
+function replaceOffline() {
+  open.value = true
+  replacing.value = offline.value[0]!.id
+}
+
 // Re-checks the links (e.g. after a hoster outage); results arrive per link through the live updates.
 const checking = computed(() => props.pkg.files.some((f) => live.checking.has(f.id)))
 const recheck = () => run('check', () => api.POST('/api/v1/packages/{id}/check', { params: { path: { id: props.pkg.id } } }))
@@ -93,8 +100,6 @@ const splitByHoster = () =>
 const confirm = (start: boolean) => run('links', () => api.POST('/api/v1/packages/{id}/confirm', { params: { path: { id: props.pkg.id }, query: { start } } }))
 const discard = () => run('links', () => api.DELETE('/api/v1/packages/{id}', { params: { path: { id: props.pkg.id }, query: { delete_files: false } } }))
 const moving = computed(() => busy('links'))
-
-const linkBtn = 'text-xs font-medium text-muted hover:text-text disabled:opacity-50'
 </script>
 
 <template>
@@ -138,8 +143,9 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text disabled:opacity
     <template #below>
       <!-- Collapsed: package-wide fixes stay reachable without opening it. -->
       <div v-if="!open && (hosters.length > 1 || offline.length)" class="-mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 pkg-pad pb-3">
-        <button v-if="hosters.length > 1" :class="linkBtn" :disabled="moving" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
-        <button v-if="offline.length" :class="linkBtn" :disabled="moving" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
+        <button v-if="offline.length" class="quick-btn" :disabled="moving || checking" @click="replaceOffline">Replace {{ offline.length }} offline</button>
+        <button v-if="hosters.length > 1" class="quick-btn" :disabled="moving" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
+        <button v-if="offline.length" class="quick-btn" :disabled="moving" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
       </div>
       <p v-if="error" class="-mt-1 pkg-pad pb-3 text-xs text-red" role="alert">{{ error }}</p>
     </template>
@@ -160,12 +166,12 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text disabled:opacity
           <span v-else-if="pkg.files.length > 1">{{ pkg.files.length }} links</span>
         </label>
         <template v-if="picked.size">
-          <button :class="linkBtn" :disabled="moving || picked.size === pkg.files.length" @click="splitPicked">Split into new package</button>
-          <button :class="[linkBtn, 'hover:text-red']" :disabled="moving" @click="removeLinks([...picked])">Remove</button>
+          <button class="quick-btn" :disabled="moving || picked.size === pkg.files.length" @click="splitPicked">Split into new package</button>
+          <button class="quick-btn hover:text-red" :disabled="moving" @click="removeLinks([...picked])">Remove</button>
         </template>
         <div class="flex-1" />
-        <button v-if="hosters.length > 1" :class="linkBtn" :disabled="moving" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
-        <button v-if="offline.length" :class="linkBtn" :disabled="moving" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
+        <button v-if="hosters.length > 1" class="quick-btn" :disabled="moving" @click="splitByHoster">Split by hoster ({{ hosters.length }})</button>
+        <button v-if="offline.length" class="quick-btn" :disabled="moving" @click="removeLinks(offline.map((f) => f.id))">Remove {{ offline.length }} offline</button>
       </div>
 
       <ul>
@@ -177,14 +183,13 @@ const linkBtn = 'text-xs font-medium text-muted hover:text-text disabled:opacity
           @click="pick(f.id, !picked.has(f.id))"
         >
           <input type="checkbox" class="justify-self-start accent-accent" :checked="picked.has(f.id)" :aria-label="`Select ${f.name}`" @click.stop @change="pick(f.id, ($event.target as HTMLInputElement).checked)" />
-          <span class="flex min-w-0 items-center gap-2">
-            <span class="size-1.5 shrink-0 rounded-xs" :class="onlineDot(f, live.checking).cls" :title="onlineDot(f, live.checking).title" />
-            <HosterIcon :url="f.url" :title="f.hoster" />
-            <MidTruncate class="num" :class="f.online === false ? 'text-red line-through' : ''" :text="f.name" />
-            <a :href="f.url" target="_blank" rel="noopener noreferrer" class="shrink-0 rounded p-0.5 text-faint opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 hover:text-accent focus-visible:opacity-100" :title="f.url" :aria-label="`Open link for ${f.name}`" @click.stop><Icon name="external" :size="13" /></a>
-          </span>
-          <span class="num w-[10ch] text-right text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
+          <LinkName :file="f" dot :struck="f.online === false" />
+          <!-- A dead link's size doesn't matter; its replacement does. -->
+          <button v-if="f.online === false && replacing !== f.id" class="text-right font-medium text-accent hover:underline disabled:opacity-50 pointer-coarse:py-2" :disabled="moving || live.checking.has(f.id)" :aria-label="`Replace link of ${f.name}`" @click.stop="replacing = f.id">Replace</button>
+          <span v-else-if="f.online === false" />
+          <span v-else class="num w-[10ch] text-right text-muted">{{ f.size != null ? bytes(f.size) : '–' }}</span>
           <button class="rounded p-0.5 text-faint opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 hover:text-red focus-visible:opacity-100" :disabled="moving" :aria-label="`Remove ${f.name}`" title="Remove link" @click.stop="removeLinks([f.id])"><Icon name="x" :size="13" /></button>
+          <ReplaceLink v-if="replacing === f.id" class="col-span-full max-w-2xl cursor-default" :file="f" @click.stop @close="replacing = null" />
         </li>
       </ul>
     </template>

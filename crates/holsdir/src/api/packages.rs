@@ -32,6 +32,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(pause_link))
         .routes(routes!(resume_link))
         .routes(routes!(redownload_link))
+        .routes(routes!(replace_link))
 }
 
 /// All packages with their files.
@@ -370,7 +371,26 @@ async fn redownload_link(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Finishes a package whose extraction failed, without extracting: its files stay as they are.
+#[derive(Deserialize, ToSchema)]
+struct ReplaceLink {
+    url: String,
+}
+
+/// Gives a queued, offline or failed link a new URL, e.g. from a mirror. It downloads from scratch;
+/// in a staged package it's checked in the background instead.
+#[utoipa::path(post, path = "/links/{id}/replace", tag = "packages", params(("id" = Uuid, Path)), request_body = ReplaceLink,
+    responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
+async fn replace_link(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<ReplaceLink>,
+) -> ApiResult<StatusCode> {
+    state.engine.replace_link(&id.to_string(), &req.url).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Finishes a package that waits because files are missing or an extraction failed, with what is
+/// there. Archives that weren't extracted stay as they are.
 #[utoipa::path(post, path = "/packages/{id}/finish", tag = "packages", params(("id" = Uuid, Path)),
     responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
 async fn finish_package(

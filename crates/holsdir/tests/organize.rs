@@ -295,6 +295,33 @@ async fn episode_movie_and_unsorted() {
     );
 }
 
+/// One library can't be written: the rest is moved, and nothing that wasn't is deleted.
+#[tokio::test]
+async fn failed_move_keeps_the_rest() {
+    let env = Env::new("blocked", None).await;
+    // A file where the movie folder should be.
+    std::fs::create_dir_all(env.media()).unwrap();
+    let movies = env.media().join("Movies");
+    let _ = std::fs::remove_dir_all(&movies);
+    std::fs::write(&movies, b"").unwrap();
+    let (movie, ep) = ("Nosferatu.1922.720p.mkv", "Bonanza.S01E01.720p.mkv");
+    let p = env.add("Both", &[movie, ep], None).await;
+    let p = env.wait(&p.id, organized).await;
+    assert_eq!(p.organize_status, Some(OrganizeStatus::Failed));
+    let note = p.organize_note.clone().unwrap();
+    assert!(note.contains(movie) && !note.contains(ep), "{note}");
+    assert_eq!(p.moves.len(), 1, "the episode is moved and recorded");
+    assert!(env.dir.join("downloads/Both").join(movie).is_file());
+
+    std::fs::remove_file(&movies).unwrap();
+    env.engine.organize_package(&p.id).await.unwrap();
+    let p = env
+        .wait(&p.id, |p| p.organize_status == Some(OrganizeStatus::Done))
+        .await;
+    assert_eq!(p.moves.len(), 2);
+    assert!(p.folder_removed);
+}
+
 #[tokio::test]
 async fn english_names_and_name_clashes() {
     let env = Env::new("english", Some("en")).await;

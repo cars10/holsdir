@@ -86,7 +86,8 @@ pub(crate) async fn cancel_package(e: &Inner, package_id: &str) {
     }
 }
 
-/// Registers sets whose parts are all downloaded; flags sets that can't complete anymore.
+/// Registers sets whose parts are all downloaded. One with a missing part isn't registered: the
+/// missing file itself holds the package back.
 pub(crate) async fn register_sets(e: &Inner, p: &PackageView) {
     register(e, p, false).await;
 }
@@ -105,34 +106,36 @@ pub(crate) async fn register(e: &Inner, p: &PackageView, force: bool) -> usize {
         .collect();
     let names: Vec<String> = p.files.iter().map(|f| f.name.clone()).collect();
     for set in sets::detect(&names) {
-        let states: Vec<FileStatus> = set
+        if set
             .parts
             .iter()
-            .filter_map(|n| status.get(n.as_str()).copied())
-            .collect();
-        let all_done = states.iter().all(|s| *s == FileStatus::Done);
-        let settled = states.iter().all(|s| s.is_finished());
-        if !all_done && !settled {
+            .any(|n| status.get(n.as_str()) != Some(&FileStatus::Done))
+        {
             continue;
         }
         let Ok(Some(id)) = archives::create(&e.db, &p.id, &set.first, &set.parts, 0).await else {
             continue;
         };
         new += 1;
-        if !all_done {
-            let missing: Vec<&str> = set
-                .parts
-                .iter()
-                .filter(|n| status.get(n.as_str()) != Some(&FileStatus::Done))
-                .map(String::as_str)
-                .collect();
-            let msg = format!("parts missing: {}", missing.join(", "));
-            let _ = archives::set_status(&e.db, &id, ArchiveStatus::Failed, Some(&msg)).await;
-        }
         emit(e, &id).await;
         e.extract.notify.notify_one();
     }
     new
+}
+
+/// Whether the package still holds archives nothing was extracted from: a part is missing, or
+/// extracting failed.
+pub(crate) fn has_unextracted(p: &PackageView) -> bool {
+    let done = |n: &String| {
+        p.files
+            .iter()
+            .any(|f| f.name == *n && f.status == FileStatus::Done)
+    };
+    let names: Vec<String> = p.files.iter().map(|f| f.name.clone()).collect();
+    sets::detect(&names)
+        .iter()
+        .any(|s| s.parts.iter().any(done) && !s.parts.iter().all(done))
+        || !package::failed_archives(p).is_empty()
 }
 
 async fn emit(e: &Inner, id: &str) {

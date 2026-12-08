@@ -243,6 +243,56 @@ async fn network_errors_never_give_up() {
 }
 
 #[tokio::test]
+async fn empty_file_is_an_error() {
+    let env = Env::new("empty").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let settings = Settings {
+        max_retries: 0,
+        ..engine.settings()
+    };
+    engine.update_settings(settings).await.unwrap();
+    let p = add(&engine, format!("http://{addr}/file/0/a.bin?norange=1")).await;
+    let p = wait_for(&engine, &p.id, 10, |p| {
+        p.files[0].status == FileStatus::Failed
+    })
+    .await;
+    let error = p.files[0].error.as_deref().unwrap_or_default();
+    assert!(error.contains("empty file"), "{error}");
+    assert!(engine.finish_package(&p.id).await.is_err(), "nothing there");
+}
+
+/// A folder that can't be written holds files back, whatever the retry budget.
+#[tokio::test]
+async fn unwritable_folder_waits() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("readonly").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let settings = Settings {
+        max_retries: 0,
+        ..engine.settings()
+    };
+    engine.update_settings(settings).await.unwrap();
+    let mode =
+        |m| std::fs::set_permissions(env.downloads(), std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    if std::fs::write(env.downloads().join("probe"), b"").is_ok() {
+        eprintln!("skipping: running as root");
+        return;
+    }
+    let p = add(&engine, format!("http://{addr}/file/100/a.bin")).await;
+    let p = wait_for(&engine, &p.id, 10, |p| {
+        p.files[0].status == FileStatus::Waiting
+    })
+    .await;
+    let error = p.files[0].error.clone().unwrap_or_default();
+    assert!(error.starts_with("can't write to"), "{error}");
+    mode(0o755);
+    wait_for(&engine, &p.id, 30, finished).await;
+}
+
+#[tokio::test]
 async fn missing_file_goes_offline() {
     let env = Env::new("offline").await;
     let (addr, _) = server::spawn().await;

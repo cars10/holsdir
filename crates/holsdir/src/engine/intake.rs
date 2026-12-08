@@ -15,14 +15,14 @@ use std::time::Duration;
 
 use crate::db::packages as db;
 use crate::events::Event;
-use crate::model::{LogLevel, PackageView};
+use crate::model::{FileStatus, LogLevel, PackageView};
 use futures_util::{Stream, StreamExt, stream};
 use holsdir_hosters::FileInfo;
 use regex::Regex;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::engine::{Engine, EngineError, Inner, exists, guard, http};
+use crate::engine::{Engine, EngineError, Inner, exists, guard, http, package};
 
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s"'<>\[\]]+"#).unwrap());
 
@@ -429,16 +429,25 @@ impl Engine {
             let (ids, links): (Vec<_>, Vec<_>) =
                 files.into_iter().map(|(id, h, url)| (id, (h, url))).unzip();
             let mut failed = HashSet::new();
+            // Packages that lost a link to download.
+            let mut lost = HashSet::new();
             let mut results = pin!(check_links(&e, links));
             while let Some((i, info)) = results.next().await {
                 if let Some(info) = info {
                     let size = info.size.map(|s| s as i64);
                     // Hoster-supplied: it becomes a path, so it must stay a plain file name.
                     let name = info.name.as_deref().map(http::sanitize);
+                    let before = db::get_file(&e.db, &ids[i]).await.ok().flatten();
                     let res =
                         db::set_file_check(&e.db, &ids[i], name.as_deref(), size, info.online);
                     if let Err(err) = res.await {
                         tracing::warn!(file = %ids[i], "storing link check failed: {err}");
+                    }
+                    if info.online == Some(false)
+                        && let Some(f) = before
+                        && f.status == FileStatus::Queued
+                    {
+                        lost.insert(f.package_id);
                     }
                 } else {
                     failed.insert(ids[i].clone());
@@ -450,6 +459,9 @@ impl Engine {
                 e.wake();
             }
             log_checks(&e, &ids, &failed).await;
+            for package in lost {
+                package::downloads_settled(&e, &package).await;
+            }
         });
     }
 

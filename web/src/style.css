@@ -164,6 +164,10 @@ body {
   .btn {
     @apply inline-flex h-8.5 items-center justify-center gap-2 rounded-md whitespace-nowrap border border-line bg-panel-2 px-3 font-medium transition-colors duration-100 hover:border-line-2 hover:bg-line disabled:opacity-50;
   }
+  /* Text buttons for a package's quick fixes. */
+  .quick-btn {
+    @apply text-xs font-medium text-muted hover:text-text disabled:opacity-50 pointer-coarse:py-1.5;
+  }
   .btn-primary {
     @apply border-transparent bg-accent-fill font-semibold text-accent-ink hover:border-transparent hover:bg-accent-fill hover:brightness-115;
   }

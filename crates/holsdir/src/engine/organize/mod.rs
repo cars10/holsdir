@@ -19,7 +19,7 @@ use crate::db::packages as db;
 use crate::model::{LogLevel, OrganizeStatus, PackageView};
 use crate::settings::{Cleanup, Settings};
 
-use crate::engine::{Inner, guard, hooks};
+use crate::engine::{Inner, extract, guard, hooks};
 use lookup::Lookup;
 use probe::MediaInfo;
 use release::{Kind, Release};
@@ -128,7 +128,11 @@ async fn run(e: &Inner, id: &str) {
             };
             (status, note)
         }
-        Err(msg) => (OrganizeStatus::Failed, msg),
+        Err(msg) => {
+            let reason = format!("organizing failed: {msg}");
+            hooks::fire(e, "package_failed", Some(&p), &[("reason", reason)]);
+            (OrganizeStatus::Failed, msg)
+        }
     };
     let (level, verb) = match status {
         OrganizeStatus::Failed => (LogLevel::Error, "organizing failed"),
@@ -167,12 +171,16 @@ async fn organize(e: &Inner, p: &PackageView) -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?;
 
-    let moved = place(e, &s, p, &roots, &files).await?;
+    let (moved, problems) = place(e, &s, p, &roots, &files).await;
     record(e, &p.id, &moved).await;
+    // Before the folder goes: what couldn't be moved is still in it.
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
 
     // What's left is samples, nfo files and the like; Keep means the user wants the archives.
     let anything_moved = !moved.is_empty() || !p.moves.is_empty();
-    if anything_moved && s.extract_cleanup != Cleanup::Keep {
+    if anything_moved && s.extract_cleanup != Cleanup::Keep && !extract::has_unextracted(p) {
         let mut removed = true;
         for root in &roots {
             let (level, msg) = match e.remove_package_dir(root, p).await {
@@ -219,20 +227,14 @@ pub(crate) async fn early(e: &Inner, p: &PackageView, out: &Path, entries: &[Str
         .map(|x| out.join(x))
         .filter(|f| f.is_file())
         .collect();
-    match place(e, &s, p, &roots, &files).await {
-        Ok(moved) if !moved.is_empty() => {
-            record(e, &p.id, &moved).await;
-            e.emit_package(&p.id).await;
-        }
-        Ok(_) => {}
-        Err(msg) => {
-            e.log(
-                Some(&p.id),
-                LogLevel::Warn,
-                &format!("organize (early): {msg}"),
-            )
-            .await
-        }
+    let (moved, problems) = place(e, &s, p, &roots, &files).await;
+    if !moved.is_empty() {
+        record(e, &p.id, &moved).await;
+        e.emit_package(&p.id).await;
+    }
+    for msg in problems {
+        let msg = format!("organize (early): {msg}");
+        e.log(Some(&p.id), LogLevel::Warn, &msg).await;
     }
 }
 
@@ -261,14 +263,15 @@ async fn record(e: &Inner, id: &str, moved: &[Moved]) {
     }
 }
 
-/// Moves the videos among `files` (and their subtitles) to where the templates say.
+/// Moves the videos among `files` (and their subtitles) to where the templates say. Returns what
+/// was moved, and why the rest wasn't.
 async fn place(
     e: &Inner,
     s: &Settings,
     p: &PackageView,
     roots: &[PathBuf],
     files: &[PathBuf],
-) -> Result<Vec<Moved>, String> {
+) -> (Vec<Moved>, Vec<String>) {
     let videos: Vec<&PathBuf> = files
         .iter()
         .filter(|f| has_ext(f, VIDEO) && !is_sample(f, roots))
@@ -282,101 +285,128 @@ async fn place(
         s.tmdb_api_key.as_deref(),
     );
     let mut moved = Vec::new();
-    let result = place_videos(e, s, p, roots, &videos, &subtitles, &mut lookup, &mut moved).await;
+    let mut problems = Vec::new();
+    for video in videos {
+        if let Err(msg) = place_video(
+            e,
+            s,
+            p,
+            roots,
+            video,
+            &subtitles,
+            &mut lookup,
+            &mut moved,
+            &mut problems,
+        )
+        .await
+        {
+            problems.push(msg);
+        }
+    }
+    // A missing library folder says the same for every video.
+    problems.dedup();
     // A failed lookup only costs the nicer names: worth a warning, not a failure.
     for problem in lookup.problems() {
         e.log(Some(&p.id), LogLevel::Warn, &problem).await;
     }
-    result.map(|()| moved)
+    (moved, problems)
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn place_videos(
+async fn place_video(
     e: &Inner,
     s: &Settings,
     p: &PackageView,
     roots: &[PathBuf],
-    videos: &[&PathBuf],
+    video: &Path,
     subtitles: &[&PathBuf],
     lookup: &mut Lookup<'_>,
     moved: &mut Vec<Moved>,
+    problems: &mut Vec<String>,
 ) -> Result<(), String> {
-    for &video in videos {
-        let root = roots
-            .iter()
-            .find(|r| video.starts_with(r))
-            .or(roots.first())
-            .map(PathBuf::as_path)
-            .unwrap_or(Path::new("/"));
-        let release = recognise(video, root, p);
-        let info = match &e.mediainfo {
-            Some(probe) => probe.probe(video).await.unwrap_or_default(),
-            None => MediaInfo::default(),
-        };
-        let lang = s
-            .organize_language
-            .clone()
-            .or(release.language.map(String::from))
-            .unwrap_or_else(|| "en".into());
-        let (vars, (name, dir, template)) =
-            names(lookup, s, p, video, &release, &info, &lang).await;
-        let what = describe(&release, &vars);
-        let base = template::render(template, &vars)?;
-        let base = match (base.is_absolute(), dir) {
-            (true, _) => base,
-            (false, Some(dir)) => Path::new(dir).join(base),
-            (false, None) => {
-                return Err(format!("set the {name} folder in Settings → Organize"));
-            }
-        };
-        // The package folder is deleted afterwards: nothing may be organized into it.
-        if let Some(root) = roots.iter().find(|r| base.starts_with(r)) {
-            return Err(format!(
-                "target {} is inside the package folder {}",
-                base.display(),
-                root.display()
-            ));
-        }
-        let ext = video
-            .extension()
-            .map(|x| x.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        let to = move_file(video, &with_suffix(&base, &format!(".{ext}")))
-            .await
-            .map_err(|err| format!("moving {}: {err}", video.display()))?;
-        let unsorted = release.kind == Kind::Unknown;
-        // Subtitles named like the video (`Movie.de.srt` next to `Movie.mkv`) follow it.
-        let stem = file_stem(video);
-        let final_base = to.with_extension("");
-        for sub in subtitles.iter().filter(|s| file_stem(s).starts_with(&stem)) {
-            let rest = &file_stem(sub)[stem.len()..];
-            let ext = sub
-                .extension()
-                .map(|x| x.to_string_lossy())
-                .unwrap_or_default();
-            let target = with_suffix(&final_base, &format!("{rest}.{ext}"));
-            match move_file(sub, &target).await {
-                Ok(to) => moved.push(Moved {
-                    size: size_of(&to).await,
-                    from: (*sub).clone(),
-                    to,
-                    unsorted,
-                    what: "subtitles".into(),
-                }),
-                Err(err) => {
-                    let msg = format!("moving {} failed: {err}", sub.display());
-                    e.log(Some(&p.id), LogLevel::Warn, &msg).await;
-                }
-            }
-        }
-        moved.push(Moved {
-            size: size_of(&to).await,
-            from: video.clone(),
-            to,
-            unsorted,
-            what,
-        });
+    let shown = video.file_name().unwrap_or_default().to_string_lossy();
+    if size_of(video).await == Some(0) {
+        return Err(format!("{shown} is empty (0 bytes)"));
     }
+    let root = roots
+        .iter()
+        .find(|r| video.starts_with(r))
+        .or(roots.first())
+        .map(PathBuf::as_path)
+        .unwrap_or(Path::new("/"));
+    let release = recognise(video, root, p);
+    let info = match &e.mediainfo {
+        Some(probe) => probe.probe(video).await.unwrap_or_default(),
+        None => MediaInfo::default(),
+    };
+    let lang = s
+        .organize_language
+        .clone()
+        .or(release.language.map(String::from))
+        .unwrap_or_else(|| "en".into());
+    let (vars, (name, dir, template)) = names(lookup, s, p, video, &release, &info, &lang).await;
+    let what = describe(&release, &vars);
+    let base = template::render(template, &vars)?;
+    let base = match (base.is_absolute(), dir) {
+        (true, _) => base,
+        (false, Some(dir)) => Path::new(dir).join(base),
+        (false, None) => {
+            return Err(format!("set the {name} folder in Settings → Organize"));
+        }
+    };
+    // The package folder is deleted afterwards: nothing may be organized into it.
+    if let Some(root) = roots.iter().find(|r| base.starts_with(r)) {
+        return Err(format!(
+            "target {} is inside the package folder {}",
+            base.display(),
+            root.display()
+        ));
+    }
+    let ext = video
+        .extension()
+        .map(|x| x.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let to = move_file(video, &with_suffix(&base, &format!(".{ext}")))
+        .await
+        .map_err(|err| {
+            let dir = base.parent().unwrap_or(&base);
+            format!("can't move {shown} to {}: {err}", dir.display())
+        })?;
+    let unsorted = release.kind == Kind::Unknown;
+    // Subtitles named like the video (`Movie.de.srt` next to `Movie.mkv`) follow it.
+    let stem = file_stem(video);
+    let final_base = to.with_extension("");
+    for sub in subtitles.iter().filter(|s| file_stem(s).starts_with(&stem)) {
+        let rest = &file_stem(sub)[stem.len()..];
+        let ext = sub
+            .extension()
+            .map(|x| x.to_string_lossy())
+            .unwrap_or_default();
+        let target = with_suffix(&final_base, &format!("{rest}.{ext}"));
+        match move_file(sub, &target).await {
+            Ok(to) => moved.push(Moved {
+                size: size_of(&to).await,
+                from: (*sub).clone(),
+                to,
+                unsorted,
+                what: "subtitles".into(),
+            }),
+            Err(err) => {
+                // The next run no longer knows which video it belongs to.
+                problems.push(format!(
+                    "can't move subtitles {}: {err}; copy them yourself, organizing again deletes them",
+                    sub.display()
+                ));
+            }
+        }
+    }
+    moved.push(Moved {
+        size: size_of(&to).await,
+        from: video.to_path_buf(),
+        to,
+        unsorted,
+        what,
+    });
     Ok(())
 }
 
@@ -677,7 +707,17 @@ async fn move_file(src: &Path, target: &Path) -> std::io::Result<PathBuf> {
             // Another drive: copy, then delete the original.
             Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
                 match guard::copy_new(src, &to).await {
-                    Ok(()) => return tokio::fs::remove_file(src).await.map(|()| to),
+                    Ok(()) => match tokio::fs::remove_file(src).await {
+                        Ok(()) => return Ok(to),
+                        // Take the copy back, or the next try would leave a second one. Only
+                        // with the original still there: a network drive can report an error
+                        // for a delete that worked.
+                        Err(err) if tokio::fs::symlink_metadata(src).await.is_ok() => {
+                            let _ = tokio::fs::remove_file(&to).await;
+                            return Err(err);
+                        }
+                        Err(_) => return Ok(to),
+                    },
                     Err(err) => Err(err),
                 }
             }

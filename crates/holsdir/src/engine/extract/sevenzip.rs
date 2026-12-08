@@ -304,18 +304,39 @@ fn classify_failure(text: &str) -> Error {
         .lines()
         .map(str::trim)
         .filter(|l| {
-            l.starts_with("ERROR")
-                || l.contains("Error")
+            // "Errors: 1" and "ERRORS:" only announce the lines that say something.
+            (l.contains("ERROR") || l.contains("Error")) && !l.to_lowercase().starts_with("errors:")
                 || l.contains("Missing volume")
                 || l.contains("Unexpected end")
+                || l.contains("No space left")
         })
         .take(3)
         .collect::<Vec<_>>()
         .join("; ");
-    Error::Failed(if msg.is_empty() {
-        "7-Zip failed".into()
+    // What it means first, 7-Zip's own words after it.
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    let why = if has(&["no space left", "not enough space"]) {
+        "the disk is full"
+    } else if has(&["permission denied", "read-only file system"]) {
+        "the extraction folder can't be written"
+    } else if has(&["missing volume"]) {
+        "a part of the archive is missing"
+    } else if has(&[
+        "crc failed",
+        "data error",
+        "headers error",
+        "unexpected end",
+        "open the file as",
+        "is not archive",
+    ]) {
+        "the archive is damaged"
     } else {
-        msg
+        "7-Zip failed"
+    };
+    Error::Failed(if msg.is_empty() {
+        why.into()
+    } else {
+        format!("{why} ({msg})")
     })
 }
 
@@ -484,7 +505,15 @@ Encrypted = -
             Error::WrongPassword
         );
         assert!(
-            matches!(classify_failure("ERROR: Missing volume : a.7z.002"), Error::Failed(m) if m.contains("Missing volume"))
+            matches!(classify_failure("ERROR: Missing volume : a.7z.002"), Error::Failed(m) if m.starts_with("a part of the archive is missing") && m.contains("a.7z.002"))
+        );
+        let listing = "ERROR: /a.7z : /a.7z\nOpen ERROR: Cannot open the file as [7z] archive\nERRORS:\nIs not archive\nErrors: 1";
+        assert_eq!(
+            classify_failure(listing),
+            Error::Failed("the archive is damaged (ERROR: /a.7z : /a.7z; Open ERROR: Cannot open the file as [7z] archive)".into())
+        );
+        assert!(
+            matches!(classify_failure("ERROR: CRC Failed : a.mkv"), Error::Failed(m) if m.starts_with("the archive is damaged"))
         );
     }
 }

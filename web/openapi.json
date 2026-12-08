@@ -639,6 +639,57 @@
         }
       }
     },
+    "/api/v1/links/{id}/replace": {
+      "post": {
+        "tags": [
+          "packages"
+        ],
+        "summary": "Gives a queued, offline or failed link a new URL, e.g. from a mirror. It downloads from scratch;\nin a staged package it's checked in the background instead.",
+        "operationId": "replace_link",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceLink"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/links/{id}/resume": {
       "post": {
         "tags": [
@@ -1182,7 +1233,7 @@
         "tags": [
           "packages"
         ],
-        "summary": "Finishes a package whose extraction failed, without extracting: its files stay as they are.",
+        "summary": "Finishes a package that waits because files are missing or an extraction failed, with what is\nthere. Archives that weren't extracted stay as they are.",
         "operationId": "finish_package",
         "parameters": [
           {
@@ -3358,6 +3409,17 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ReplaceLink": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
           }
         }
       },

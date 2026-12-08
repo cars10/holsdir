@@ -1,14 +1,14 @@
 <script setup lang="ts">
 // Things to act on. Live speed and totals are in the always-visible download bar, not here.
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api, errorMessage, type Schemas } from '../api/client'
-import HosterIcon from '../components/HosterIcon.vue'
+import { api, type Schemas } from '../api/client'
 import MidTruncate from '../components/MidTruncate.vue'
 import PackageRow from '../components/PackageRow.vue'
 import StagedList from '../components/StagedList.vue'
 import Icon from '../components/Icon.vue'
 import DiskUsage from '../components/DiskUsage.vue'
 import { bytes, duration } from '../format'
+import { problems } from '../packageState'
 import { queueOf, swapInQueue } from '../queue'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
@@ -43,71 +43,24 @@ const picked = useSelection(() => queue.value)
 const move = (index: number, by: -1 | 1) => run('move', () => swapInQueue(queue.value, queue.value[index]!.id, queue.value[index + by]!.id))
 
 // --- Needs attention
-interface Issue {
-  key: string
-  pkg: Package
-  title: string
-  note: string
-  tone: 'red' | 'amber'
-  kind: 'password' | 'extract' | 'failed' | 'offline' | 'waiting' | 'organize'
-  url?: string
-}
-
-const issues = computed<Issue[]>(() => {
-  const out: Issue[] = []
-  for (const p of live.list) {
-    if (p.staged) continue
-    if (p.organize_status === 'failed' || p.organize_status === 'partial')
-      out.push({
-        key: `org-${p.id}`,
-        pkg: p,
-        title: p.name,
-        note: p.organize_note ?? (p.organize_status === 'failed' ? 'organizing failed' : 'some files not recognised'),
-        tone: p.organize_status === 'failed' ? 'red' : 'amber',
-        kind: 'organize',
-      })
-    for (const a of p.archives) {
-      if (a.status === 'needs_password') out.push({ key: a.id, pkg: p, title: a.first_part, note: 'needs a password', tone: 'red', kind: 'password' })
-      if (a.status === 'failed') out.push({ key: a.id, pkg: p, title: a.first_part, note: a.error ?? 'extraction failed', tone: 'red', kind: 'extract' })
-    }
-    for (const f of p.files) {
-      if (f.status === 'failed') out.push({ key: f.id, pkg: p, title: f.name, note: f.error ?? 'failed', tone: 'red', kind: 'failed', url: f.url })
-      if (f.status === 'offline') out.push({ key: f.id, pkg: p, title: f.name, note: 'link is offline', tone: 'red', kind: 'offline', url: f.url })
+// What and why; the fixes are on the package itself.
+const issues = computed(() =>
+  live.list.flatMap((p) => {
+    const out: { key: string; pkg: Package; title: string; note: string; tone: 'red' | 'amber' }[] = problems(p).map((x) => ({
+      key: `${p.id}-${x.kind}`,
+      pkg: p,
+      title: x.title,
+      note: x.kind === 'offline' ? '' : x.items.map((i) => (i.note ? `${i.name}: ${i.note}` : i.name)).join(', '),
+      tone: 'red',
+    }))
+    if (p.staged) return out
+    if (p.organize_status === 'partial') out.push({ key: `${p.id}-partial`, pkg: p, title: 'Partly unsorted', note: p.organize_note ?? 'some files not recognised', tone: 'amber' })
+    for (const f of p.files)
       if (f.status === 'waiting')
-        out.push({
-          key: f.id,
-          pkg: p,
-          title: f.name,
-          note: `${f.retry_at ? `retry in ${duration(f.retry_at - now.value)}` : 'waiting'}${f.error ? ` · ${f.error}` : ''}`,
-          tone: 'amber',
-          kind: 'waiting',
-          url: f.url,
-        })
-    }
-  }
-  return out
-})
-
-const passwords = ref<Record<string, string>>({})
-const issueError = ref<Record<string, string>>({})
-
-const retryExtract = (i: Issue) =>
-  run(i.key, async () => {
-    const { error } = await api.POST('/api/v1/packages/{id}/extract', {
-      params: { path: { id: i.pkg.id } },
-      body: { password: passwords.value[i.key] || null },
-    })
-    issueError.value[i.key] = error ? errorMessage(error) : ''
-    if (!error) passwords.value[i.key] = ''
-  })
-
-const organizeAgain = (i: Issue) =>
-  run(i.key, async () => {
-    const { error } = await api.POST('/api/v1/packages/{id}/organize', { params: { path: { id: i.pkg.id } } })
-    issueError.value[i.key] = error ? errorMessage(error) : ''
-  })
-
-const retryFiles = (i: Issue) => run(i.key, () => api.POST('/api/v1/packages/{id}/resume', { params: { path: { id: i.pkg.id } } }))
+        out.push({ key: f.id, pkg: p, title: f.retry_at ? `Retry in ${duration(f.retry_at - now.value)}` : 'Waiting', note: f.error ? `${f.name}: ${f.error}` : f.name, tone: 'amber' })
+    return out
+  }),
+)
 
 // --- Recently finished
 const finished = computed(() =>
@@ -199,21 +152,12 @@ const diskLabel: Record<string, string> = { downloads: 'Downloads', extract: 'Ex
           <span aria-hidden="true">→</span>
         </RouterLink>
         <ul>
-          <li v-for="i in issues" :key="i.key" class="border-t border-line px-5 py-3">
-            <div class="flex items-center gap-2">
-              <HosterIcon v-if="i.url" :url="i.url" />
-              <Icon v-else name="archive" :size="14" class="shrink-0 text-violet" />
-              <MidTruncate class="num flex-1 text-[12.5px]" :text="i.title" />
-              <a v-if="i.url" :href="i.url" target="_blank" rel="noopener noreferrer" class="shrink-0 text-faint hover:text-accent" :aria-label="`Open link for ${i.title}`"><Icon name="external" :size="13" /></a>
-              <button v-if="i.kind === 'failed' || i.kind === 'extract'" class="btn h-[24px] px-2 text-xs" :disabled="busy(i.key)" @click="i.kind === 'failed' ? retryFiles(i) : retryExtract(i)">Retry</button>
-              <button v-if="i.kind === 'organize' && i.tone === 'red'" class="btn h-[24px] px-2 text-xs" :disabled="busy(i.key)" @click="organizeAgain(i)">Retry</button>
-            </div>
-            <div class="truncate pl-[22px] text-xs" :class="i.tone === 'red' ? 'text-red' : 'text-amber'" :title="`${i.note} · ${i.pkg.name}`">{{ i.note }} <span class="text-faint">· {{ i.pkg.name }}</span></div>
-            <form v-if="i.kind === 'password'" class="mt-2 flex gap-2 pl-[22px]" @submit.prevent="retryExtract(i)">
-              <input v-model="passwords[i.key]" class="input num h-[28px] flex-1" placeholder="archive password" autocomplete="off" :aria-label="`Password for ${i.title}`" />
-              <button class="btn h-[28px] px-2.5 text-xs" :disabled="busy(i.key)">Extract</button>
-            </form>
-            <p v-if="issueError[i.key]" class="pl-[22px] text-xs text-red" role="alert">{{ issueError[i.key] }}</p>
+          <li v-for="i in issues" :key="i.key" class="border-t border-line">
+            <RouterLink :to="i.tone === 'red' ? '/downloads?tab=attention' : '/downloads?tab=all'" class="block px-5 py-3 hover:bg-panel-2/60">
+              <MidTruncate class="text-[12.5px] font-medium" :text="i.pkg.name" />
+              <div class="text-xs" :class="i.tone === 'red' ? 'text-red' : 'text-amber'">{{ i.title }}</div>
+              <div class="truncate text-xs text-muted" :title="i.note">{{ i.note }}</div>
+            </RouterLink>
           </li>
         </ul>
       </section>

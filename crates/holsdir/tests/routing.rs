@@ -360,7 +360,7 @@ async fn staging_checks_and_confirms() {
 }
 
 #[tokio::test]
-async fn offline_files_dont_block_finishing() {
+async fn missing_files_wait_for_a_decision() {
     let (env, _) = Env::new("offlineskip", Ok(()), "").await;
     let intake = Intake {
         urls: vec![
@@ -378,8 +378,124 @@ async fn offline_files_dont_block_finishing() {
         .unwrap()
         .packages
         .remove(0);
+    let settled = |p: &PackageView| {
+        p.files[0].status == FileStatus::Done && p.files[1].status == FileStatus::Offline
+    };
+    let p = env.wait(&p.id, settled).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let now = env.engine.package(&p.id).await.unwrap();
+    assert!(now.finished_at.is_none(), "must not finish on its own");
+
+    env.engine.finish_package(&p.id).await.unwrap();
+    let p = env.engine.package(&p.id).await.unwrap();
+    assert!(p.finished_at.is_some());
+    assert!(
+        env.engine.recheck_links(&p.id).await.is_err(),
+        "a finished package must not start downloading again"
+    );
+}
+
+/// A dead link gets a URL from a mirror; only that file downloads again.
+#[tokio::test]
+async fn dead_link_is_replaced() {
+    let (env, _) = Env::new("replace", Ok(()), "").await;
+    let intake = Intake {
+        urls: vec![
+            "https://fake.host/1000/a.bin".into(),
+            "https://fake.host/10/b-gone.bin".into(),
+        ],
+        name: Some("Mirror".into()),
+        autostart: Some(true),
+        ..Default::default()
+    };
+    let p = env
+        .engine
+        .add_links(intake)
+        .await
+        .unwrap()
+        .packages
+        .remove(0);
+    let p = env
+        .wait(&p.id, |p| {
+            p.files[0].status == FileStatus::Done && p.files[1].status == FileStatus::Offline
+        })
+        .await;
+    let good = "https://fake.host/2000/b.bin";
+    let (a, b) = (&p.files[0].id, &p.files[1].id);
+    assert!(
+        env.engine.replace_link(a, good).await.is_err(),
+        "a downloaded file stays"
+    );
+    assert!(env.engine.replace_link(b, "no link").await.is_err());
+    env.engine.replace_link(b, good).await.unwrap();
     let p = env.wait(&p.id, |p| p.finished_at.is_some()).await;
-    assert_eq!(p.files[1].status, FileStatus::Offline);
+    assert_eq!(p.files[1].url, good);
+    assert_eq!(p.files[1].size, Some(2000));
+}
+
+/// The same file from two mirrors, one of them dead: removing the dead link keeps the download.
+#[tokio::test]
+async fn removing_a_dead_mirror_keeps_the_file() {
+    let (env, _) = Env::new("deadmirror", Ok(()), "").await;
+    let intake = Intake {
+        urls: vec![
+            "https://fake.host/1000/a.bin".into(),
+            "https://fake.host/1000/a.bin?status=404".into(),
+        ],
+        name: Some("Twice".into()),
+        autostart: Some(true),
+        ..Default::default()
+    };
+    let p = env
+        .engine
+        .add_links(intake)
+        .await
+        .unwrap()
+        .packages
+        .remove(0);
+    let p = env
+        .wait(&p.id, |p| {
+            p.files[0].status == FileStatus::Done && p.files[1].status == FileStatus::Offline
+        })
+        .await;
+    // As the mirror's link check would have named it.
+    let db = holsdir::db::connect(&env.dir.join("data")).await.unwrap();
+    sqlx::query("UPDATE files SET name = 'a.bin' WHERE id = ?")
+        .bind(&p.files[1].id)
+        .execute(&db)
+        .await
+        .unwrap();
+    env.engine.remove_link(&p.files[1].id).await.unwrap();
+    let p = env.wait(&p.id, |p| p.finished_at.is_some()).await;
+    assert!(
+        std::path::Path::new(&p.download_path.unwrap())
+            .join("a.bin")
+            .is_file()
+    );
+}
+
+/// Before the package starts, a replaced link is checked but not downloaded.
+#[tokio::test]
+async fn staged_link_is_replaced() {
+    let (env, _) = Env::new("replacestaged", Ok(()), "").await;
+    let p = env
+        .add(&["https://fake.host/10/b-gone.bin"], false)
+        .await
+        .remove(0);
+    let p = env
+        .wait(&p.id, |p| p.files[0].status == FileStatus::Offline)
+        .await;
+    let good = "https://fake.host/2000/b.bin";
+    // The check may hold the link for a moment after storing its result.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    env.engine.replace_link(&p.files[0].id, good).await.unwrap();
+    let p = env.wait(&p.id, |p| p.files[0].online == Some(true)).await;
+    let f = &p.files[0];
+    assert!(p.staged);
+    assert_eq!(
+        (f.url.as_str(), f.name.as_str(), f.status),
+        (good, "b.bin", FileStatus::Queued)
+    );
 }
 
 #[tokio::test]

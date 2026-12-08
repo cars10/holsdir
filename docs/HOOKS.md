@@ -17,7 +17,7 @@ A hook that runs longer than the hook timeout (default 600 s, 1–86400) is kill
 | `extraction_failed` | an archive set failed to extract | `HOLSDIR_ARCHIVE`, `HOLSDIR_REASON` (`password` if no known password works) |
 | `package_finished` | downloaded, extracted, moved to its final directory | |
 | `package_organized` | moved into the media library | `HOLSDIR_TARGETS` (one path per line) |
-| `package_failed` | finished with problems | `HOLSDIR_REASON` |
+| `package_failed` | a package needs you: files are missing, an extraction failed, or organizing failed | `HOLSDIR_REASON` |
 | `queue_empty` | nothing left to download | |
 | `*` | every event | |
 

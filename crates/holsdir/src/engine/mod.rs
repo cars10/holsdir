@@ -756,7 +756,10 @@ impl Engine {
 
     /// Queues paused and failed files again (failed ones start with a fresh retry budget).
     pub async fn resume_package(&self, id: &str) -> Result<(), EngineError> {
-        self.package(id).await?;
+        // Finished without some files: those stay behind.
+        if self.package(id).await?.finished_at.is_some() {
+            return Err(EngineError::Invalid("package is finished already".into()));
+        }
         let from = [FileStatus::Paused, FileStatus::Failed];
         let files =
             db::transition_package_files(&self.inner.db, id, &from, FileStatus::Queued).await?;
@@ -833,7 +836,7 @@ impl Engine {
         let new = extract::register(&self.inner, &p, true).await;
         if retried == 0 && new == 0 {
             return Err(EngineError::Invalid(
-                "nothing to extract: no archives, still downloading, or extracted already".into(),
+                "nothing to extract: no archives, a part is missing, or extracted already".into(),
             ));
         }
         let with = if password.is_some() {
@@ -853,11 +856,16 @@ impl Engine {
         Ok(())
     }
 
-    /// Finishes a package whose extraction failed, leaving its files as they are.
+    /// Finishes a package despite missing files or failed extractions, with what is there.
     pub async fn finish_package(&self, id: &str) -> Result<(), EngineError> {
         let p = self.package(id).await?;
         if p.finished_at.is_some() {
             return Err(EngineError::Invalid("package is finished already".into()));
+        }
+        if !p.files.iter().any(|f| f.status == FileStatus::Done) {
+            return Err(EngineError::Invalid(
+                "nothing was downloaded; remove the package instead".into(),
+            ));
         }
         if !package::finish(&self.inner, id, true).await {
             return Err(EngineError::Invalid(

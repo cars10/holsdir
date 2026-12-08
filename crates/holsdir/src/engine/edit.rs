@@ -132,6 +132,9 @@ impl Engine {
     /// checked.
     pub async fn recheck_links(&self, id: &str) -> Result<PackageView, EngineError> {
         let p = self.package(id).await?;
+        if p.finished_at.is_some() {
+            return Err(EngineError::Invalid("package is finished already".into()));
+        }
         let files: Vec<_> = p
             .files
             .iter()

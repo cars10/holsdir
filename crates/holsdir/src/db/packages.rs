@@ -290,11 +290,13 @@ pub async fn set_file_check(
             online = COALESCE(?, online),
             status = CASE WHEN ? = 0 AND status = 'queued' THEN 'offline'
                           WHEN ? = 1 AND status = 'offline' THEN 'queued'
-                          ELSE status END
+                          ELSE status END,
+            error = CASE WHEN ? = 1 AND status = 'offline' THEN NULL ELSE error END
          WHERE id = ?",
     )
     .bind(name)
     .bind(size)
+    .bind(online)
     .bind(online)
     .bind(online)
     .bind(online)
@@ -527,11 +529,11 @@ pub async fn next_retry_at(db: &SqlitePool) -> sqlx::Result<Option<i64>> {
         .await
 }
 
-/// Files that gave up or wait for a retry, in confirmed packages.
+/// Files that gave up or wait for a retry, in confirmed packages that aren't finished.
 pub async fn failed_or_waiting_files(db: &SqlitePool) -> sqlx::Result<Vec<FileView>> {
     sqlx::query_as(
         "SELECT f.* FROM files f JOIN packages p ON p.id = f.package_id
-         WHERE p.staged = 0 AND f.status IN ('failed', 'waiting')",
+         WHERE p.staged = 0 AND p.finished_at IS NULL AND f.status IN ('failed', 'waiting')",
     )
     .fetch_all(db)
     .await
@@ -646,6 +648,18 @@ pub async fn reset_file(db: &SqlitePool, id: &str, status: FileStatus) -> sqlx::
     .execute(&mut *tx)
     .await?;
     tx.commit().await
+}
+
+/// Points a file at another URL and queues it from zero bytes. The name stays until the new
+/// server gives one: it may belong to an archive set.
+pub async fn replace_link(db: &SqlitePool, id: &str, hoster: &str, url: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE files SET url = ?, hoster = ?, size = NULL, online = NULL WHERE id = ?")
+        .bind(url)
+        .bind(hoster)
+        .bind(id)
+        .execute(db)
+        .await?;
+    reset_file(db, id, FileStatus::Queued).await
 }
 
 /// Moves the package's files from one of `from` to `to`. Returns affected file ids.

@@ -19,6 +19,8 @@ use crate::engine::{Cmd, Inner, guard, hooks, http, human, links, package, route
 
 /// Running transfers persist their chunk map this often.
 const PERSIST_EVERY: Duration = Duration::from_secs(3);
+/// Fresh downloads of a file that arrives broken; after that the upload itself is bad.
+const CORRUPT_RETRIES: i64 = 2;
 
 struct Running {
     /// Tells this transfer's result from that of an earlier one of the same file.
@@ -50,6 +52,8 @@ pub(crate) struct Scheduler {
     busy: bool,
     running: HashMap<String, Running>,
     runs: u64,
+    /// Times a file arrived broken. Apart from `retries`, which network trouble uses up too.
+    corrupt: HashMap<String, i64>,
     done_tx: mpsc::UnboundedSender<Done>,
     done_rx: mpsc::UnboundedReceiver<Done>,
     last_tick: Instant,
@@ -63,6 +67,7 @@ impl Scheduler {
             e,
             running: HashMap::new(),
             runs: 0,
+            corrupt: HashMap::new(),
             started: HashSet::new(),
             busy: false,
             done_tx,
@@ -76,7 +81,7 @@ impl Scheduler {
         let mut tick = self.ticker();
         loop {
             let retry_in = self.next_retry().await;
-            let mut fill = false;
+            let fill;
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
                     Some(Cmd::Wake) => fill = true,
@@ -116,7 +121,12 @@ impl Scheduler {
                     self.finished(done).await;
                     fill = true;
                 }
-                _ = tick.tick() => self.tick().await,
+                _ = tick.tick() => {
+                    self.tick().await;
+                    // A tick restarts the sleep below, which would never end: at its minimum
+                    // a retry is due now.
+                    fill = retry_in <= Duration::from_secs(1);
+                }
                 _ = tokio::time::sleep(retry_in) => fill = true,
             }
             if fill && let Err(e) = self.fill().await {
@@ -302,6 +312,7 @@ impl Scheduler {
         let mut settled: Option<(String, bool)> = None;
         let res = match done.result {
             Ok((name, size)) => {
+                self.corrupt.remove(&file.id);
                 let took = (running.started.elapsed(), running.transfer.session_bytes());
                 return self.complete(&file.id, &name, size, Some(took)).await;
             }
@@ -349,14 +360,38 @@ impl Scheduler {
                 let at = crate::db::now() + wait;
                 db::set_waiting(db, &file.id, retries, at, &format!("network: {msg}")).await
             }
-            Err(DlError::Temporary(msg)) => self.retry(&file, retries, &msg, &mut settled).await,
-            // Not `retries`: the attempt moved bytes, but a file that keeps arriving broken
-            // must run out of retries. Its file is gone, so is its progress.
+            // Not `retries`: without range support an attempt moves bytes every time, and would
+            // download until the disk is full again every few seconds.
+            Err(DlError::Disk(msg)) => {
+                let retries = file.retries + 1;
+                let wait = backoff_secs(retries);
+                let dir = self.e.download_dir();
+                let msg = format!("can't write to {}: {msg}", dir.display());
+                let log = format!(
+                    "{}: {msg}; trying again in {}",
+                    file.name,
+                    human::duration(Duration::from_secs(wait as u64))
+                );
+                self.e
+                    .log(Some(&file.package_id), LogLevel::Error, &log)
+                    .await;
+                db::set_waiting(db, &file.id, retries, crate::db::now() + wait, &msg).await
+            }
+            Err(DlError::Temporary(msg)) => {
+                let max = self.e.settings().max_retries as i64;
+                self.retry(&file, retries, max, &msg, &mut settled).await
+            }
+            // Its file is gone, so is its progress.
             Err(DlError::Corrupt(msg)) => match db::clear_progress(db, &file.id).await {
                 Ok(()) => {
-                    let msg = format!("{msg}, downloading it again");
-                    self.retry(&file, file.retries + 1, &msg, &mut settled)
-                        .await
+                    let times = self.corrupt.entry(file.id.clone()).or_default();
+                    *times += 1;
+                    let times = *times;
+                    let max = CORRUPT_RETRIES.min(self.e.settings().max_retries as i64);
+                    if times > max {
+                        self.corrupt.remove(&file.id);
+                    }
+                    self.retry(&file, times, max, &msg, &mut settled).await
                 }
                 Err(e) => Err(e),
             },
@@ -406,15 +441,15 @@ impl Scheduler {
         }
     }
 
-    /// Waits and tries again, or gives up once `max_retries` is used up.
+    /// Waits and tries again, or gives up after `max` retries.
     async fn retry(
         &self,
         file: &FileView,
         retries: i64,
+        max: i64,
         msg: &str,
         settled: &mut Option<(String, bool)>,
     ) -> sqlx::Result<()> {
-        let max = self.e.settings().max_retries as i64;
         if retries > max {
             *settled = Some((file.name.clone(), false));
             return self
@@ -581,6 +616,9 @@ impl Scheduler {
         self.discard(&p, &dirs).await;
         // Starting over: `download_started` fires again.
         self.started.remove(id);
+        for f in &p.files {
+            self.corrupt.remove(&f.id);
+        }
         let mut msg = "redownloading from scratch".to_string();
         if !dirs.is_empty() {
             msg.push_str(&format!("; deleting {}", list_dirs(&dirs)));
@@ -609,9 +647,22 @@ impl Scheduler {
         let file = db::get_file(&self.e.db, id)
             .await?
             .ok_or(EngineError::NotFound)?;
+        // Before anything of it is stopped or deleted.
+        if matches!(action, links::LinkAction::Replace { .. })
+            && !matches!(
+                file.status,
+                FileStatus::Offline | FileStatus::Failed | FileStatus::Queued
+            )
+        {
+            return Err(EngineError::Invalid(
+                "only links that are queued, offline or failed can be replaced".into(),
+            ));
+        }
         if matches!(
             action,
-            links::LinkAction::Redownload | links::LinkAction::Remove
+            links::LinkAction::Redownload
+                | links::LinkAction::Remove
+                | links::LinkAction::Replace { .. }
         ) {
             links::release_sets(&self.e, &file).await?;
         }
@@ -628,12 +679,16 @@ impl Scheduler {
         let file = db::get_file(&self.e.db, id)
             .await?
             .ok_or(EngineError::NotFound)?;
-        links::apply(&self.e, &file, action).await?;
-        let done = match action {
-            links::LinkAction::Pause => "paused",
-            links::LinkAction::Resume => "resumed",
-            links::LinkAction::Redownload => "downloading again from scratch",
-            links::LinkAction::Remove => "link removed",
+        links::apply(&self.e, &file, &action).await?;
+        if !matches!(action, links::LinkAction::Pause) {
+            self.corrupt.remove(id);
+        }
+        let done = match &action {
+            links::LinkAction::Pause => "paused".into(),
+            links::LinkAction::Resume => "resumed".into(),
+            links::LinkAction::Redownload => "downloading again from scratch".into(),
+            links::LinkAction::Remove => "link removed".into(),
+            links::LinkAction::Replace { url, .. } => format!("link replaced with {url}"),
         };
         let msg = format!("{}: {done}", file.name);
         self.e
@@ -738,6 +793,11 @@ async fn download(
             .or(link.name.as_ref())
             .unwrap_or(&file.name),
     );
+    if probe.page && !http::may_be_page(&name) {
+        return Err(DlError::Temporary(
+            "the server sent a web page instead of the file".into(),
+        ));
+    }
     // The tightest of: settings, hoster plugin, this particular link.
     let max_conns = [max_conns, resolved.limits.max_conns, link.max_conns]
         .into_iter()
@@ -789,6 +849,9 @@ async fn download(
         cancel: cancel.clone(),
     });
     let size = transfer::run(job, transfer.clone()).await?;
+    if size == 0 {
+        return Err(DlError::Temporary(http::EMPTY_FILE.into()));
+    }
     let final_name = finalize(e, file, &part, &dir, &name, &transfer, &cancel).await?;
     Ok((final_name, size))
 }

@@ -3,7 +3,7 @@
 use crate::db::packages as db;
 use crate::model::{ArchiveStatus, FileStatus, LogLevel};
 
-use crate::engine::{Inner, extract, hooks, organize};
+use crate::engine::{Inner, extract, hooks, links, organize};
 
 /// Called after a file reached done/offline/failed.
 pub(crate) async fn file_settled(e: &Inner, package_id: &str, file_name: &str, ok: bool) {
@@ -18,6 +18,18 @@ pub(crate) async fn file_settled(e: &Inner, package_id: &str, file_name: &str, o
             &[("file_name", file_name.to_string())],
         );
         extract::register_sets(e, &p).await;
+    }
+    downloads_settled(e, package_id).await;
+}
+
+/// Reports the package once none of its files is still to download, and finishes it if it's
+/// complete.
+pub(crate) async fn downloads_settled(e: &Inner, package_id: &str) {
+    let Ok(Some(p)) = db::get_package(&e.db, package_id).await else {
+        return;
+    };
+    if p.staged {
+        return;
     }
     if p.files.iter().all(|f| f.status.is_finished()) {
         if p.files.iter().any(|f| f.status == FileStatus::Done) {
@@ -40,38 +52,52 @@ pub(crate) async fn file_settled(e: &Inner, package_id: &str, file_name: &str, o
     finish_if_complete(e, package_id).await;
 }
 
-/// Finishes the package once downloads are done and every archive is extracted. A failed
-/// extraction holds it back, so broken parts can be downloaded again; `finish(.., true)`
-/// finishes it anyway.
+/// Finishes the package once every file is downloaded and every archive extracted. A missing
+/// file or a failed extraction holds it back, so it can be fixed; `finish(.., true)` finishes it
+/// anyway.
 pub(crate) async fn finish_if_complete(e: &Inner, package_id: &str) {
     finish(e, package_id, false).await;
 }
 
-/// `force`: finish despite failed or password-blocked archives. Returns whether it finished.
+/// `force`: finish despite missing files and failed or password-blocked archives. Returns whether it finished.
 pub(crate) async fn finish(e: &Inner, package_id: &str, force: bool) -> bool {
     let Ok(Some(p)) = db::get_package(&e.db, package_id).await else {
         return false;
     };
-    // Offline links are skipped: the package is complete once everything else is done.
-    let downloaded = p
-        .files
-        .iter()
-        .all(|f| matches!(f.status, FileStatus::Done | FileStatus::Offline))
+    let downloaded = p.files.iter().all(|f| f.status.is_finished())
         && p.files.iter().any(|f| f.status == FileStatus::Done);
     if p.finished_at.is_some() || !downloaded || p.archives.iter().any(|a| a.status.is_active()) {
         return false;
     }
     let blocked = failed_archives(&p);
-    if !force && !blocked.is_empty() {
-        let reason = format!("extraction failed: {}", blocked.join(", "));
-        e.log(
-            Some(package_id),
-            LogLevel::Warn,
-            &format!("{reason}; waiting for a retry, a redownload or finish without extracting"),
-        )
-        .await;
+    let missing: Vec<_> = p
+        .files
+        .iter()
+        .filter(|f| f.status != FileStatus::Done)
+        .collect();
+    let names: Vec<&str> = missing.iter().map(|f| f.name.as_str()).collect();
+    let names = names.join(", ");
+    if !force && !(blocked.is_empty() && missing.is_empty()) {
+        let mut reasons = Vec::new();
+        if !missing.is_empty() {
+            reasons.push(format!("files missing: {names}"));
+        }
+        if !blocked.is_empty() {
+            reasons.push(format!("extraction failed: {}", blocked.join(", ")));
+        }
+        let reason = reasons.join("; ");
+        let msg = format!("{reason}; waiting for you to fix it or finish without");
+        e.log(Some(package_id), LogLevel::Warn, &msg).await;
         hooks::fire(e, "package_failed", Some(&p), &[("reason", reason)]);
         return false;
+    }
+    // Their partial files are as big as the whole file, and of no use anymore.
+    for f in &missing {
+        links::delete_part(e, &p, f).await;
+    }
+    if !missing.is_empty() {
+        let msg = format!("finishing without {names}");
+        e.log(Some(package_id), LogLevel::Warn, &msg).await;
     }
     // The folder is in place since the download started; its name was unique then.
     let dir_name = p.dir_name.clone();
@@ -105,7 +131,7 @@ pub(crate) async fn finish(e: &Inner, package_id: &str, force: bool) -> bool {
     true
 }
 
-fn failed_archives(p: &crate::model::PackageView) -> Vec<String> {
+pub(crate) fn failed_archives(p: &crate::model::PackageView) -> Vec<String> {
     p.archives
         .iter()
         .filter(|a| {

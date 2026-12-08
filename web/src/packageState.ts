@@ -22,7 +22,7 @@ export function packageState(p: Package): PackageState {
   if (archives.some((a) => a.status === 'organizing')) return { label: 'Organizing', tone: 'violet', active: true }
   if (archives.some((a) => a.status === 'needs_password')) return { label: 'Needs password', tone: 'red', active: false }
   if (archives.some((a) => a.status === 'failed')) return { label: 'Extraction failed', tone: 'red', active: false }
-  if (archives.some((a) => a.status === 'pending') && files.every((f) => f.status === 'done' || f.status === 'offline'))
+  if (archives.some((a) => a.status === 'pending') && files.every((f) => ['done', 'offline', 'failed'].includes(f.status)))
     return { label: 'Waiting to extract', tone: 'violet', active: true }
   if (p.finished_at) {
     switch (p.organize_status) {
@@ -33,18 +33,52 @@ export function packageState(p: Package): PackageState {
         return { label: 'Organize failed', tone: 'red', active: false }
       case 'partial':
         return { label: 'Partly unsorted', tone: 'amber', active: false }
+    }
+    if (done < files.length) return { label: `Finished, ${files.length - done} missing`, tone: 'amber', active: false }
+    switch (p.organize_status) {
       case 'done':
         return { label: 'Organized', tone: 'green', active: false }
     }
     return { label: 'Finished', tone: 'green', active: false }
   }
-  if (count('downloading')) return { label: `Downloading ${done}/${files.length}`, tone: 'blue', active: true }
-  if (count('waiting')) return { label: 'Waiting', tone: 'amber', active: true }
+  if (count('waiting')) {
+    const why = files.find((f) => f.status === 'waiting' && f.error)?.error
+    return { label: why ? `Waiting: ${why}` : 'Waiting', tone: 'amber', active: true }
+  }
   if (count('queued')) return { label: 'Queued', tone: 'gray', active: true }
   if (count('paused')) return { label: 'Paused', tone: 'gray', active: false }
-  if (count('offline')) return { label: 'Offline', tone: 'red', active: false }
-  if (count('failed')) return { label: 'Failed', tone: 'red', active: false }
+  if (count('failed')) return { label: `${count('failed')} failed: ${files.find((f) => f.status === 'failed')!.error}`, tone: 'red', active: false }
+  if (count('offline')) return { label: 'Incomplete', tone: 'red', active: false }
   return { label: 'Done', tone: 'green', active: false }
+}
+
+/** Something that needs the user. Missing files are fixed in the package's link rows, the rest in
+ *  ProblemPanel. */
+export interface Problem {
+  kind: 'offline' | 'failed' | 'password' | 'extract' | 'organize'
+  title: string
+  hint?: string
+  /** What it's about, with the reason where there is one. */
+  items: { id: string; name: string; note?: string | null }[]
+}
+
+export function problems(p: Package): Problem[] {
+  if (p.staged) return []
+  const out: Problem[] = []
+  const add = (kind: Problem['kind'], items: Problem['items'], title: string, hint?: string) => items.length && out.push({ kind, title, hint, items })
+  const archives = (s: Schemas['ArchiveStatus']) => p.archives.filter((a) => a.status === s).map((a) => ({ id: a.id, name: a.first_part, note: s === 'failed' ? a.error : null }))
+  // Finished without them: decided already.
+  if (!p.finished_at) {
+    const files = (s: Schemas['FileStatus']) => p.files.filter((f) => f.status === s).map((f) => ({ id: f.id, name: f.name, note: s === 'failed' ? f.error : null }))
+    const of = (n: number) => `${n} of ${p.files.length} file${p.files.length === 1 ? '' : 's'}`
+    const [offline, failed] = [files('offline'), files('failed')]
+    add('offline', offline, `${of(offline.length)} offline`)
+    add('failed', failed, `${of(failed.length)} failed`)
+  }
+  add('password', archives('needs_password'), 'Archive needs a password', 'None of the saved passwords works.')
+  add('extract', archives('failed'), 'Extraction failed', p.finished_at ? 'Fix the cause and retry.' : 'Damaged? Open the package and redownload the broken part. Otherwise fix the cause and retry.')
+  if (p.organize_status === 'failed') add('organize', [{ id: p.id, name: p.organize_note ?? 'unknown reason' }], 'Organizing failed', 'What could not be moved is still in the package folder. Fix the cause, then organize again.')
+  return out
 }
 
 export type StepState = 'done' | 'running' | 'waiting' | 'paused' | 'warn' | 'failed' | 'skipped'
@@ -105,15 +139,6 @@ export const stepStyle: Record<StepState, { icon?: IconName; cls: string }> = {
   warn: { icon: 'alert', cls: 'bg-amber/12 text-amber' },
   failed: { icon: 'x', cls: 'bg-red/12 text-red' },
   skipped: { cls: 'text-faint ring-1 ring-line-2 ring-inset' },
-}
-
-export const toneClass: Record<Tone, string> = {
-  green: 'text-green bg-green/12',
-  blue: 'text-blue bg-blue/12',
-  amber: 'text-amber bg-amber/12',
-  red: 'text-red bg-red/12',
-  violet: 'text-violet bg-violet/12',
-  gray: 'text-muted bg-panel-2 ring-1 ring-line ring-inset',
 }
 
 export const barClass: Record<Tone, string> = {
