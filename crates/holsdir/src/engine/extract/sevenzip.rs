@@ -17,6 +17,9 @@ use tokio::process::Command;
 /// Used where "no password" is meant: an empty `-p` would make 7-Zip prompt.
 pub const NO_PASSWORD: &str = "holsdir-no-password";
 
+/// Most a listing may take up, about 300,000 entries.
+const MAX_LISTING: u64 = 128 << 20;
+
 static PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,3})%").unwrap());
 
 #[derive(Debug, Clone)]
@@ -89,19 +92,40 @@ impl SevenZip {
 
     /// Lists entries (`l -slt`).
     pub async fn list(&self, archive: &Path, password: &str) -> Result<Vec<Entry>, Error> {
-        let out = self
+        let failed = |e| Error::Failed(format!("running 7-Zip: {e}"));
+        let mut child = self
             .cmd()
             .args(["l", "-slt", "-y", &format!("-p{password}"), "--"])
             .arg(archive)
-            .output()
-            .await
-            .map_err(|e| Error::Failed(format!("running 7-Zip: {e}")))?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let err = String::from_utf8_lossy(&out.stderr);
-        if !out.status.success() {
+            .spawn()
+            .map_err(failed)?;
+        let mut stdout = child.stdout.take().expect("piped").take(MAX_LISTING);
+        let mut stderr = child.stderr.take().expect("piped");
+        let err_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf).await;
+            buf
+        });
+        let mut out = Vec::new();
+        stdout.read_to_end(&mut out).await.map_err(failed)?;
+        if out.len() as u64 == MAX_LISTING {
+            // Dropping the child kills it.
+            return Err(Error::Failed("too many files in the archive".into()));
+        }
+        let status = child.wait().await.map_err(failed)?;
+        let text = String::from_utf8_lossy(&out);
+        if !status.success() {
+            let err = err_task.await.unwrap_or_default();
+            let err = String::from_utf8_lossy(&err);
             return Err(classify_failure(&format!("{text}\n{err}")));
         }
-        Ok(parse_listing(&text))
+        let mut entries = parse_listing(&text);
+        // bz2 and xz don't store the name of what they hold.
+        for e in entries.iter_mut().filter(|e| e.path.is_empty()) {
+            e.path = unpacked_name(archive).unwrap_or_default();
+        }
+        entries.retain(|e| !e.path.is_empty());
+        Ok(entries)
     }
 
     /// Tests one entry with the password; cheap way to check a password.
@@ -126,7 +150,9 @@ impl SevenZip {
     }
 
     /// Extracts into `out_dir`, renaming instead of overwriting existing files.
-    /// `threads`: 0 = 7-Zip's default (all cores).
+    /// `threads`: 0 = 7-Zip's default (all cores). Stopped once it wrote more than `max_bytes`
+    /// or the disk has less than `min_free` bytes left: the sizes an archive lists can be wrong.
+    #[allow(clippy::too_many_arguments)]
     pub async fn extract(
         &self,
         archive: &Path,
@@ -134,6 +160,8 @@ impl SevenZip {
         out_dir: &Path,
         threads: u32,
         priority: Priority,
+        max_bytes: u64,
+        min_free: u64,
         mut progress: impl FnMut(u8),
     ) -> Result<(), Error> {
         let mut cmd = self.cmd_with_priority(priority);
@@ -165,7 +193,19 @@ impl SevenZip {
         let mut buf = [0u8; 4096];
         let mut last = (0u8, Instant::now() - Duration::from_secs(1));
         let mut tail = String::new();
-        while let Ok(n) = stdout.read(&mut buf).await {
+        let mut watch = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            let n = tokio::select! {
+                n = stdout.read(&mut buf) => n.unwrap_or(0),
+                _ = watch.tick() => {
+                    if let Some(why) = over_limit(child.id(), out_dir, max_bytes, min_free) {
+                        // Waits until it's gone, so the caller can clean up behind it.
+                        let _ = child.kill().await;
+                        return Err(Error::Failed(why));
+                    }
+                    continue;
+                }
+            };
             if n == 0 {
                 break;
             }
@@ -195,6 +235,54 @@ impl SevenZip {
         } else {
             Err(classify_failure(&err))
         }
+    }
+}
+
+/// Why the running extraction has to stop, if it has to.
+fn over_limit(pid: Option<u32>, out_dir: &Path, max_bytes: u64, min_free: u64) -> Option<String> {
+    if free_space(out_dir).is_some_and(|free| free < min_free) {
+        return Some(format!(
+            "stopped: less than {} left on the disk",
+            size(min_free)
+        ));
+    }
+    let io = std::fs::read_to_string(format!("/proc/{}/io", pid?)).ok()?;
+    (written(&io)? > max_bytes).then(|| {
+        format!(
+            "stopped after unpacking {}: looks like an archive bomb",
+            size(max_bytes)
+        )
+    })
+}
+
+/// Bytes written so far, from `/proc/<pid>/io`.
+fn written(io: &str) -> Option<u64> {
+    io.lines()
+        .find_map(|l| l.strip_prefix("wchar: "))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// None where it isn't known; some network and FUSE file systems report a size of 0.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    let s = rustix::fs::statvfs(dir).ok()?;
+    (s.f_blocks > 0).then_some(s.f_bavail * s.f_frsize)
+}
+
+/// For messages: "12.3 GB", counted in 1024s like the web UI.
+pub fn size(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+}
+
+/// What 7-Zip names the content of a compressed tar that doesn't store a name.
+fn unpacked_name(archive: &Path) -> Option<String> {
+    let name = archive.file_name()?.to_str()?;
+    let (stem, ext) = name.rsplit_once('.')?;
+    match ext.to_ascii_lowercase().as_str() {
+        "gz" | "bz2" | "xz" | "zst" => Some(stem.to_string()),
+        "tgz" | "tbz" | "tbz2" | "txz" => Some(format!("{stem}.tar")),
+        _ => None,
     }
 }
 
@@ -231,7 +319,8 @@ fn classify_failure(text: &str) -> Error {
     })
 }
 
-/// Parses `7z l -slt` output: blocks of `Key = Value` lines after the `----------` line.
+/// Parses `7z l -slt` output: blocks of `Key = Value` lines after the `----------` line. The
+/// path is empty for formats that don't store one.
 pub fn parse_listing(text: &str) -> Vec<Entry> {
     let Some((_, body)) = text.split_once("\n----------") else {
         return Vec::new();
@@ -239,7 +328,7 @@ pub fn parse_listing(text: &str) -> Vec<Entry> {
     body.split("\n\n")
         .filter_map(|block| {
             let mut e = Entry::default();
-            let mut has_path = false;
+            let mut is_entry = false;
             for line in block.lines() {
                 let Some((k, v)) = line.split_once(" = ") else {
                     continue;
@@ -247,9 +336,12 @@ pub fn parse_listing(text: &str) -> Vec<Entry> {
                 match k.trim() {
                     "Path" => {
                         e.path = v.to_string();
-                        has_path = true;
+                        is_entry = true;
                     }
-                    "Size" => e.size = v.trim().parse().unwrap_or(0),
+                    "Size" => {
+                        e.size = v.trim().parse().unwrap_or(0);
+                        is_entry = true;
+                    }
                     "Folder" => e.is_dir = v.trim() == "+",
                     "Attributes" => e.is_dir |= v.starts_with('D'),
                     "Encrypted" => e.encrypted = v.trim() == "+",
@@ -259,7 +351,7 @@ pub fn parse_listing(text: &str) -> Vec<Entry> {
                     _ => {}
                 }
             }
-            has_path.then_some(e)
+            is_entry.then_some(e)
         })
         .collect()
 }
@@ -349,6 +441,36 @@ Encrypted = -
         assert_eq!(e[2].link.as_deref(), Some("../../etc"));
         assert_eq!(unsafe_entry(&e).unwrap().path, "sub/link");
         assert!(unsafe_entry(&e[..2]).is_none());
+    }
+
+    #[test]
+    fn compressed_tars_without_a_name() {
+        // As 7-Zip lists a .tar.xz and a .tar.bz2.
+        let e = parse_listing("x\n----------\nSize = 1000000\nPacked Size = 272\n\n");
+        assert_eq!((e.len(), e[0].path.as_str(), e[0].size), (1, "", 1000000));
+        let e = parse_listing("x\n----------\nSize = \nPacked Size = \n\n");
+        assert_eq!((e.len(), e[0].size), (1, 0));
+        let name = |a: &str| unpacked_name(Path::new(a));
+        assert_eq!(name("/d/a.tar.xz").as_deref(), Some("a.tar"));
+        assert_eq!(name("/d/a.TBZ2").as_deref(), Some("a.tar"));
+        assert_eq!(name("/d/a.7z"), None);
+    }
+
+    #[test]
+    fn stops_when_the_disk_fills_up() {
+        let dir = std::env::temp_dir();
+        let why = over_limit(None, &dir, u64::MAX, u64::MAX).unwrap();
+        assert!(why.contains("left on the disk"), "{why}");
+        assert_eq!(over_limit(None, &dir, u64::MAX, 0), None);
+    }
+
+    #[test]
+    fn written_bytes() {
+        assert_eq!(
+            written("rchar: 5\nwchar: 1999471088\nsyscr: 36"),
+            Some(1999471088)
+        );
+        assert_eq!(written(""), None);
     }
 
     #[test]

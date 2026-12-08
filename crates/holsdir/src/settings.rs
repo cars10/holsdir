@@ -53,6 +53,9 @@ pub struct Settings {
     /// Threads per extraction, 0 = all cores. Only 7z (LZMA2) uses more than one; 7-Zip
     /// decodes RAR and zip on one core whatever this says.
     pub extract_threads: u32,
+    /// Bytes extracting leaves free on the disk; an extraction that would use them is refused or
+    /// stopped.
+    pub extract_min_free: u64,
     /// CPU and disk priority of 7-Zip.
     pub extract_priority: Priority,
     /// Shell commands run on events (see examples/hooks).
@@ -154,6 +157,7 @@ impl Default for Settings {
             extract_max_depth: 5,
             max_parallel_extractions: 1,
             extract_threads: 0,
+            extract_min_free: 2 << 30,
             extract_priority: Priority::Normal,
             hooks: Vec::new(),
             hook_timeout_secs: 600,

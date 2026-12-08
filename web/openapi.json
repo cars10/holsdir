@@ -3459,6 +3459,13 @@
             "default": 5,
             "minimum": 0
           },
+          "extract_min_free": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes extracting leaves free on the disk; an extraction that would use them is refused or\nstopped.",
+            "default": 2147483648,
+            "minimum": 0
+          },
           "extract_priority": {
             "$ref": "#/components/schemas/Priority",
             "description": "CPU and disk priority of 7-Zip.",
@@ -3646,6 +3653,15 @@
               "null"
             ],
             "format": "int32",
+            "minimum": 0
+          },
+          "extract_min_free": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes.",
             "minimum": 0
           },
           "extract_priority": {

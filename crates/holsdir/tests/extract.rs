@@ -21,6 +21,10 @@ struct Env {
 
 impl Env {
     async fn new(name: &str) -> Option<Self> {
+        Self::with(name, |_| {}).await
+    }
+
+    async fn with(name: &str, adjust: impl FnOnce(&mut EngineConfig)) -> Option<Self> {
         let Some(tool) = SevenZip::find() else {
             eprintln!("skipping: 7-Zip not found");
             return None;
@@ -62,6 +66,7 @@ impl Env {
         // No real metadata lookups from tests.
         cfg.tvmaze_url = "http://127.0.0.1:9".into();
         cfg.tmdb_url = "http://127.0.0.1:9".into();
+        adjust(&mut cfg);
         let engine = Engine::start(db, Bus::new(), cfg).await.unwrap();
         let hook_log = dir.join("hooks.log");
         let settings = Settings {
@@ -264,6 +269,85 @@ async fn multivolume_password_nested_cleanup_and_hooks() {
             .any(|l| l.message.starts_with("extracted Show.7z.001")),
         "{log:?}"
     );
+}
+
+#[tokio::test]
+async fn archive_bombs_are_stopped() {
+    let allow = |n: u64| move |cfg: &mut EngineConfig| cfg.extract_always_allowed = n;
+    let Some(env) = Env::with("bomb", allow(64 << 20)).await else {
+        return;
+    };
+    // Says how big it is: refused up front.
+    env.write_src("zeros.bin", &vec![0; 100 << 20]);
+    env.sevenzip(&["a", "honest.7z", "zeros.bin"]);
+    // Small enough outside, too big with the archive inside.
+    env.write_src("half.bin", &vec![0; 40 << 20]);
+    env.sevenzip(&["a", "inner.7z", "half.bin"]);
+    env.sevenzip(&["a", "nested.7z", "inner.7z", "half.bin"]);
+    // bzip2 doesn't say: 7-Zip is stopped while it writes. 3 GB of zeros.
+    let src = env.dir.join("src");
+    std::fs::File::create(src.join("liar.tar"))
+        .and_then(|f| f.set_len(3 << 30))
+        .unwrap();
+    env.sevenzip(&["a", "-mx1", "liar.tar.bz2", "liar.tar"]);
+
+    for (archive, left) in [
+        ("honest.7z", vec![".holsdir", "honest.7z"]),
+        ("nested.7z", vec![".holsdir", "half.bin", "inner.7z"]),
+        ("liar.tar.bz2", vec![".holsdir", "liar.tar.bz2"]),
+    ] {
+        let p = env.add(env.publish(&[archive]), archive).await;
+        let p = env.wait(&p.id, archive, settled).await;
+        let failed = p.archives.last().unwrap();
+        assert_eq!(failed.status, ArchiveStatus::Failed, "{archive}");
+        let error = failed.error.as_deref().unwrap();
+        assert!(error.contains("archive bomb"), "{archive}: {error}");
+        assert_eq!(
+            files_in(&env.served(archive)),
+            left,
+            "what it wrote is gone"
+        );
+    }
+}
+
+#[tokio::test]
+async fn keeps_the_configured_space_free() {
+    let Some(env) = Env::new("minfree").await else {
+        return;
+    };
+    let set = async |extract_min_free| {
+        let settings = Settings {
+            extract_min_free,
+            ..env.engine.settings()
+        };
+        env.engine.update_settings(settings).await.unwrap();
+    };
+    set(1 << 60).await;
+    env.write_src("doc.txt", b"hello");
+    env.sevenzip(&["a", "doc.7z", "doc.txt"]);
+    let p = env.add(env.publish(&["doc.7z"]), "Doc").await;
+    let p = env.wait(&p.id, "refused", settled).await;
+    let error = p.archives[0].error.as_deref().unwrap();
+    assert!(error.contains("not enough disk space"), "{error}");
+
+    set(0).await;
+    env.engine.retry_extraction(&p.id, None).await.unwrap();
+    env.wait(&p.id, "retry", |p| p.finished_at.is_some()).await;
+    assert_eq!(files_in(&env.served("Doc")), [".holsdir", "doc.txt"]);
+}
+
+#[tokio::test]
+async fn compressed_tar_is_unpacked_fully() {
+    let Some(env) = Env::new("tarxz").await else {
+        return;
+    };
+    env.write_src("doc.txt", b"hello");
+    env.sevenzip(&["a", "docs.tar", "doc.txt"]);
+    env.sevenzip(&["a", "docs.tar.xz", "docs.tar"]);
+    let p = env.add(env.publish(&["docs.tar.xz"]), "Docs").await;
+    env.wait(&p.id, "both layers", |p| p.finished_at.is_some())
+        .await;
+    assert_eq!(files_in(&env.served("Docs")), [".holsdir", "doc.txt"]);
 }
 
 #[tokio::test]

@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { useBusy } from '../busy'
 import { api, errorMessage, type Schemas } from '../api/client'
+import { bytes } from '../format'
 import Switch from './Switch.vue'
 import FolderStatus from './FolderStatus.vue'
 
@@ -28,10 +29,10 @@ const save = () =>
   run('save', async () => {
     if (!form.value) return
     error.value = null
-    const { extract, extract_cleanup, extract_max_depth, max_parallel_extractions, extract_threads, extract_priority } = form.value
+    const { extract, extract_cleanup, extract_max_depth, max_parallel_extractions, extract_threads, extract_min_free, extract_priority } = form.value
     const extract_dir = form.value.extract_dir?.trim() || null
     const [s, p] = await Promise.all([
-      api.PATCH('/api/v1/settings', { body: { extract, extract_dir, extract_cleanup, extract_max_depth, max_parallel_extractions, extract_threads, extract_priority } }),
+      api.PATCH('/api/v1/settings', { body: { extract, extract_dir, extract_cleanup, extract_max_depth, max_parallel_extractions, extract_threads, extract_min_free, extract_priority } }),
       api.PUT('/api/v1/passwords', { body: passwords.value.split('\n') }),
     ])
     if (s.error || p.error) {
@@ -98,6 +99,11 @@ const priorityHint = {
             <label class="label" for="threads">Threads per extraction</label>
             <input id="threads" v-model.number="form.extract_threads" type="number" min="0" max="64" class="input num" required />
             <div class="hint">0 = all cores, RAR and zip use one</div>
+          </div>
+          <div>
+            <label class="label" for="min-free">Keep disk space free (bytes)</label>
+            <input id="min-free" v-model.number="form.extract_min_free" type="number" min="0" :max="Number.MAX_SAFE_INTEGER" class="input num" required />
+            <div class="hint">= {{ bytes(form.extract_min_free || 0) }}. Extracting stops before using it</div>
           </div>
           <div>
             <label class="label" for="prio">Priority</label>

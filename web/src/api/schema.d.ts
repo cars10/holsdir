@@ -1213,6 +1213,13 @@ export interface components {
              */
             extract_max_depth: number;
             /**
+             * Format: int64
+             * @description Bytes extracting leaves free on the disk; an extraction that would use them is refused or
+             *     stopped.
+             * @default 2147483648
+             */
+            extract_min_free: number;
+            /**
              * @description CPU and disk priority of 7-Zip.
              * @default normal
              */
@@ -1332,6 +1339,11 @@ export interface components {
             extract_dir?: string | null;
             /** Format: int32 */
             extract_max_depth?: number | null;
+            /**
+             * Format: int64
+             * @description Bytes.
+             */
+            extract_min_free?: number | null;
             extract_priority?: components["schemas"]["Priority"] | null;
             /**
              * Format: int32

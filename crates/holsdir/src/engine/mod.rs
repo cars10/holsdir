@@ -85,6 +85,8 @@ pub struct EngineConfig {
     pub dlc_service: String,
     /// 7-Zip for extraction; `None` disables extraction.
     pub sevenzip: Option<extract::sevenzip::SevenZip>,
+    /// Bytes a package may always unpack to (see `extract::allowance`); overridable for tests.
+    pub extract_always_allowed: u64,
     /// MediaInfo for quality tags when organizing; `None` = tags from the release name only.
     pub mediainfo: Option<organize::probe::Probe>,
     /// Metadata services; overridable for tests.
@@ -100,6 +102,7 @@ impl EngineConfig {
             vault,
             dlc_service: holsdir_hosters::dlc::SERVICE_URL.into(),
             sevenzip: extract::sevenzip::SevenZip::find(),
+            extract_always_allowed: extract::ALWAYS_ALLOWED,
             mediainfo: organize::probe::Probe::find(),
             tvmaze_url: organize::lookup::TVMAZE_URL.into(),
             tmdb_url: organize::lookup::TMDB_URL.into(),
@@ -160,6 +163,7 @@ pub(crate) struct Inner {
     hoster_buckets: Mutex<HashMap<String, Arc<Bucket>>>,
     router: router::RouterState,
     sevenzip: Option<extract::sevenzip::SevenZip>,
+    extract_always_allowed: u64,
     extract: extract::ExtractState,
     mediainfo: Option<organize::probe::Probe>,
     tvmaze_url: String,
@@ -479,6 +483,7 @@ impl Engine {
             hoster_buckets: Mutex::default(),
             router: router::RouterState::default(),
             sevenzip: cfg.sevenzip,
+            extract_always_allowed: cfg.extract_always_allowed,
             extract: extract::ExtractState::default(),
             mediainfo: cfg.mediainfo,
             tvmaze_url: cfg.tvmaze_url,

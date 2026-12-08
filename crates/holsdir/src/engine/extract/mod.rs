@@ -20,6 +20,33 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::{Inner, guard, hooks, human, package};
 
+/// Archive bombs: a package may unpack to this many times its download size, over all its
+/// archives and the ones inside them. Videos barely compress, disk images can reach 20 times.
+const MAX_RATIO: u64 = 50;
+/// Small packages may unpack to this much whatever the ratio.
+pub(crate) const ALWAYS_ALLOWED: u64 = 10 << 30;
+/// Files a package may unpack to.
+const MAX_FILES: u64 = 200_000;
+
+/// What package `p` may still unpack, without what the set `id` itself unpacked before:
+/// (bytes, files).
+// shortcut: sets of one package extracting at the same time don't see each other's use, so it can
+// go over by up to max_parallel_extractions times; reserve the bytes up front if that matters.
+fn allowance(p: &PackageView, id: &str, always_allowed: u64) -> (u64, u64) {
+    let sum = |v: &mut dyn Iterator<Item = Option<i64>>| {
+        v.flatten()
+            .fold(0u64, |n, x| n.saturating_add(x.max(0) as u64))
+    };
+    let done = p.files.iter().filter(|f| f.status == FileStatus::Done);
+    let downloaded = sum(&mut done.map(|f| f.size));
+    let others = || p.archives.iter().filter(|a| a.id != id);
+    let bytes = downloaded.saturating_mul(MAX_RATIO).max(always_allowed);
+    (
+        bytes.saturating_sub(sum(&mut others().map(|a| a.extracted_bytes))),
+        MAX_FILES.saturating_sub(sum(&mut others().map(|a| a.extracted_files))),
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct ExtractState {
     pub notify: Arc<Notify>,
@@ -169,6 +196,7 @@ async fn schedule(e: &Arc<Inner>) {
 enum Outcome {
     Done {
         entries: Vec<Entry>,
+        bytes: u64,
         password: Option<String>,
     },
     NeedsPassword,
@@ -226,7 +254,11 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
     };
 
     match outcome {
-        Outcome::Done { entries, password } => {
+        Outcome::Done {
+            entries,
+            bytes,
+            password,
+        } => {
             // Cleanup and moving into the library can take minutes (a copy across drives).
             let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Organizing, None).await;
             emit(e, &set.id).await;
@@ -234,13 +266,12 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
                 let _ = archives::password_used(&e.db, pw).await;
             }
             let files = entries.iter().filter(|x| !x.is_dir);
-            let bytes: i64 = files.clone().map(|x| x.size as i64).sum();
             let file_count = files.count();
             let _ = archives::set_extracted(
                 &e.db,
                 &set.id,
                 &out.display().to_string(),
-                bytes,
+                bytes as i64,
                 file_count as i64,
             )
             .await;
@@ -271,7 +302,7 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
                     "extracted {}: {} file(s), {} in {}{note}",
                     set.first_part,
                     file_count,
-                    human::bytes(bytes as u64),
+                    human::bytes(bytes),
                     human::duration(took),
                 ),
             )
@@ -402,6 +433,34 @@ async fn extract(
         return Outcome::Failed(format!("refusing archive with unsafe path: {}", bad.path));
     }
 
+    // The sizes listed can be wrong, so 7-Zip is also watched while it runs.
+    let (max_bytes, max_files) = allowance(p, &set.id, e.extract_always_allowed);
+    let listed = entries
+        .iter()
+        .filter(|x| !x.is_dir)
+        .fold(0u64, |n, x| n.saturating_add(x.size));
+    // Folders count too: each is something to create.
+    if entries.len() as u64 > max_files {
+        return Outcome::Failed(format!("too many files in the archive ({})", entries.len()));
+    }
+    if listed > max_bytes {
+        return Outcome::Failed(format!(
+            "would unpack to {}, far more than was downloaded: looks like an archive bomb",
+            sevenzip::size(listed)
+        ));
+    }
+    let min_free = e.settings().extract_min_free;
+    if let Some(free) = sevenzip::free_space(out)
+        && listed.saturating_add(min_free) > free
+    {
+        return Outcome::Failed(format!(
+            "not enough disk space: unpacks to {}, {} free, {} must stay free",
+            sevenzip::size(listed),
+            sevenzip::size(free),
+            sevenzip::size(min_free)
+        ));
+    }
+
     let (bus, set_id, pkg_id) = (e.bus.clone(), set.id.clone(), p.id.clone());
     let progress = |percent: u8| {
         e.extract
@@ -432,6 +491,8 @@ async fn extract(
             out,
             e.settings().extract_threads,
             e.settings().extract_priority,
+            max_bytes,
+            min_free,
             progress,
         )
         .await;
@@ -443,7 +504,19 @@ async fn extract(
         }
     }
     match res {
-        Ok(()) => Outcome::Done { entries, password },
+        Ok(()) => {
+            // Counted against the package's allowance, so not just what the archive claims.
+            let on_disk = fresh
+                .iter()
+                .filter_map(|f| std::fs::symlink_metadata(f).ok())
+                .map(|m| m.len())
+                .sum();
+            Outcome::Done {
+                entries,
+                bytes: listed.max(on_disk),
+                password,
+            }
+        }
         Err(Error::WrongPassword) => Outcome::NeedsPassword,
         Err(Error::Failed(msg)) => Outcome::Failed(msg),
     }

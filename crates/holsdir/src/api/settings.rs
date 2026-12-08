@@ -61,6 +61,8 @@ pub struct SettingsPatch {
     max_parallel_extractions: Option<u32>,
     /// 0 = all cores.
     extract_threads: Option<u32>,
+    /// Bytes.
+    extract_min_free: Option<u64>,
     extract_priority: Option<crate::settings::Priority>,
     hooks: Option<Vec<crate::settings::Hook>>,
     hook_timeout_secs: Option<u64>,
