@@ -1,7 +1,7 @@
 //! Hoster accounts. Secrets are stored encrypted (see `vault`).
 
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::{AssertSqlSafe, SqlitePool};
 use utoipa::ToSchema;
 
 use crate::db::now;
@@ -56,18 +56,20 @@ const COLS: &str = "id, service, login, enabled, priority, status, status_messag
                     traffic_left, checked_at, unavailable_until";
 
 pub async fn list(db: &SqlitePool) -> sqlx::Result<Vec<Account>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLS} FROM accounts ORDER BY service, priority DESC, rowid"
-    ))
+    )))
     .fetch_all(db)
     .await
 }
 
 pub async fn get(db: &SqlitePool, id: &str) -> sqlx::Result<Option<Account>> {
-    sqlx::query_as(&format!("SELECT {COLS} FROM accounts WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(db)
-        .await
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {COLS} FROM accounts WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await
 }
 
 pub async fn secret(db: &SqlitePool, id: &str) -> sqlx::Result<Option<Vec<u8>>> {

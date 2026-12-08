@@ -8,6 +8,8 @@ mod webui;
 #[derive(Parser)]
 #[command(version, about = "Fast, lightweight, self-hosted download manager")]
 struct Cli {
+    #[command(flatten)]
+    config: Config,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -26,7 +28,8 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    match Cli::parse().command.unwrap_or(Command::Serve) {
+    let cli = Cli::parse();
+    match cli.command.unwrap_or(Command::Serve) {
         Command::Openapi => {
             println!(
                 "{}",
@@ -34,14 +37,13 @@ async fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
-        Command::Serve => serve().await,
-        Command::Health => health(),
-        Command::ResetPassword => reset_password().await,
+        Command::Serve => serve(cli.config).await,
+        Command::Health => health(cli.config),
+        Command::ResetPassword => reset_password(cli.config).await,
     }
 }
 
-async fn reset_password() -> anyhow::Result<()> {
-    let config = Config::load().context("loading config")?;
+async fn reset_password(config: Config) -> anyhow::Result<()> {
     let password = read_password("New admin password: ")?;
     if read_password("Repeat it: ")? != password {
         anyhow::bail!("the passwords don't match");
@@ -91,8 +93,7 @@ fn read_password(prompt: &str) -> anyhow::Result<String> {
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
-async fn serve() -> anyhow::Result<()> {
-    let config = Config::load().context("loading config")?;
+async fn serve(config: Config) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_new(&config.log).unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
@@ -163,9 +164,8 @@ async fn spawn_clicknload(
     });
 }
 
-fn health() -> anyhow::Result<()> {
+fn health(config: Config) -> anyhow::Result<()> {
     use std::io::{Read, Write};
-    let config = Config::load().context("loading config")?;
     let port = config.bind.port();
     let mut s = std::net::TcpStream::connect_timeout(
         &([127, 0, 0, 1], port).into(),

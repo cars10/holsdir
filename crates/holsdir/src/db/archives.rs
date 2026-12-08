@@ -2,7 +2,7 @@
 
 use crate::model::{ArchiveStatus, ArchiveView};
 use crate::new_id;
-use sqlx::SqlitePool;
+use sqlx::{AssertSqlSafe, SqlitePool};
 
 use crate::db::now;
 
@@ -35,10 +35,12 @@ pub async fn create(
 }
 
 pub async fn get(db: &SqlitePool, id: &str) -> sqlx::Result<Option<ArchiveView>> {
-    sqlx::query_as(&format!("SELECT {COLS} FROM archive_sets WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(db)
-        .await
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {COLS} FROM archive_sets WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await
 }
 
 /// All parts of a set (relative paths).
@@ -53,25 +55,27 @@ pub async fn parts(db: &SqlitePool, id: &str) -> sqlx::Result<Vec<String>> {
 }
 
 pub async fn for_package(db: &SqlitePool, package_id: &str) -> sqlx::Result<Vec<ArchiveView>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLS} FROM archive_sets WHERE package_id = ? ORDER BY rowid"
-    ))
+    )))
     .bind(package_id)
     .fetch_all(db)
     .await
 }
 
 pub async fn all(db: &SqlitePool) -> sqlx::Result<Vec<ArchiveView>> {
-    sqlx::query_as(&format!("SELECT {COLS} FROM archive_sets ORDER BY rowid"))
-        .fetch_all(db)
-        .await
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {COLS} FROM archive_sets ORDER BY rowid"
+    )))
+    .fetch_all(db)
+    .await
 }
 
 /// Sets waiting for extraction, oldest first.
 pub async fn pending(db: &SqlitePool) -> sqlx::Result<Vec<ArchiveView>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {COLS} FROM archive_sets WHERE status = 'pending' ORDER BY depth, rowid"
-    ))
+    )))
     .fetch_all(db)
     .await
 }

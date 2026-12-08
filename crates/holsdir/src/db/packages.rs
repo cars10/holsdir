@@ -1,7 +1,7 @@
 //! Packages, files and persisted chunk maps.
 
 use crate::model::{FileStatus, FileView, MoveView, OrganizeStatus, PackageView};
-use sqlx::SqlitePool;
+use sqlx::{AssertSqlSafe, SqlitePool};
 
 use crate::db::now;
 use crate::new_id;
@@ -80,15 +80,16 @@ pub async fn create_package(
 
 /// All packages with their files, oldest first.
 pub async fn list_packages(db: &SqlitePool) -> sqlx::Result<Vec<PackageView>> {
-    let mut packages: Vec<PackageView> = sqlx::query_as(&format!(
+    let mut packages: Vec<PackageView> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {PACKAGE_COLS} FROM packages ORDER BY priority DESC, rowid"
-    ))
+    )))
     .fetch_all(db)
     .await?;
-    let files: Vec<FileView> =
-        sqlx::query_as(&format!("SELECT {FILE_COLS} FROM files ORDER BY rowid"))
-            .fetch_all(db)
-            .await?;
+    let files: Vec<FileView> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {FILE_COLS} FROM files ORDER BY rowid"
+    )))
+    .fetch_all(db)
+    .await?;
     let index: std::collections::HashMap<String, usize> = packages
         .iter()
         .enumerate()
@@ -104,9 +105,9 @@ pub async fn list_packages(db: &SqlitePool) -> sqlx::Result<Vec<PackageView>> {
             packages[i].archives.push(a);
         }
     }
-    let moves: Vec<MoveView> = sqlx::query_as(&format!(
+    let moves: Vec<MoveView> = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {MOVE_COLS} FROM package_moves ORDER BY rowid"
-    ))
+    )))
     .fetch_all(db)
     .await?;
     for m in moves {
@@ -119,19 +120,20 @@ pub async fn list_packages(db: &SqlitePool) -> sqlx::Result<Vec<PackageView>> {
 
 /// The package with its files.
 pub async fn get_package(db: &SqlitePool, id: &str) -> sqlx::Result<Option<PackageView>> {
-    let Some(mut p): Option<PackageView> =
-        sqlx::query_as(&format!("SELECT {PACKAGE_COLS} FROM packages WHERE id = ?"))
-            .bind(id)
-            .fetch_optional(db)
-            .await?
+    let Some(mut p): Option<PackageView> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {PACKAGE_COLS} FROM packages WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await?
     else {
         return Ok(None);
     };
     p.files = package_files(db, id).await?;
     p.archives = crate::db::archives::for_package(db, id).await?;
-    p.moves = sqlx::query_as(&format!(
+    p.moves = sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {MOVE_COLS} FROM package_moves WHERE package_id = ? ORDER BY rowid"
-    ))
+    )))
     .bind(id)
     .fetch_all(db)
     .await?;
@@ -146,19 +148,21 @@ pub async fn package_dir_name(db: &SqlitePool, id: &str) -> sqlx::Result<Option<
 }
 
 pub async fn package_files(db: &SqlitePool, package_id: &str) -> sqlx::Result<Vec<FileView>> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "SELECT {FILE_COLS} FROM files WHERE package_id = ? ORDER BY rowid"
-    ))
+    )))
     .bind(package_id)
     .fetch_all(db)
     .await
 }
 
 pub async fn get_file(db: &SqlitePool, id: &str) -> sqlx::Result<Option<FileView>> {
-    sqlx::query_as(&format!("SELECT {FILE_COLS} FROM files WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(db)
-        .await
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT {FILE_COLS} FROM files WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await
 }
 
 pub async fn delete_package(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
@@ -660,7 +664,9 @@ pub async fn transition_package_files(
          WHERE package_id = ? AND status IN ({placeholders})
          RETURNING id"
     );
-    let query = sqlx::query_scalar(&sql).bind(to).bind(package_id);
+    let query = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(to)
+        .bind(package_id);
     from.iter()
         .fold(query, |q, status| q.bind(*status))
         .fetch_all(db)

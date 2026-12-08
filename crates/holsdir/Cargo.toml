@@ -12,10 +12,8 @@ anyhow.workspace = true
 argon2.workspace = true
 crc.workspace = true
 axum.workspace = true
-bytes.workspace = true
 chacha20poly1305.workspace = true
 clap.workspace = true
-figment.workspace = true
 futures-util.workspace = true
 hex.workspace = true
 mime_guess.workspace = true
@@ -48,7 +46,7 @@ demo = ["holsdir-hosters/demo"]
 
 [dev-dependencies]
 async-trait.workspace = true
-figment = { workspace = true, features = ["test"] }
+bytes.workspace = true
 holsdir-hosters = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

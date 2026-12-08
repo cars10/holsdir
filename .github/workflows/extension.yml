@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .tool-versions
-      - run: npx --yes web-ext@8 lint --source-dir extension
+      - run: npx --yes web-ext@10 lint --source-dir extension
 
       # AMO refuses to sign a version twice, so the run number becomes the patch version.
       - if: env.PUBLISH == 'true'
@@ -37,7 +37,7 @@ jobs:
       # Unlisted: signed for installing from file, never shown on AMO.
       - if: env.PUBLISH == 'true' && env.WEB_EXT_API_KEY != ''
         run: |
-          npx --yes web-ext@8 sign --source-dir extension --artifacts-dir dist \
+          npx --yes web-ext@10 sign --source-dir extension --artifacts-dir dist \
             --channel unlisted --approval-timeout 900000
           mv dist/*.xpi dist/holsdir-clicknload.xpi
           # Chrome only installs store extensions from a file, so it gets a folder to load unpacked.
@@ -47,7 +47,7 @@ jobs:
         run: echo "::warning::AMO_JWT_ISSUER/AMO_JWT_SECRET not set, extension not signed"
 
       - if: env.PUBLISH == 'true' && env.WEB_EXT_API_KEY != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: holsdir-clicknload
           path: |

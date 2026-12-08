@@ -1,7 +1,6 @@
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use holsdir::Config;
 use holsdir::api::AppState;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -14,7 +13,9 @@ async fn app() -> (Router, AppState) {
     let engine = holsdir::engine::Engine::start(db.clone(), Default::default(), engine_cfg)
         .await
         .unwrap();
-    let state = AppState::new(db, Config::default(), engine).await.unwrap();
+    let state = AppState::new(db, clap::Parser::parse_from(["holsdir"]), engine)
+        .await
+        .unwrap();
     (holsdir::api::router(state.clone()), state)
 }
 
