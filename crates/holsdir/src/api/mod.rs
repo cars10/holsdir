@@ -1,11 +1,11 @@
 //! HTTP API: `/api/v1` (REST), `/api/openapi.json`, `/api/docs` and `/healthz`.
 
 use axum::routing::get;
-use axum::{Json, Router, middleware};
+use axum::{Router, middleware};
 use utoipa::openapi::OpenApi;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa_axum::router::OpenApiRouter;
-use utoipa_scalar::{Scalar, Servable};
+use utoipa_swagger_ui::{Config, SwaggerUi};
 
 mod accounts;
 pub mod auth;
@@ -81,18 +81,15 @@ pub fn router(state: AppState) -> Router {
         state.clone(),
         auth::require_auth,
     ));
-    let spec = openapi();
+    // The base layout has no logo bar. Without "none" the page sends the spec's address to
+    // Swagger's online validator.
+    let docs = SwaggerUi::new("/api/docs")
+        .url("/api/openapi.json", openapi())
+        .config(Config::default().use_base_layout().validator_url("none"));
 
     Router::new()
         .nest("/api/v1", public.merge(protected))
-        .route(
-            "/api/openapi.json",
-            get({
-                let spec = spec.clone();
-                move || async move { Json(spec) }
-            }),
-        )
-        .merge(Scalar::with_url("/api/docs", spec))
+        .merge(docs)
         .route("/healthz", get(|| async { "ok" }))
         .with_state(state)
 }

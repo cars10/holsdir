@@ -345,6 +345,24 @@ async fn openapi_lists_all_routes() {
     }
 }
 
+#[tokio::test]
+async fn docs_are_served_locally() {
+    let (app, _) = app().await;
+    let get = |uri: &str| Request::get(uri).body(Body::empty()).unwrap();
+    let (s, _, spec) = send(&app, get("/api/openapi.json")).await;
+    assert_eq!(
+        (s, &spec["info"]["title"]),
+        (StatusCode::OK, &json!("holsdir"))
+    );
+    let uri = "/api/docs/swagger-initializer.js";
+    let res = app.clone().oneshot(get(uri)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let js = to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    let js = String::from_utf8_lossy(&js);
+    assert!(js.contains(r#""url": "/api/openapi.json""#), "{js}");
+    assert!(js.contains(r#""validatorUrl": "none""#), "{js}");
+}
+
 fn json_req(method: &str, uri: &str, body: Value) -> Request<Body> {
     Request::builder()
         .method(method)
