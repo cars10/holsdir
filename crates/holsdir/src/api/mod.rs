@@ -53,6 +53,7 @@ fn public() -> OpenApiRouter<AppState> {
 
 fn protected() -> OpenApiRouter<AppState> {
     system::router()
+        .merge(auth::session_router())
         .merge(tokens::router())
         .merge(packages::router())
         .merge(accounts::router())

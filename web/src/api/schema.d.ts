@@ -95,6 +95,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/logout-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ends all sessions, including the caller's. API tokens keep working. Not available with an
+         *     API token.
+         */
+        post: operations["logout_all"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Changes the admin password and ends all other sessions; the caller gets a new one. API
+         *     tokens keep working. Not available with an API token.
+         */
+        put: operations["change_password"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/setup": {
         parameters: {
             query?: never;
@@ -261,7 +301,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The log, newest first: downloads, extraction, organizing, user actions and hook output. */
+        /**
+         * The log, newest first: downloads, extraction, organizing, user actions and hook output.
+         *     Not available with an API token.
+         */
         get: operations["log"];
         put?: never;
         post?: never;
@@ -409,7 +452,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One package's log, newest first; also for removed packages. `package` is ignored. */
+        /**
+         * One package's log, newest first; also for removed packages. `package` is ignored. Not
+         *     available with an API token.
+         */
         get: operations["package_log"];
         put?: never;
         post?: never;
@@ -601,10 +647,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Lists API tokens. Token values are never returned after creation. */
+        /**
+         * Lists API tokens. Token values are never returned after creation. Not available with an
+         *     API token.
+         */
         get: operations["list_tokens"];
         put?: never;
-        /** Creates a named API token. */
+        /** Creates a named API token. Not available with an API token. */
         post: operations["create_token"];
         delete?: never;
         options?: never;
@@ -622,7 +671,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Revokes an API token. */
+        /** Revokes an API token. Not available with an API token. */
         delete: operations["delete_token"];
         options?: never;
         head?: never;
@@ -774,6 +823,10 @@ export interface components {
             onboarding?: string | null;
             /** @description True until the admin password has been set. */
             setup_required: boolean;
+        };
+        ChangePasswordRequest: {
+            current_password: string;
+            new_password: string;
         };
         /** @enum {string} */
         Cleanup: "delete" | "keep" | "trash";
@@ -1589,6 +1642,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     logout: {
@@ -1606,6 +1667,78 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    logout_all: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description All sessions ended */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    change_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Password changed, new session cookie issued */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
         };
     };
@@ -1952,6 +2085,14 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2323,6 +2464,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     organize_package: {
@@ -2672,6 +2821,14 @@ export interface operations {
                     "application/json": components["schemas"]["ApiToken"][];
                 };
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     create_token: {
@@ -2703,6 +2860,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     delete_token: {
@@ -2721,6 +2886,14 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
             404: {
                 headers: {

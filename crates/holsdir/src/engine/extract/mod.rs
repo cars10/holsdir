@@ -256,7 +256,7 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
                 .collect();
             crate::engine::organize::early(e, &p, &out, &paths).await;
             let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Done, None).await;
-            // Whether one was needed, never which: the log is readable with any API token.
+            // Whether one was needed, never which: logs get shared, e.g. in bug reports.
             let mut note = match password {
                 Some(_) => ", with a password".to_string(),
                 None => String::new(),

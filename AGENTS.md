@@ -66,7 +66,7 @@ Rules for these:
 - API token clients may still want the old blocking reply, so keep it the default (as with
   `background` on `POST /packages`).
 - Never send secrets on the bus. The WebSocket is also reachable with an API token, and settings
-  (hooks, TMDB key) are session-only.
+  (hooks, TMDB key), logs (hook output) and tokens are session-only (`auth::session_only`).
 
 **Backend hot paths:** the scheduler (`engine/scheduler.rs`) is a single loop. Anything slow
 inside a `Cmd` handler (network, deleting big folders) holds up every other pause, remove and

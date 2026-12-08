@@ -6,14 +6,17 @@
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
-use axum::Json;
+use std::time::Duration;
+
 use axum::extract::{Request, State};
 use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, Method, StatusCode};
-use axum::middleware::Next;
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -28,6 +31,10 @@ pub const SESSION_COOKIE: &str = "holsdir_session";
 pub const CSRF_HEADER: &str = "x-holsdir-csrf";
 const SESSION_TTL_SECS: i64 = 30 * 24 * 3600;
 const MIN_PASSWORD_LEN: usize = 8;
+/// How long a wrong password blocks the next check.
+const WRONG_PASSWORD_DELAY: Duration = Duration::from_secs(1);
+/// How long a login waits for its turn.
+const CHECK_WAIT: Duration = Duration::from_secs(10);
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -35,6 +42,14 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(setup))
         .routes(routes!(login))
         .routes(routes!(logout))
+}
+
+/// Routes for the logged-in admin.
+pub fn session_router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(change_password))
+        .routes(routes!(logout_all))
+        .route_layer(middleware::from_fn(session_only))
 }
 
 pub fn random_token() -> String {
@@ -70,6 +85,45 @@ async fn verify_password(password: String, hash: String) -> bool {
     .unwrap_or(false)
 }
 
+/// Checks the admin password, one check at a time across all clients: each one takes 19 MB, and
+/// a wrong password blocks the next check for a moment, which slows down guessing.
+// shortcut: one queue for everyone, so a flood of wrong passwords also keeps the admin from
+// logging in (open sessions go on); limit per client IP if that happens.
+async fn check_password(state: &AppState, password: String) -> ApiResult<bool> {
+    let turn = state.password_check.clone().acquire_owned();
+    let permit = tokio::time::timeout(CHECK_WAIT, turn)
+        .await
+        .map_err(|_| ApiError::TooManyAttempts)?
+        .map_err(|_| ApiError::Internal)?;
+    let Some(hash) = db::admin_password_hash(&state.db).await? else {
+        return Ok(false);
+    };
+    let (tx, rx) = oneshot::channel();
+    let engine = state.engine.clone();
+    // In its own task: a client that hangs up must not free the slot early.
+    tokio::spawn(async move {
+        let ok = verify_password(password, hash).await;
+        let _ = tx.send(ok);
+        if !ok {
+            engine
+                .write_log(None, LogLevel::Warn, "wrong admin password")
+                .await;
+            tokio::time::sleep(WRONG_PASSWORD_DELAY).await;
+        }
+        drop(permit);
+    });
+    rx.await.map_err(|_| ApiError::Internal)
+}
+
+fn check_length(password: &str) -> ApiResult<()> {
+    if password.len() < MIN_PASSWORD_LEN {
+        return Err(ApiError::BadRequest(format!(
+            "password must be at least {MIN_PASSWORD_LEN} characters"
+        )));
+    }
+    Ok(())
+}
+
 fn session_cookie(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(COOKIE)
@@ -89,8 +143,7 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 
-/// Marks a request authenticated by an API token rather than a web session. Settings (hooks
-/// run shell commands) are session-only, so a leaked token isn't a shell.
+/// Marks a request authenticated by an API token rather than a web session.
 #[derive(Clone, Copy)]
 pub struct ViaToken;
 
@@ -123,6 +176,22 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
             next.run(req).await
         }
         Err(e) => e.into_response(),
+    }
+}
+
+/// For routes a leaked API token must not reach: settings (hooks run shell commands), logs (they
+/// show hook commands and output), tokens and the admin password. Runs inside `require_auth` and
+/// before the request body is read.
+pub async fn session_only(
+    via_token: Option<Extension<ViaToken>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    match via_token {
+        Some(_) => {
+            ApiError::Forbidden("only available when logged in to the web UI").into_response()
+        }
+        None => next.run(req).await,
     }
 }
 
@@ -182,11 +251,7 @@ async fn setup(
     State(state): State<AppState>,
     Json(req): Json<SetupRequest>,
 ) -> ApiResult<Response> {
-    if req.password.len() < MIN_PASSWORD_LEN {
-        return Err(ApiError::BadRequest(format!(
-            "password must be at least {MIN_PASSWORD_LEN} characters"
-        )));
-    }
+    check_length(&req.password)?;
     {
         let token = state.setup_token.lock().unwrap();
         match token.as_deref() {
@@ -237,19 +302,13 @@ pub struct LoginRequest {
 /// Logs in with the admin password and issues a session cookie.
 #[utoipa::path(post, path = "/auth/login", tag = "auth", request_body = LoginRequest,
     responses((status = 204, description = "Session cookie issued"),
-              (status = 401, body = crate::api::error::ErrorBody)))]
+              (status = 401, body = crate::api::error::ErrorBody),
+              (status = 429, body = crate::api::error::ErrorBody)))]
 async fn login(
     State(state): State<AppState>,
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<Response> {
-    let Some(hash) = db::admin_password_hash(&state.db).await? else {
-        return Err(ApiError::Unauthorized);
-    };
-    if !verify_password(req.password, hash).await {
-        state
-            .engine
-            .write_log(None, LogLevel::Warn, "failed login attempt")
-            .await;
+    if !check_password(&state, req.password).await? {
         return Err(ApiError::Unauthorized);
     }
     Ok(start_session(&state).await?.into_response())
@@ -262,6 +321,61 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<
     if let Some(cookie) = session_cookie(&headers) {
         db::delete_session(&state.db, &sha256_hex(cookie)).await?;
     }
+    Ok(clear_cookie())
+}
+
+fn clear_cookie() -> Response {
     let clear = format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
-    Ok(([(SET_COOKIE, clear)], StatusCode::NO_CONTENT).into_response())
+    ([(SET_COOKIE, clear)], StatusCode::NO_CONTENT).into_response()
+}
+
+async fn end_all_sessions(state: &AppState) -> ApiResult<()> {
+    db::delete_sessions(&state.db, false).await?;
+    state.access_changed.send_replace(());
+    Ok(())
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct ChangePasswordRequest {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+/// Changes the admin password and ends all other sessions; the caller gets a new one. API
+/// tokens keep working. Not available with an API token.
+#[utoipa::path(put, path = "/auth/password", tag = "auth", request_body = ChangePasswordRequest,
+    responses((status = 204, description = "Password changed, new session cookie issued"),
+              (status = 400, body = crate::api::error::ErrorBody),
+              (status = 403, body = crate::api::error::ErrorBody),
+              (status = 429, body = crate::api::error::ErrorBody)))]
+async fn change_password(
+    State(state): State<AppState>,
+    Json(req): Json<ChangePasswordRequest>,
+) -> ApiResult<Response> {
+    check_length(&req.new_password)?;
+    if !check_password(&state, req.current_password).await? {
+        return Err(ApiError::BadRequest("current password is wrong".into()));
+    }
+    let hash = hash_password(req.new_password).await?;
+    db::set_admin_password_hash(&state.db, &hash).await?;
+    end_all_sessions(&state).await?;
+    state
+        .engine
+        .write_log(None, LogLevel::Info, "admin password changed")
+        .await;
+    Ok(start_session(&state).await?.into_response())
+}
+
+/// Ends all sessions, including the caller's. API tokens keep working. Not available with an
+/// API token.
+#[utoipa::path(post, path = "/auth/logout-all", tag = "auth",
+    responses((status = 204, description = "All sessions ended"),
+              (status = 403, body = crate::api::error::ErrorBody)))]
+async fn logout_all(State(state): State<AppState>) -> ApiResult<Response> {
+    end_all_sessions(&state).await?;
+    state
+        .engine
+        .write_log(None, LogLevel::Info, "all sessions logged out")
+        .await;
+    Ok(clear_cookie())
 }

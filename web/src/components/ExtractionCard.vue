@@ -80,7 +80,7 @@ const priorityHint = {
       <div class="px-5 pb-5">
         <label class="label" for="pws">Archive passwords</label>
         <textarea id="pws" v-model="passwords" class="num min-h-28 w-full resize-y rounded-md border border-line bg-panel-2 p-3 text-[12px] outline-none focus:border-accent" />
-        <p class="hint">One per line, tried after the package password.</p>
+        <p class="hint">One per line, tried after the package password. Package passwords that worked are added.</p>
       </div>
       <details class="border-t border-line">
         <summary class="cursor-pointer px-5 py-3 font-medium text-muted select-none hover:text-text">Advanced</summary>

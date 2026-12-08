@@ -11,6 +11,7 @@ import HooksCard from '../components/HooksCard.vue'
 import LogsView from './LogsView.vue'
 import LimitsCard from '../components/LimitsCard.vue'
 import OrganizeCard from '../components/OrganizeCard.vue'
+import PasswordCard from '../components/PasswordCard.vue'
 import SystemOverview from '../components/SystemOverview.vue'
 
 const { busy, run } = useBusy()
@@ -55,6 +56,7 @@ const sections = [
   { key: 'organize', label: 'Organize' },
   { key: 'hooks', label: 'Hooks' },
   { key: 'tokens', label: 'API tokens' },
+  { key: 'password', label: 'Password' },
   { key: 'logs', label: 'Logs' },
   { key: 'system', label: 'System' },
 ] as const
@@ -90,6 +92,7 @@ useSwipe({ strip, pane, keys: sections.map((x) => x.key), current: () => section
       <ExtractionCard v-if="section === 'extraction'" />
       <OrganizeCard v-if="section === 'organize'" />
       <HooksCard v-if="section === 'hooks'" />
+      <PasswordCard v-if="section === 'password'" />
       <LogsView v-if="section === 'logs'" />
       <template v-if="section === 'system'">
         <SystemOverview />

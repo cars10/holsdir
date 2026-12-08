@@ -367,9 +367,6 @@ impl Engine {
             let stored = async {
                 let id =
                     db::create_package(&e.db, &name, &dir_name, password, staged, &files).await?;
-                if let Some(pw) = password.map(str::trim).filter(|p| !p.is_empty()) {
-                    crate::db::archives::add_password(&e.db, pw).await?;
-                }
                 if extract.is_some() {
                     db::set_package_extract(&e.db, &id, extract).await?;
                 }

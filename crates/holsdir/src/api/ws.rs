@@ -7,6 +7,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::watch;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -35,10 +36,12 @@ async fn ws(
             return (StatusCode::FORBIDDEN, "cross-origin WebSocket refused").into_response();
         }
     }
-    upgrade.on_upgrade(move |socket| client(socket, state))
+    // Subscribed before the upgrade, so a logout during it isn't missed.
+    let access = state.access_changed.subscribe();
+    upgrade.on_upgrade(move |socket| client(socket, state, access))
 }
 
-async fn client(mut socket: WebSocket, state: AppState) {
+async fn client(mut socket: WebSocket, state: AppState, mut access: watch::Receiver<()>) {
     let mut events = state.engine.bus().subscribe();
     if !send_snapshot(&mut socket, &state).await {
         return;
@@ -46,6 +49,11 @@ async fn client(mut socket: WebSocket, state: AppState) {
     loop {
         tokio::select! {
             _ = state.shutdown.cancelled() => {
+                let _ = socket.send(Message::Close(None)).await;
+                return;
+            }
+            // Clients that still have access reconnect.
+            _ = access.changed() => {
                 let _ = socket.send(Message::Close(None)).await;
                 return;
             }

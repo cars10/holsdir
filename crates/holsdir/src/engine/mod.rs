@@ -724,16 +724,13 @@ impl Engine {
         Ok(())
     }
 
-    /// Sets the package's archive password; a new one also joins the saved password list.
+    /// Sets the package's archive password. It joins the saved list once it opened an archive.
     pub async fn set_password(&self, id: &str, password: Option<&str>) -> Result<(), EngineError> {
         let password = password.map(str::trim).filter(|p| !p.is_empty());
         if !db::set_package_password(&self.inner.db, id, password).await? {
             return Err(EngineError::NotFound);
         }
-        if let Some(pw) = password {
-            crate::db::archives::add_password(&self.inner.db, pw).await?;
-        }
-        // Never the password itself: the log is readable with any API token.
+        // Never the password itself: logs get shared, e.g. in bug reports.
         let msg = match password {
             Some(_) => "archive password set",
             None => "archive password cleared",
@@ -826,7 +823,6 @@ impl Engine {
         let password = password.map(str::trim).filter(|p| !p.is_empty());
         if let Some(pw) = password {
             db::set_package_password(&self.inner.db, id, Some(pw)).await?;
-            crate::db::archives::add_password(&self.inner.db, pw).await?;
         }
         let retried = crate::db::archives::retry_package(&self.inner.db, id).await?;
         let new = extract::register(&self.inner, &p, true).await;
@@ -977,7 +973,7 @@ fn override_label(v: Option<bool>) -> &'static str {
     }
 }
 
-/// Settings whose values may not appear in the log, which any API token can read.
+/// Settings whose values may not appear in the log: logs get shared, e.g. in bug reports.
 const SECRET_SETTINGS: &[&str] = &["tmdb_api_key", "hooks"];
 
 /// `name: old → new` per changed setting; secret ones by name only. `paused` is logged apart.

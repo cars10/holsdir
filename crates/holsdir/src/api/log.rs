@@ -1,11 +1,13 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use axum::middleware;
 use serde::Deserialize;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use crate::api::auth::session_only;
 use crate::api::error::{ApiError, ApiResult};
 use crate::api::state::AppState;
 use crate::db::log::Filter;
@@ -15,6 +17,8 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(log))
         .routes(routes!(package_log))
+        // Logs show hook commands and their output.
+        .route_layer(middleware::from_fn(session_only))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -59,8 +63,10 @@ impl LogQuery {
 }
 
 /// The log, newest first: downloads, extraction, organizing, user actions and hook output.
+/// Not available with an API token.
 #[utoipa::path(get, path = "/log", tag = "log", params(LogQuery),
-    responses((status = 200, body = Vec<LogEntry>), (status = 400, body = crate::api::error::ErrorBody)))]
+    responses((status = 200, body = Vec<LogEntry>), (status = 400, body = crate::api::error::ErrorBody),
+              (status = 403, body = crate::api::error::ErrorBody)))]
 async fn log(
     State(state): State<AppState>,
     Query(q): Query<LogQuery>,
@@ -68,9 +74,11 @@ async fn log(
     Ok(Json(state.engine.log(&q.filter()?).await?))
 }
 
-/// One package's log, newest first; also for removed packages. `package` is ignored.
+/// One package's log, newest first; also for removed packages. `package` is ignored. Not
+/// available with an API token.
 #[utoipa::path(get, path = "/packages/{id}/log", tag = "log", params(("id" = Uuid, Path), LogQuery),
-    responses((status = 200, body = Vec<LogEntry>), (status = 400, body = crate::api::error::ErrorBody)))]
+    responses((status = 200, body = Vec<LogEntry>), (status = 400, body = crate::api::error::ErrorBody),
+              (status = 403, body = crate::api::error::ErrorBody)))]
 async fn package_log(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,

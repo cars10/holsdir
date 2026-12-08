@@ -176,16 +176,6 @@ pub async fn passwords(db: &SqlitePool) -> sqlx::Result<Vec<String>> {
 }
 
 /// Replaces the list, keeping statistics of passwords that stay.
-/// Adds a password to the list unless it's there already.
-pub async fn add_password(db: &SqlitePool, value: &str) -> sqlx::Result<()> {
-    sqlx::query("INSERT OR IGNORE INTO passwords (value, created_at) VALUES (?, ?)")
-        .bind(value)
-        .bind(now())
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
 pub async fn set_passwords(db: &SqlitePool, values: &[String]) -> sqlx::Result<()> {
     let mut tx = db.begin().await?;
     sqlx::query("CREATE TEMP TABLE IF NOT EXISTS keep_pw (value TEXT PRIMARY KEY)")
@@ -209,7 +199,8 @@ pub async fn set_passwords(db: &SqlitePool, values: &[String]) -> sqlx::Result<(
     tx.commit().await
 }
 
-/// Counts a successful use; unknown passwords (e.g. a package password) are added.
+/// Counts a successful use; unknown passwords (e.g. a package password) are added. Only here:
+/// any web page can send a package password through Click'n'Load.
 pub async fn password_used(db: &SqlitePool, value: &str) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO passwords (value, hits, last_success_at, created_at) VALUES (?, 1, ?, ?)

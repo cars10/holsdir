@@ -495,19 +495,9 @@ async fn edit_staged_packages() {
         (show.dir_name.as_str(), show.password.as_deref()),
         ("Renamed", Some("pw"))
     );
-    assert_eq!(
-        env.engine.passwords().await.unwrap(),
-        ["pw"],
-        "joins the saved list"
-    );
-    env.engine
-        .set_password(&show.id, Some(" pw "))
-        .await
-        .unwrap();
-    assert_eq!(
-        env.engine.passwords().await.unwrap(),
-        ["pw"],
-        "no duplicates"
+    assert!(
+        env.engine.passwords().await.unwrap().is_empty(),
+        "only saved once it opened an archive"
     );
 
     // Split one link into a new package: it takes over the password.

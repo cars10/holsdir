@@ -60,6 +60,10 @@ async fn encrypted_links_land_staged() {
     assert!(p.staged, "click'n'load never starts downloads by itself");
     assert_eq!(p.password.as_deref(), Some("secret"));
     assert_eq!(p.files.len(), 2);
+    assert!(
+        engine.passwords().await.unwrap().is_empty(),
+        "a web page can't fill the saved password list"
+    );
 }
 
 #[tokio::test]

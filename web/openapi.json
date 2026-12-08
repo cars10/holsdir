@@ -217,6 +217,15 @@
                 }
               }
             }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -231,6 +240,80 @@
         "responses": {
           "204": {
             "description": "Session ended"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout-all": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Ends all sessions, including the caller's. API tokens keep working. Not available with an\nAPI token.",
+        "operationId": "logout_all",
+        "responses": {
+          "204": {
+            "description": "All sessions ended"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/password": {
+      "put": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Changes the admin password and ends all other sessions; the caller gets a new one. API\ntokens keep working. Not available with an API token.",
+        "operationId": "change_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password changed, new session cookie issued"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -602,7 +685,7 @@
         "tags": [
           "log"
         ],
-        "summary": "The log, newest first: downloads, extraction, organizing, user actions and hook output.",
+        "summary": "The log, newest first: downloads, extraction, organizing, user actions and hook output.\nNot available with an API token.",
         "operationId": "log",
         "parameters": [
           {
@@ -696,6 +779,15 @@
             }
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1131,7 +1223,7 @@
         "tags": [
           "log"
         ],
-        "summary": "One package's log, newest first; also for removed packages. `package` is ignored.",
+        "summary": "One package's log, newest first; also for removed packages. `package` is ignored. Not\navailable with an API token.",
         "operationId": "package_log",
         "parameters": [
           {
@@ -1234,6 +1326,15 @@
             }
           },
           "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
             "content": {
               "application/json": {
                 "schema": {
@@ -1645,7 +1746,7 @@
         "tags": [
           "tokens"
         ],
-        "summary": "Lists API tokens. Token values are never returned after creation.",
+        "summary": "Lists API tokens. Token values are never returned after creation. Not available with an\nAPI token.",
         "operationId": "list_tokens",
         "responses": {
           "200": {
@@ -1659,6 +1760,15 @@
                 }
               }
             }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       },
@@ -1666,7 +1776,7 @@
         "tags": [
           "tokens"
         ],
-        "summary": "Creates a named API token.",
+        "summary": "Creates a named API token. Not available with an API token.",
         "operationId": "create_token",
         "requestBody": {
           "content": {
@@ -1696,6 +1806,15 @@
                 }
               }
             }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -1705,7 +1824,7 @@
         "tags": [
           "tokens"
         ],
-        "summary": "Revokes an API token.",
+        "summary": "Revokes an API token. Not available with an API token.",
         "operationId": "delete_token",
         "parameters": [
           {
@@ -1720,6 +1839,15 @@
         ],
         "responses": {
           "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -2118,6 +2246,21 @@
           "setup_required": {
             "type": "boolean",
             "description": "True until the admin password has been set."
+          }
+        }
+      },
+      "ChangePasswordRequest": {
+        "type": "object",
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string"
+          },
+          "new_password": {
+            "type": "string"
           }
         }
       },

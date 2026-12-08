@@ -4,6 +4,7 @@ use std::time::Instant;
 use crate::Config;
 use crate::engine::Engine;
 use sqlx::SqlitePool;
+use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
@@ -12,6 +13,10 @@ pub struct AppState {
     pub config: Arc<Config>,
     /// One-time token printed to the log on first start; required to set the admin password.
     pub setup_token: Arc<Mutex<Option<String>>>,
+    /// One password check at a time (see `auth::check_password`).
+    pub password_check: Arc<Semaphore>,
+    /// Sent when sessions or tokens were revoked: open WebSockets close and have to log in again.
+    pub access_changed: watch::Sender<()>,
     pub started: Instant,
     pub engine: Engine,
     /// Cancelled on shutdown so long-lived connections (WebSockets) close.
@@ -37,6 +42,8 @@ impl AppState {
             db,
             config: Arc::new(config),
             setup_token: Arc::new(Mutex::new(setup_token)),
+            password_check: Arc::new(Semaphore::new(1)),
+            access_changed: watch::Sender::new(()),
             started: Instant::now(),
             engine,
             shutdown: CancellationToken::new(),

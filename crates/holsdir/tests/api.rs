@@ -183,10 +183,29 @@ async fn setup_session_and_tokens() {
     let (s, _, body) = send(&app, req).await;
     assert_eq!(s, StatusCode::OK, "{body}");
 
+    // Nor can a token manage tokens, read logs (hook commands and output) or touch sessions.
+    let revoke = format!("/api/v1/tokens/{id}");
+    for (method, uri) in [
+        ("GET", "/api/v1/tokens"),
+        ("POST", "/api/v1/tokens"),
+        ("DELETE", &revoke),
+        ("GET", "/api/v1/log"),
+        ("GET", &format!("/api/v1/packages/{id}/log")),
+        ("PUT", "/api/v1/auth/password"),
+        ("POST", "/api/v1/auth/logout-all"),
+    ] {
+        let mut req = json_req(method, uri, json!({"name": "backdoor"}));
+        req.headers_mut()
+            .insert(header::AUTHORIZATION, bearer.parse().unwrap());
+        let (s, _, _) = send(&app, req).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+
     let (s, _, _) = send(
         &app,
-        Request::delete(format!("/api/v1/tokens/{id}"))
-            .header(header::AUTHORIZATION, &bearer)
+        Request::delete(&revoke)
+            .header(header::COOKIE, &cookie)
+            .header("x-holsdir-csrf", "1")
             .body(Body::empty())
             .unwrap(),
     )
@@ -233,6 +252,84 @@ async fn setup_session_and_tokens() {
     )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn change_password_and_logout_everywhere() {
+    let (app, state) = app().await;
+    let setup_token = state.setup_token.lock().unwrap().clone().unwrap();
+    let setup = json!({"setup_token": setup_token, "password": "correct horse"});
+    let (_, first, _) = send(&app, post("/api/v1/auth/setup", setup)).await;
+    let login = |pw: &str| post("/api/v1/auth/login", json!({ "password": pw }));
+    let (_, other, _) = send(&app, login("correct horse")).await;
+    let (first, other) = (first.unwrap(), other.unwrap());
+
+    let with = |cookie: &str, mut req: Request<Body>| {
+        let h = req.headers_mut();
+        h.insert(header::COOKIE, cookie.parse().unwrap());
+        h.insert("x-holsdir-csrf", "1".parse().unwrap());
+        req
+    };
+    let change = |current: &str, new: &str| {
+        let body = json!({"current_password": current, "new_password": new});
+        json_req("PUT", "/api/v1/auth/password", body)
+    };
+    let system = || Request::get("/api/v1/system").body(Body::empty()).unwrap();
+
+    let (s, _, _) = send(&app, change("correct horse", "battery staple")).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    for (current, new) in [("wrong", "battery staple"), ("correct horse", "short")] {
+        let (s, _, _) = send(&app, with(&first, change(current, new))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+    let mut access = state.access_changed.subscribe();
+    let req = with(&first, change("correct horse", "battery staple"));
+    let (s, fresh, _) = send(&app, req).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let fresh = fresh.unwrap();
+    assert!(access.has_changed().unwrap(), "open WebSockets close");
+    access.mark_unchanged();
+
+    // Only the session that changed it goes on, with its new cookie.
+    for (cookie, want) in [
+        (&first, StatusCode::UNAUTHORIZED),
+        (&other, StatusCode::UNAUTHORIZED),
+        (&fresh, StatusCode::OK),
+    ] {
+        assert_eq!(send(&app, with(cookie, system())).await.0, want);
+    }
+    let (s, _, _) = send(&app, login("correct horse")).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, again, _) = send(&app, login("battery staple")).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    let req = with(&fresh, post("/api/v1/auth/logout-all", json!({})));
+    assert_eq!(send(&app, req).await.0, StatusCode::NO_CONTENT);
+    assert!(access.has_changed().unwrap());
+    for cookie in [fresh, again.unwrap()] {
+        let (s, _, _) = send(&app, with(&cookie, system())).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn wrong_passwords_slow_down_guessing() {
+    let (app, state) = app().await;
+    let setup_token = state.setup_token.lock().unwrap().clone().unwrap();
+    let setup = json!({"setup_token": setup_token, "password": "correct horse"});
+    send(&app, post("/api/v1/auth/setup", setup)).await;
+    let guess = || post("/api/v1/auth/login", json!({"password": "wrong"}));
+
+    let start = std::time::Instant::now();
+    // Sent at once, and the first client hangs up right away: each still takes its turn.
+    let hung_up = tokio::time::timeout(std::time::Duration::from_millis(5), send(&app, guess()));
+    let _ = hung_up.await;
+    let (a, b) = tokio::join!(send(&app, guess()), send(&app, guess()));
+    assert_eq!(
+        (a.0, b.0),
+        (StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED)
+    );
+    assert!(start.elapsed() >= std::time::Duration::from_secs(2));
 }
 
 #[tokio::test]

@@ -295,6 +295,11 @@ async fn unknown_password_then_retry() {
         p.archives[0].status == ArchiveStatus::Done && p.finished_at.is_some()
     })
     .await;
+    assert_eq!(
+        env.engine.passwords().await.unwrap(),
+        ["topsecret"],
+        "a password that worked is saved"
+    );
     let dir = env.served("Locked");
     assert_eq!(
         std::fs::read_to_string(dir.join("doc.txt")).unwrap(),

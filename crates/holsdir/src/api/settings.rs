@@ -3,13 +3,13 @@ use std::collections::BTreeMap;
 use crate::Settings;
 use crate::settings::HosterLimits;
 use axum::extract::State;
-use axum::{Extension, Json};
+use axum::{Json, middleware};
 use serde_json::Value;
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::auth::ViaToken;
+use crate::api::auth::session_only;
 use crate::api::error::{ApiError, ApiResult};
 use crate::api::state::AppState;
 use crate::engine::EngineError;
@@ -17,29 +17,16 @@ use crate::engine::EngineError;
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(get_settings, patch_settings))
-        .routes(routes!(organize_preview))
         .routes(routes!(set_onboarding))
-}
-
-/// Settings hold hooks (shell commands), folders and the TMDB key, so they are only for
-/// web UI sessions: a leaked API token must not be able to read or change them.
-fn session_only(via_token: Option<Extension<ViaToken>>) -> ApiResult<()> {
-    match via_token {
-        Some(_) => Err(ApiError::Forbidden(
-            "settings are only available when logged in to the web UI",
-        )),
-        None => Ok(()),
-    }
+        // Covers the routes above it.
+        .route_layer(middleware::from_fn(session_only))
+        .routes(routes!(organize_preview))
 }
 
 /// Current settings. Not available with an API token.
 #[utoipa::path(get, path = "/settings", tag = "settings",
     responses((status = 200, body = Settings), (status = 403, body = crate::api::error::ErrorBody)))]
-async fn get_settings(
-    State(state): State<AppState>,
-    via_token: Option<Extension<ViaToken>>,
-) -> ApiResult<Json<Settings>> {
-    session_only(via_token)?;
+async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<Settings>> {
     Ok(Json(state.engine.settings()))
 }
 
@@ -86,10 +73,8 @@ pub struct SettingsPatch {
               (status = 403, body = crate::api::error::ErrorBody)))]
 async fn patch_settings(
     State(state): State<AppState>,
-    via_token: Option<Extension<ViaToken>>,
     Json(patch): Json<Value>,
 ) -> ApiResult<Json<Settings>> {
-    session_only(via_token)?;
     let Value::Object(patch) = patch else {
         return Err(ApiError::BadRequest("expected a JSON object".into()));
     };
@@ -191,10 +176,8 @@ pub struct OnboardingRequest {
               (status = 403, body = crate::api::error::ErrorBody)))]
 async fn set_onboarding(
     State(state): State<AppState>,
-    via_token: Option<Extension<ViaToken>>,
     Json(req): Json<OnboardingRequest>,
 ) -> ApiResult<axum::http::StatusCode> {
-    session_only(via_token)?;
     if let Some(step) = &req.step
         && !crate::api::auth::ONBOARDING_STEPS.contains(&step.as_str())
     {

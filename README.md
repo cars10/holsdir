@@ -79,6 +79,8 @@ REST under `/api/v1`, documented at `/api/docs` (OpenAPI at `/api/openapi.json`)
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/system
 ```
 
+Settings, hooks, logs and API tokens are only available in the web UI, not with a token.
+
 ## Development
 
 Everything builds and runs in Docker; the host only needs Docker and make.

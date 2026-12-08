@@ -88,7 +88,8 @@ pub fn sanitize(name: &str) -> String {
             c => c,
         })
         .collect();
-    let trimmed = cleaned.trim().trim_matches('.').trim();
+    // Dots and spaces together: trimmed one after the other, ". .. ." would end up as "..".
+    let trimmed = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
     let mut out: String = trimmed.chars().take(200).collect();
     if out.is_empty() {
         out = "download".into();
@@ -127,6 +128,8 @@ mod tests {
         assert_eq!(url_filename("https://h.com/").as_deref(), None);
         assert_eq!(sanitize("../../etc/passwd"), "_.._etc_passwd");
         assert_eq!(sanitize(" .. "), "download");
+        assert_eq!(sanitize(". .. ."), "download");
+        assert_eq!(sanitize(". .trash"), "trash");
         assert_eq!(sanitize("a:b?c"), "a_b_c");
         assert_eq!(
             host_of("https://www.Rapidgator.net/file/x"),

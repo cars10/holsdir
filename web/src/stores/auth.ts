@@ -34,5 +34,18 @@ export const useAuth = defineStore('auth', () => {
     await refresh()
   }
 
-  return { status, refresh, setup, login, logout }
+  /** Ends all other sessions; this one goes on with the new cookie. */
+  async function changePassword(current: string, next: string) {
+    const { error } = await api.PUT('/api/v1/auth/password', { body: { current_password: current, new_password: next } })
+    return error ? errorMessage(error) : null
+  }
+
+  async function logoutAll() {
+    const { error } = await api.POST('/api/v1/auth/logout-all')
+    if (error) return errorMessage(error)
+    await refresh()
+    return null
+  }
+
+  return { status, refresh, setup, login, logout, changePassword, logoutAll }
 })
