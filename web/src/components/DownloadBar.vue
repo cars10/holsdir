@@ -58,6 +58,7 @@ const extractPct = computed(() => extracting.value.reduce((s, x) => s + x.pct, 0
 const status = computed(() => {
   if (!live.connected) return { label: 'Offline', text: 'text-amber', dot: 'bg-amber' }
   if (live.paused) return { label: 'Paused', text: 'text-amber', dot: 'bg-amber' }
+  if (live.verifying(files.value)) return { label: 'Verifying', text: 'text-text', dot: 'bg-accent animate-pulse' }
   if (count('downloading')) return { label: 'Downloading', text: 'text-text', dot: 'bg-accent animate-pulse' }
   if (extracting.value.length) return { label: 'Extracting', text: 'text-violet', dot: 'bg-violet animate-pulse' }
   if (files.value.length) return { label: 'Waiting', text: 'text-muted', dot: 'bg-accent' }
@@ -98,7 +99,7 @@ const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings
       <template v-if="extractOnly">
         <span class="num min-w-0 truncate text-xs text-muted sm:max-w-[40%]" :title="extracting.map((x) => x.name).join(', ')">{{ extracting.map((x) => x.name).join(', ') }}</span>
         <div class="hidden h-1.5 min-w-16 flex-1 overflow-hidden rounded-xs bg-line sm:block">
-          <div class="h-full rounded-xs bg-violet transition-[width] duration-700" :style="{ width: `${extractPct}%` }" />
+          <div class="bar-fill bg-violet" :style="{ width: `${extractPct}%` }" />
         </div>
         <span class="num shrink-0 text-lg font-medium">{{ extractPct.toFixed(0) }}%</span>
       </template>
@@ -113,7 +114,7 @@ const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings
           </template>
         </svg>
         <div class="hidden h-1.5 min-w-16 flex-1 overflow-hidden rounded-xs bg-line sm:block">
-          <div class="h-full rounded-xs bg-accent transition-[width] duration-700" :style="{ width: `${pct}%` }" />
+          <div class="bar-fill bg-accent" :style="{ width: `${pct}%` }" />
         </div>
         <span class="num shrink-0 text-lg font-medium">{{ pct.toFixed(0) }}%</span>
         <!-- Label over value, split by rules, so the numbers don't run together. -->

@@ -115,6 +115,11 @@ body {
     animation: none;
   }
 }
+/* The moving part of a progress bar. Constant speed, and a little longer than the 500 ms between
+   updates (progress_interval_ms), so the bar is still moving when the next one arrives. */
+@utility bar-fill {
+  @apply h-full rounded-xs transition-[width] duration-600 ease-linear motion-reduce:transition-none;
+}
 /* Swipeable strips (tabs) on phones: the cut-off last tab already says there is more. */
 .no-scrollbar {
   scrollbar-width: none;

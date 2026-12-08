@@ -456,8 +456,12 @@ impl Scheduler {
             let session = r.transfer.session_bytes();
             let instant = (session - r.last_session) as f64 / dt;
             r.last_session = session;
-            // Light smoothing so the numbers don't jitter with every network burst.
-            r.speed = if r.speed == 0.0 {
+            let verifying = r.transfer.verifying();
+            // Light smoothing so the numbers don't jitter with every network burst. Not while
+            // verifying: nothing is downloading, and the old speed would take seconds to fade.
+            r.speed = if verifying {
+                0.0
+            } else if r.speed == 0.0 {
                 instant
             } else {
                 0.25 * r.speed + 0.75 * instant
@@ -468,7 +472,7 @@ impl Scheduler {
                 bytes_done: r.transfer.bytes_done() as i64,
                 speed: r.speed as u64,
                 connections: r.transfer.connections(),
-                verifying: r.transfer.verifying(),
+                verifying,
             });
         }
         self.e

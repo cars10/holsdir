@@ -131,7 +131,7 @@ impl Default for Settings {
             max_conns_per_file: 4,
             speed_limit_kib: 0,
             max_retries: 5,
-            progress_interval_ms: 1000,
+            progress_interval_ms: 500, // `bar-fill` in style.css is timed to it
             auto_confirm: false,
             extract: true,
             download_dir: None,

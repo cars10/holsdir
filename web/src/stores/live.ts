@@ -166,6 +166,12 @@ export const useLive = defineStore('live', () => {
   // Waiting for review (Add links, dashboard).
   const staged = computed(() => list.value.filter((p) => p.staged))
 
+  /** Everything still "downloading" among these files is in fact downloaded and being checked. */
+  function verifying(files: Schemas['FileView'][]) {
+    const running = files.filter((f) => f.status === 'downloading')
+    return running.length > 0 && running.every((f) => progress.value.get(f.id)?.verifying)
+  }
+
   /** Bytes done for a file: live progress while running, else the stored value. */
   function fileDone(f: Schemas['FileView']) {
     return progress.value.get(f.id)?.bytes_done ?? f.bytes_done
@@ -190,5 +196,6 @@ export const useLive = defineStore('live', () => {
     connect,
     disconnect,
     fileDone,
+    verifying,
   }
 })

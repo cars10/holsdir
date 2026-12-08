@@ -1301,7 +1301,7 @@ export interface components {
             /**
              * Format: int64
              * @description How often live progress is pushed to clients.
-             * @default 1000
+             * @default 500
              */
             progress_interval_ms: number;
             /** @default /holsdir/media/Series */

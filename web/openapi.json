@@ -3565,7 +3565,7 @@
             "type": "integer",
             "format": "int64",
             "description": "How often live progress is pushed to clients.",
-            "default": 1000,
+            "default": 500,
             "minimum": 0
           },
           "series_dir": {

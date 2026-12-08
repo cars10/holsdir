@@ -35,7 +35,10 @@ const menuPos = ref({ top: 0, right: 0 })
 const confirming = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 
-const state = computed(() => packageState(props.pkg))
+const state = computed(() => {
+  const s = packageState(props.pkg)
+  return live.verifying(props.pkg.files) ? { ...s, label: 'Verifying' } : s
+})
 // Organizing that is off in the settings is not set up: no ORG step unless the package was
 // organized anyway (Organize now).
 const total = computed(() => props.pkg.files.reduce((s, f) => s + (f.size ?? 0), 0))
@@ -294,7 +297,7 @@ function run(key: string, danger: boolean) {
     <template #name><span class="truncate font-semibold" :class="{ 'text-muted': pkg.finished_at && state.tone === 'green' }" :title="pkg.name">{{ pkg.name }}</span></template>
     <!-- Finished packages need no bar: the status says it all. -->
     <span v-if="!pkg.finished_at" class="mt-1.5 block h-1 overflow-hidden rounded-xs bg-line">
-      <span class="block h-full rounded-xs transition-[width] duration-500" :class="[barClass[state.tone], { stripes: rate > 0 || extracting.length }]" :style="{ width: `${pct}%` }" />
+      <span class="bar-fill block" :class="[barClass[state.tone], { stripes: rate > 0 || extracting.length }]" :style="{ width: `${pct}%` }" />
     </span>
     <span class="num mt-1 block truncate text-xs text-muted">
       <!-- Online and size first, like a staged package; the state last. -->
@@ -458,7 +461,7 @@ function run(key: string, danger: boolean) {
           </div>
           <span class="hidden truncate text-xs md:block" :class="noteClass(f)" :title="fileNote(f)">{{ fileNote(f) }}</span>
           <div class="order-2 col-span-2 h-1 overflow-hidden rounded-xs bg-line md:order-none md:col-span-1">
-            <div class="h-full rounded-xs" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
+            <div class="bar-fill" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
           </div>
           <span class="num hidden text-right text-muted md:block">{{ f.size != null ? bytes(f.size) : '–' }}</span>
           <!-- Occasional actions: shown on hover/focus so the list stays calm; always on touch. -->
@@ -488,7 +491,7 @@ function run(key: string, danger: boolean) {
           </div>
           <span class="hidden truncate text-xs md:block" :class="a.error ? 'text-red' : 'text-muted'" :title="a.error ?? undefined">{{ archiveText(a) }}</span>
           <div class="col-span-2 h-1 overflow-hidden rounded-xs bg-line md:col-span-1">
-            <div class="h-full rounded-xs" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' || a.status === 'organizing' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
+            <div class="bar-fill" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' || a.status === 'organizing' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
           </div>
           <span class="num hidden text-right text-xs text-muted md:block">archive</span>
           <span v-if="linkActions" class="hidden md:block" />
