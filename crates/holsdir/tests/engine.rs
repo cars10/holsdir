@@ -831,3 +831,99 @@ async fn users_folder_by_the_package_name_is_left_alone() {
     settle_deletes().await;
     assert!(users.is_file());
 }
+
+/// A pause while the checksum runs keeps the finished `.part`: resuming checks it again instead
+/// of downloading a second copy under another name, which no archive set would recognise.
+#[tokio::test]
+async fn pause_while_verifying_keeps_the_download() {
+    let env = Env::new("pauseverify").await;
+    let (addr, stats) = server::spawn().await;
+    let engine = env.engine().await;
+    let mut rx = engine.bus().subscribe();
+    let size = 2 * MB;
+    let intake = Intake {
+        urls: vec![
+            format!("http://{addr}/file/10/check.sfv"),
+            format!("http://{addr}/file/{size}/a.part1.rar?rate={MB}"),
+        ],
+        name: Some("pkg".into()),
+        autostart: Some(true),
+        ..Default::default()
+    };
+    let p = engine.add_links(intake).await.unwrap().packages.remove(0);
+    let status = |p: &PackageView, name: &str| {
+        let f = p.files.iter().find(|f| f.name == name);
+        f.map(|f| f.status)
+    };
+    wait_for(&engine, &p.id, 20, |p| {
+        status(p, "check.sfv") == Some(FileStatus::Done)
+    })
+    .await;
+    // Reading a pipe nobody writes to blocks: the check of the RAR part hangs on its SFV.
+    let sfv = env.downloads().join("pkg/check.sfv");
+    std::fs::remove_file(&sfv).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&sfv).status();
+    assert!(made.unwrap().success());
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Event::Progress(p) = rx.recv().await.unwrap()
+                && p.files.iter().any(|f| f.verifying)
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("never verified");
+
+    engine.pause_package(&p.id).await.unwrap();
+    // Lets the hanging read end.
+    std::fs::write(&sfv, "").unwrap();
+    std::fs::remove_file(&sfv).unwrap();
+    let served = stats.bytes_served.load(Ordering::Relaxed);
+    engine.resume_package(&p.id).await.unwrap();
+    let p = wait_for(&engine, &p.id, 20, finished).await;
+    assert_eq!(status(&p, "a.part1.rar"), Some(FileStatus::Done));
+    assert_content(env.downloads().join("pkg/a.part1.rar"), size);
+    let again = stats.bytes_served.load(Ordering::Relaxed) - served;
+    assert!(again < MB, "downloaded again: {again} bytes");
+}
+
+#[tokio::test]
+async fn same_name_added_at_once_gets_two_folders() {
+    let env = Env::new("samename").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let add = |n: u32| {
+        engine.add_links(Intake {
+            urls: vec![format!("http://{addr}/file/10/{n}.bin")],
+            name: Some("Same".into()),
+            autostart: Some(false),
+            ..Default::default()
+        })
+    };
+    let (a, b, c) = tokio::join!(add(1), add(2), add(3));
+    let mut dirs: Vec<String> = [a, b, c]
+        .into_iter()
+        .map(|r| r.unwrap().packages.remove(0).dir_name)
+        .collect();
+    dirs.sort();
+    assert_eq!(dirs, ["Same", "Same (2)", "Same (3)"]);
+}
+
+/// Stopped between the last file and finishing the package: the next start finishes it.
+#[tokio::test]
+async fn complete_package_is_finished_after_restart() {
+    let env = Env::new("recover").await;
+    let (addr, _) = server::spawn().await;
+    let engine = env.engine().await;
+    let p = add(&engine, format!("http://{addr}/file/10/a.bin")).await;
+    wait_for(&engine, &p.id, 20, finished).await;
+    engine.shutdown().await;
+    sqlx::query("UPDATE packages SET finished_at = NULL, download_path = NULL")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let engine = env.engine().await;
+    wait_for(&engine, &p.id, 20, finished).await;
+}

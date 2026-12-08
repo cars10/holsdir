@@ -302,6 +302,10 @@ async fn dd_root(Form(f): Form<HashMap<String, String>>) -> Response {
         "login" if f["password"] == "multi" => {
             ([(header::SET_COOKIE, "xfss=multi; path=/")], "ok").into_response()
         }
+        // The password is right, but no backend ever accepts the session.
+        "login" if f["password"] == "lost" => {
+            ([(header::SET_COOKIE, "xfss=lost; path=/")], "ok").into_response()
+        }
         "login" if f["password"] == "pw" => (
             axum::response::AppendHeaders([
                 (header::SET_COOKIE, "xfss=sess1; path=/"),
@@ -454,6 +458,34 @@ async fn ddownload() {
             "pinned backend must keep the session"
         );
     }
+}
+
+#[tokio::test]
+async fn ddownload_parallel_files_share_one_login() {
+    let (base, m) = mock().await;
+    let dd = Ddownload::with_base(&format!("{base}/dd"));
+    let ctx = Ctx::new();
+    let url = "https://ddownload.com/aaaaaaaaaaaa";
+    let c = creds("me", "multi");
+    let (a, b, d) = tokio::join!(
+        dd.resolve(&ctx, url, Some(&c), None),
+        dd.resolve(&ctx, url, Some(&c), None),
+        dd.resolve(&ctx, url, Some(&c), None),
+    );
+    assert!(a.is_ok() && b.is_ok() && d.is_ok(), "{a:?} {b:?} {d:?}");
+    assert_eq!(m.dd_logins.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn ddownload_rejected_session_is_not_a_wrong_password() {
+    let (base, m) = mock().await;
+    let dd = Ddownload::with_base(&format!("{base}/dd"));
+    let c = creds("me", "lost");
+    assert!(matches!(
+        dd.account_info(&Ctx::new(), &c).await,
+        Err(HostError::AccountUnavailable { .. })
+    ));
+    assert_eq!(m.dd_logins.load(Ordering::SeqCst), 2, "logs in again once");
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@ use sevenzip::{Entry, Error, NO_PASSWORD, SevenZip};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::engine::{Inner, guard, hooks, human, package};
+use crate::engine::{Cmd, Inner, guard, hooks, human, package};
 
 /// Archive bombs: a package may unpack to this many times its download size, over all its
 /// archives and the ones inside them. Videos barely compress, disk images can reach 20 times.
@@ -70,16 +70,19 @@ pub(crate) async fn cancel_package(e: &Inner, package_id: &str) {
             })
             .collect()
     };
+    wait_stopped(package_id, "an extraction", || {
+        let running = e.extract.running.lock().unwrap();
+        ids.iter().any(|id| running.contains_key(id))
+    })
+    .await;
+}
+
+/// Waits (up to 10s) until cancelled work of a package ended.
+pub(crate) async fn wait_stopped(package_id: &str, what: &str, running: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while ids
-        .iter()
-        .any(|id| e.extract.running.lock().unwrap().contains_key(id))
-    {
+    while running() {
         if std::time::Instant::now() > deadline {
-            tracing::warn!(
-                package = package_id,
-                "an extraction did not stop within 10s"
-            );
+            tracing::warn!(package = package_id, "{what} did not stop within 10s");
             return;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -113,7 +116,8 @@ pub(crate) async fn register(e: &Inner, p: &PackageView, force: bool) -> usize {
         {
             continue;
         }
-        let Ok(Some(id)) = archives::create(&e.db, &p.id, &set.first, &set.parts, 0).await else {
+        let Ok(Some(id)) = archives::create(&e.db, &p.id, &set.first, &set.parts, 0, None).await
+        else {
             continue;
         };
         new += 1;
@@ -139,6 +143,7 @@ pub(crate) fn has_unextracted(p: &PackageView) -> bool {
 }
 
 async fn emit(e: &Inner, id: &str) {
+    let _emitting = e.emitting.lock().await;
     if let Ok(Some(archive)) = archives::get(&e.db, id).await {
         e.bus.send(Event::Archive { archive });
     }
@@ -245,9 +250,8 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
             Err(err) => Err(err),
         }
     };
-    // Only 7-Zip's part can be cancelled: what follows (cleanup, organizing) must not stop
-    // halfway. A cancel comes from removing or redownloading the package, which takes care of
-    // the set and the folder.
+    // A cancel comes from removing or redownloading the package, which takes care of the set
+    // and the folder. It stops 7-Zip and organizing; the cleanup between them is quick.
     let outcome = match ready {
         Ok(()) => tokio::select! {
             _ = cancel.cancelled() => return,
@@ -288,7 +292,10 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
                 .filter(|x| !x.is_dir)
                 .map(|x| x.path.replace('\\', "/"))
                 .collect();
-            crate::engine::organize::early(e, &p, &out, &paths).await;
+            crate::engine::organize::early(e, &p, &out, &paths, cancel).await;
+            if cancel.is_cancelled() {
+                return;
+            }
             let _ = archives::set_status(&e.db, &set.id, ArchiveStatus::Done, None).await;
             // Whether one was needed, never which: logs get shared, e.g. in bug reports.
             let mut note = match password {
@@ -355,18 +362,7 @@ async fn run_set(e: &Inner, tool: &SevenZip, set: ArchiveView, cancel: &Cancella
     }
     emit(e, &set.id).await;
 
-    // A retry on an already moved package can complete it now.
-    let Ok(Some(p)) = db::get_package(&e.db, &p.id).await else {
-        return;
-    };
-    if p.finished_at.is_none() {
-        package::finish_if_complete(e, &p.id).await;
-    } else if p.archives.iter().all(|a| a.status == ArchiveStatus::Done) {
-        hooks::fire(e, "package_finished", Some(&p), &[]);
-        crate::engine::organize::queue(e, &p).await;
-        package::drop_download_dir(e, &p).await;
-    }
-    e.emit_package(&p.id).await;
+    let _ = e.cmd.send(Cmd::Extracted(p.id));
 }
 
 /// Picks a password and extracts into `out`.
@@ -608,8 +604,15 @@ async fn register_nested(
         if !nested.parts.iter().all(|part| dir.join(part).is_file()) {
             continue;
         }
-        if let Ok(Some(id)) =
-            archives::create(&e.db, &p.id, &nested.first, &nested.parts, depth).await
+        if let Ok(Some(id)) = archives::create(
+            &e.db,
+            &p.id,
+            &nested.first,
+            &nested.parts,
+            depth,
+            Some(&set.id),
+        )
+        .await
         {
             emit(e, &id).await;
             count += 1;

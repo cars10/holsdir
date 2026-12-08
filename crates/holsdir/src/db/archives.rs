@@ -9,19 +9,30 @@ use crate::db::now;
 const COLS: &str = "id, package_id, first_part, depth, status, error, created_at, finished_at, \
                     extracted_to, extracted_bytes, extracted_files";
 
-/// Registers a set unless it is already known. Returns the new id.
+/// Registers a set unless it is already known. Returns the new id. Checked as part of the insert,
+/// since the caller's view of the package may be old: a downloaded set needs all its parts
+/// downloaded, a nested one the set it came out of (`parent`, gone after a redownload), and
+/// organizing must not be running, which deletes the folder.
 pub async fn create(
     db: &SqlitePool,
     package_id: &str,
     first_part: &str,
     parts: &[String],
     depth: i64,
+    parent: Option<&str>,
 ) -> sqlx::Result<Option<String>> {
     let id = new_id();
     let parts = serde_json::to_string(parts).unwrap_or_else(|_| "[]".into());
     let res = sqlx::query(
         "INSERT OR IGNORE INTO archive_sets (id, package_id, first_part, parts, depth, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6
+         WHERE CASE WHEN ?7 IS NULL
+             THEN NOT EXISTS (
+                 SELECT 1 FROM json_each(?4) part WHERE NOT EXISTS (
+                     SELECT 1 FROM files f
+                     WHERE f.package_id = ?2 AND f.name = part.value AND f.status = 'done'))
+             ELSE EXISTS (SELECT 1 FROM archive_sets WHERE id = ?7) END
+           AND NOT EXISTS (SELECT 1 FROM packages WHERE id = ?2 AND organize_status = 'running')",
     )
     .bind(&id)
     .bind(package_id)
@@ -29,6 +40,7 @@ pub async fn create(
     .bind(parts)
     .bind(depth)
     .bind(now())
+    .bind(parent)
     .execute(db)
     .await?;
     Ok((res.rows_affected() > 0).then_some(id))
@@ -157,11 +169,14 @@ pub async fn reset_running(db: &SqlitePool) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Puts failed/password-blocked sets of a package back into the queue.
+/// Puts failed/password-blocked sets of a package back into the queue, unless the package is
+/// being organized, which deletes the folder.
 pub async fn retry_package(db: &SqlitePool, package_id: &str) -> sqlx::Result<u64> {
     let res = sqlx::query(
         "UPDATE archive_sets SET status = 'pending', error = NULL, finished_at = NULL
-         WHERE package_id = ? AND status IN ('failed', 'needs_password')",
+         WHERE package_id = ? AND status IN ('failed', 'needs_password')
+           AND NOT EXISTS (SELECT 1 FROM packages p
+                           WHERE p.id = package_id AND p.organize_status = 'running')",
     )
     .bind(package_id)
     .execute(db)
@@ -223,19 +238,91 @@ mod tests {
     use super::*;
     use crate::db::packages;
 
+    /// A package whose files are all downloaded.
+    async fn downloaded(db: &SqlitePool, names: &[&str]) -> String {
+        let files: Vec<packages::NewFile> = names
+            .iter()
+            .map(|n| packages::NewFile {
+                id: new_id(),
+                url: format!("http://x/{n}"),
+                hoster: "direct".into(),
+                name: n.to_string(),
+                size: None,
+                online: None,
+            })
+            .collect();
+        let pkg = packages::create_package(db, "p", "p", None, false, &files)
+            .await
+            .unwrap();
+        for f in &files {
+            packages::set_done(db, &f.id, &f.name, 1).await.unwrap();
+        }
+        pkg
+    }
+
+    /// Finishing, organizing and extracting each check the others in their own statement, so
+    /// none can start on an old view of the package.
+    #[tokio::test]
+    async fn extracting_and_organizing_exclude_each_other() {
+        let db = crate::db::connect_memory().await;
+        let pkg = downloaded(&db, &["a.rar", "b.rar"]).await;
+        let (a, b) = (["a.rar".to_string()], ["b.rar".to_string()]);
+        let set = create(&db, &pkg, "a.rar", &a, 0, None).await.unwrap();
+        let set = set.unwrap();
+        let finish = || packages::set_package_finished(&db, &pkg, "p", "/p");
+        assert!(!finish().await.unwrap(), "still extracting");
+        set_status(&db, &set, ArchiveStatus::Failed, None)
+            .await
+            .unwrap();
+        assert!(finish().await.unwrap());
+        assert!(!finish().await.unwrap(), "only once");
+
+        assert!(packages::queue_organize(&db, &pkg, false).await.unwrap());
+        assert_eq!(retry_package(&db, &pkg).await.unwrap(), 1);
+        assert!(!packages::claim_organize(&db, &pkg).await.unwrap());
+        set_status(&db, &set, ArchiveStatus::Failed, None)
+            .await
+            .unwrap();
+        assert!(packages::claim_organize(&db, &pkg).await.unwrap());
+        assert_eq!(retry_package(&db, &pkg).await.unwrap(), 0);
+        let new = create(&db, &pkg, "b.rar", &b, 0, None).await.unwrap();
+        assert!(new.is_none(), "being organized");
+    }
+
+    #[tokio::test]
+    async fn sets_need_their_parts_or_their_parent() {
+        let db = crate::db::connect_memory().await;
+        let pkg = downloaded(&db, &["a.rar"]).await;
+        let parts = ["a.rar".to_string(), "a.r00".to_string()];
+        let set = create(&db, &pkg, "a.rar", &parts, 0, None).await.unwrap();
+        assert!(set.is_none(), "a.r00 isn't downloaded");
+        let set = create(&db, &pkg, "a.rar", &parts[..1], 0, None).await;
+        let set = set.unwrap().unwrap();
+        // A file an archive needs isn't reset under it.
+        let file = &packages::package_files(&db, &pkg).await.unwrap()[0];
+        assert!(!packages::reset_done_file(&db, &file.id).await.unwrap());
+
+        let nested = ["in.zip".to_string()];
+        let id = create(&db, &pkg, "in.zip", &nested, 1, Some(&set)).await;
+        assert!(id.unwrap().is_some());
+        packages::reset_package(&db, &pkg, crate::model::FileStatus::Queued)
+            .await
+            .unwrap();
+        let id = create(&db, &pkg, "in.zip", &nested, 1, Some(&set)).await;
+        assert!(id.unwrap().is_none(), "redownloaded: its parent is gone");
+    }
+
     #[tokio::test]
     async fn sets_and_passwords() {
         let db = crate::db::connect_memory().await;
-        let pkg = packages::create_package(&db, "p", "p", None, false, &[])
-            .await
-            .unwrap();
+        let pkg = downloaded(&db, &["a.part1.rar", "a.part2.rar"]).await;
         let parts = vec!["a.part1.rar".to_string(), "a.part2.rar".to_string()];
-        let id = create(&db, &pkg, "a.part1.rar", &parts, 0)
+        let id = create(&db, &pkg, "a.part1.rar", &parts, 0, None)
             .await
             .unwrap()
             .unwrap();
         assert!(
-            create(&db, &pkg, "a.part1.rar", &parts, 0)
+            create(&db, &pkg, "a.part1.rar", &parts, 0, None)
                 .await
                 .unwrap()
                 .is_none()
@@ -268,11 +355,9 @@ mod tests {
     #[tokio::test]
     async fn claim_and_forget_exclude_each_other() {
         let db = crate::db::connect_memory().await;
-        let pkg = crate::db::packages::create_package(&db, "p", "p", None, false, &[])
-            .await
-            .unwrap();
+        let pkg = downloaded(&db, &["a.part1.rar", "a.part2.rar"]).await;
         let parts = ["a.part1.rar".to_string(), "a.part2.rar".to_string()];
-        let id = create(&db, &pkg, &parts[0], &parts, 0)
+        let id = create(&db, &pkg, &parts[0], &parts, 0, None)
             .await
             .unwrap()
             .unwrap();
@@ -292,7 +377,7 @@ mod tests {
         assert!(forget(&db, &id).await.unwrap());
         assert!(get(&db, &id).await.unwrap().is_none());
 
-        let id = create(&db, &pkg, &parts[0], &parts, 0)
+        let id = create(&db, &pkg, &parts[0], &parts, 0, None)
             .await
             .unwrap()
             .unwrap();
@@ -302,7 +387,7 @@ mod tests {
             "forgotten: nothing to claim"
         );
 
-        let id = create(&db, &pkg, &parts[0], &parts, 0)
+        let id = create(&db, &pkg, &parts[0], &parts, 0, None)
             .await
             .unwrap()
             .unwrap();

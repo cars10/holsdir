@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use crate::db::accounts::{self as acc, Account};
+use crate::db::accounts::{self as acc, Account, AccountStatus};
 use crate::db::packages as db;
 use crate::model::{FileView, LogLevel};
 use holsdir_hosters::{Credentials, DirectLink, HostError, Limits};
@@ -14,6 +14,9 @@ use crate::engine::error::DlError;
 
 /// Wait used when every account route failed for account reasons.
 const NO_ACCOUNT_WAIT: u64 = 15 * 60;
+
+/// Ends the error of a file that failed because its hoster had no usable account at all.
+pub(crate) const NO_ACCOUNT: &str = "needs a premium account (free mode requires a captcha)";
 
 #[derive(Default)]
 pub(crate) struct RouterState {
@@ -50,16 +53,19 @@ pub(crate) fn hoster_limits(e: &Inner, accounts: &[Account], hoster: &str) -> Li
         .unwrap_or_default()
 }
 
-async fn credentials(e: &Inner, a: &Account) -> Option<Credentials> {
-    let enc = acc::secret(&e.db, &a.id).await.ok()??;
-    match e.vault.decrypt(&enc) {
-        Ok(secret) => Some(Credentials {
-            account_id: a.id.clone(),
-            login: a.login.clone(),
-            secret,
-        }),
+async fn credentials(e: &Inner, a: &Account) -> Option<(Credentials, acc::Login)> {
+    let used = acc::login(&e.db, &a.id).await.ok()??;
+    match e.vault.decrypt(&used.secret_enc) {
+        Ok(secret) => {
+            let creds = Credentials {
+                account_id: a.id.clone(),
+                login: used.login.clone(),
+                secret,
+            };
+            Some((creds, used))
+        }
         Err(err) => {
-            let _ = acc::set_invalid(&e.db, &a.id, &err.to_string()).await;
+            let _ = acc::set_invalid(&e.db, &a.id, &used, &err.to_string()).await;
             e.emit_account(&a.id).await;
             None
         }
@@ -116,11 +122,11 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
                     .await,
             ),
             Route::Account(a) => {
-                let Some(creds) = credentials(e, a).await else {
+                let Some((creds, used)) = credentials(e, a).await else {
                     continue;
                 };
                 (
-                    Some(a),
+                    Some((a, used)),
                     hoster
                         .resolve(&e.ctx, &file.url, Some(&creds), password.as_deref())
                         .await,
@@ -128,7 +134,8 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
             }
         };
         let label = account
-            .map(|a| a.service.clone())
+            .as_ref()
+            .map(|(a, _)| a.service.clone())
             .unwrap_or_else(|| "free".into());
         let err = match result {
             Ok(link) => {
@@ -141,24 +148,25 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
             }
             Err(err) => err,
         };
-        let via = match account {
-            Some(a) => format!("{} account {}", a.service, a.login),
+        let via = match &account {
+            Some((a, _)) => format!("{} account {}", a.service, a.login),
             None => "free download".into(),
         };
         let msg = format!("{}: {via} failed: {err}", file.name);
         e.log(Some(&file.package_id), LogLevel::Warn, &msg).await;
-        match (&err, account) {
-            (HostError::AuthFailed(msg), Some(a)) => {
-                acc::set_invalid(&e.db, &a.id, msg).await?;
+        match (&err, &account) {
+            (HostError::AuthFailed(msg), Some((a, used))) => {
+                acc::set_invalid(&e.db, &a.id, used, msg).await?;
                 e.emit_account(&a.id).await;
                 let note = format!("{via}: login rejected ({msg}); not used until checked again");
                 e.log(None, LogLevel::Warn, &note).await;
                 account_trouble = true;
             }
-            (HostError::QuotaExceeded, Some(a)) => {
+            (HostError::QuotaExceeded, Some((a, used))) => {
                 acc::set_unavailable(
                     &e.db,
                     &a.id,
+                    used,
                     now() + 3 * 3600,
                     "traffic or download quota used up",
                 )
@@ -168,8 +176,8 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
                 e.log(None, LogLevel::Warn, &note).await;
                 account_trouble = true;
             }
-            (HostError::AccountUnavailable { secs, reason }, Some(a)) => {
-                acc::set_unavailable(&e.db, &a.id, now() + *secs as i64, reason).await?;
+            (HostError::AccountUnavailable { secs, reason }, Some((a, used))) => {
+                acc::set_unavailable(&e.db, &a.id, used, now() + *secs as i64, reason).await?;
                 e.emit_account(&a.id).await;
                 let wait = crate::engine::human::duration(std::time::Duration::from_secs(*secs));
                 let note = format!("{via}: unavailable ({reason}); not used for {wait}");
@@ -191,11 +199,21 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
         last_err = Some(err);
     }
 
+    // Read again: the loop above, or another file meanwhile, may have paused an account.
+    let account_back = acc::list(&e.db)
+        .await?
+        .into_iter()
+        .filter(|a| a.enabled && a.service == hoster_id && a.status == AccountStatus::Unavailable)
+        .filter_map(|a| a.unavailable_until)
+        .min();
+    let no_account = || DlError::Wait {
+        secs: account_back.map_or(NO_ACCOUNT_WAIT, |t| {
+            (t - now()).clamp(1, NO_ACCOUNT_WAIT as i64) as u64
+        }),
+        reason: "no usable account right now (check the Accounts page)".into(),
+    };
     if account_trouble {
-        return Err(DlError::Wait {
-            secs: NO_ACCOUNT_WAIT,
-            reason: "no usable account right now (check the Accounts page)".into(),
-        });
+        return Err(no_account());
     }
     if !short_on_traffic.is_empty() {
         return Err(DlError::Wait {
@@ -209,13 +227,14 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
             reason: "free-mode limit, waiting".into(),
         });
     }
+    // A paused account comes back by itself: wait for it instead of failing the file.
+    if account_back.is_some() {
+        return Err(no_account());
+    }
     Err(match last_err {
         Some(err) => err.into(),
         None if hoster.info().supports_free => DlError::Fatal("no route available".into()),
-        None => DlError::Fatal(format!(
-            "{} needs a premium account (free mode requires a captcha)",
-            hoster.info().name
-        )),
+        None => DlError::NoAccount(format!("{} {NO_ACCOUNT}", hoster.info().name)),
     })
 }
 

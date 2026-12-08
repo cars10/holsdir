@@ -11,7 +11,7 @@ use holsdir_hosters::{AccountInfo, HostError};
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-use crate::engine::{Engine, EngineError, Inner};
+use crate::engine::{Engine, EngineError, Inner, router};
 
 /// Accounts are re-checked when their last check is older than this.
 const RECHECK_AFTER: i64 = 6 * 3600;
@@ -141,8 +141,8 @@ impl Engine {
         let msg = format!("{} account {} removed", a.service, a.login);
         self.inner.log(None, LogLevel::Info, &msg).await;
         self.inner
-            .bus
-            .send(Event::AccountRemoved { id: id.to_string() });
+            .emit_removed(Event::AccountRemoved { id: id.to_string() })
+            .await;
         Ok(())
     }
 
@@ -208,16 +208,16 @@ async fn login(e: &Inner, id: &str) -> sqlx::Result<()> {
     let Some(a) = acc::get(&e.db, id).await? else {
         return Ok(());
     };
-    let Some(enc) = acc::secret(&e.db, id).await? else {
+    let Some(used) = acc::login(&e.db, id).await? else {
         return Ok(());
     };
-    let secret = match e.vault.decrypt(&enc) {
+    let secret = match e.vault.decrypt(&used.secret_enc) {
         Ok(s) => s,
-        Err(err) => return acc::set_invalid(&e.db, id, &err.to_string()).await,
+        Err(err) => return acc::set_invalid(&e.db, id, &used, &err.to_string()).await,
     };
     let creds = holsdir_hosters::Credentials {
         account_id: id.to_string(),
-        login: a.login.clone(),
+        login: used.login.clone(),
         secret,
     };
     // Hand the plugin what it saved for this account (e.g. an API token).
@@ -244,7 +244,7 @@ async fn login(e: &Inner, id: &str) -> sqlx::Result<()> {
         let state = h.state(id);
         if state != saved {
             let enc = state.map(|s| e.vault.encrypt(&s));
-            acc::set_plugin_state(&e.db, id, enc.as_deref()).await?;
+            acc::set_plugin_state(&e.db, id, &used, enc.as_deref()).await?;
         }
     }
     let now = crate::db::now();
@@ -263,17 +263,15 @@ async fn login(e: &Inner, id: &str) -> sqlx::Result<()> {
             Some(now + secs as i64),
             previous(&a),
         ),
-        // Network trouble etc.: keep the old status, report the problem.
-        Err(err) => (
-            a.status,
-            Some(format!("check failed: {err}")),
-            a.unavailable_until,
-            previous(&a),
-        ),
+        Err(err) => {
+            let msg = format!("check failed: {err}");
+            return acc::set_check_failed(&e.db, id, &used, &msg).await;
+        }
     };
-    acc::set_state(
+    let stored = acc::set_state(
         &e.db,
         id,
+        &used,
         CheckResult {
             status,
             message: message.as_deref(),
@@ -289,20 +287,22 @@ async fn login(e: &Inner, id: &str) -> sqlx::Result<()> {
         (Some(_), None) => true,
         (None, _) => false,
     };
-    if status == AccountStatus::Ok && (a.status != AccountStatus::Ok || more_traffic) {
-        retry_account_failures(e, &a.service).await?;
+    if stored && status == AccountStatus::Ok {
+        let better = a.status != AccountStatus::Ok || more_traffic;
+        retry_account_failures(e, &a.service, better).await?;
     }
     Ok(())
 }
 
-/// An account works (again): restarts files that failed or wait because no account worked.
-async fn retry_account_failures(e: &Inner, service: &str) -> sqlx::Result<()> {
+/// An account works: restarts files that failed for lack of one. `better`: it didn't work (or
+/// had less traffic) before, so files with any other account trouble get another try too.
+async fn retry_account_failures(e: &Inner, service: &str, better: bool) -> sqlx::Result<()> {
     let mut n = 0;
     for f in crate::db::packages::failed_or_waiting_files(&e.db).await? {
         if f.hoster == service
-            && f.error
-                .as_deref()
-                .is_some_and(crate::engine::router::account_error)
+            && f.error.as_deref().is_some_and(|err| {
+                err.contains(router::NO_ACCOUNT) || (better && router::account_error(err))
+            })
             && crate::db::packages::requeue_file(&e.db, &f.id).await?
         {
             e.emit_file(&f.id).await;

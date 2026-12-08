@@ -72,7 +72,7 @@ impl Hoster for FakeHoster {
     }
     async fn account_info(&self, _ctx: &Ctx, c: &Credentials) -> HostResult<AccountInfo> {
         match c.secret.as_str() {
-            "good" | "flaky" => Ok(AccountInfo {
+            "good" | "flaky" | "paused" => Ok(AccountInfo {
                 premium: true,
                 expires_at: None,
                 traffic_left: None,
@@ -94,6 +94,10 @@ impl Hoster for FakeHoster {
     ) -> HostResult<DirectLink> {
         match c.map(|c| c.secret.as_str()) {
             Some("good") => Ok(self.direct(url)),
+            Some("paused") => Err(HostError::AccountUnavailable {
+                secs: 120,
+                reason: "session rejected".into(),
+            }),
             Some(_) => Err(HostError::AuthFailed("session rejected".into())),
             None => self.free.clone().map(|_| self.direct(url)),
         }
@@ -293,6 +297,29 @@ async fn short_traffic_waits_until_refilled() {
     env.engine.update_account(&id, patch).await.unwrap();
     let p = env.wait(&p.id, |p| p.finished_at.is_some()).await;
     assert_eq!(p.files[0].route.as_deref(), Some("fake"));
+}
+
+#[tokio::test]
+async fn files_wait_for_a_paused_account() {
+    let (env, _) = Env::new("paused", Err(HostError::CaptchaRequired), "").await;
+    let id = env.account("fake", "paused").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while env.engine.account(&id).await.unwrap().status != AccountStatus::Ok {
+        assert!(Instant::now() < deadline, "account check never finished");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The first file gets the account paused, the second finds it paused already.
+    for url in ["https://fake.host/100/x.bin", "https://fake.host/100/y.bin"] {
+        let p = env.add(&[url], true).await.remove(0);
+        let p = env
+            .wait(&p.id, |p| {
+                matches!(p.files[0].status, FileStatus::Waiting | FileStatus::Failed)
+            })
+            .await;
+        let f = &p.files[0];
+        assert_eq!(f.status, FileStatus::Waiting, "{:?}", f.error);
+        assert!(f.retry_at.unwrap() <= holsdir::db::now() + 120);
+    }
 }
 
 #[tokio::test]

@@ -72,8 +72,16 @@ pub async fn get(db: &SqlitePool, id: &str) -> sqlx::Result<Option<Account>> {
     .await
 }
 
-pub async fn secret(db: &SqlitePool, id: &str) -> sqlx::Result<Option<Vec<u8>>> {
-    sqlx::query_scalar("SELECT secret_enc FROM accounts WHERE id = ?")
+/// The login details an attempt used. What it finds out is stored only while they are still the
+/// account's: a slow login with the old password says nothing about the new one.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Login {
+    pub login: String,
+    pub secret_enc: Vec<u8>,
+}
+
+pub async fn login(db: &SqlitePool, id: &str) -> sqlx::Result<Option<Login>> {
+    sqlx::query_as("SELECT login, secret_enc FROM accounts WHERE id = ?")
         .bind(id)
         .fetch_optional(db)
         .await
@@ -154,13 +162,18 @@ pub async fn plugin_state(db: &SqlitePool, id: &str) -> sqlx::Result<Option<Vec<
 pub async fn set_plugin_state(
     db: &SqlitePool,
     id: &str,
+    used: &Login,
     state_enc: Option<&[u8]>,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE accounts SET plugin_state_enc = ? WHERE id = ?")
-        .bind(state_enc)
-        .bind(id)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE accounts SET plugin_state_enc = ? WHERE id = ? AND login = ? AND secret_enc = ?",
+    )
+    .bind(state_enc)
+    .bind(id)
+    .bind(&used.login)
+    .bind(&used.secret_enc)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -173,11 +186,16 @@ pub struct CheckResult<'a> {
     pub unavailable_until: Option<i64>,
 }
 
-/// Stores the outcome of an account check or of a download attempt that changed its state.
-pub async fn set_state(db: &SqlitePool, id: &str, r: CheckResult<'_>) -> sqlx::Result<()> {
-    sqlx::query(
+/// Stores the outcome of an account check; false if the login details changed meanwhile.
+pub async fn set_state(
+    db: &SqlitePool,
+    id: &str,
+    used: &Login,
+    r: CheckResult<'_>,
+) -> sqlx::Result<bool> {
+    let res = sqlx::query(
         "UPDATE accounts SET status = ?, status_message = ?, premium = ?, expires_at = ?, traffic_left = ?,
-            unavailable_until = ?, checked_at = ? WHERE id = ?",
+            unavailable_until = ?, checked_at = ? WHERE id = ? AND login = ? AND secret_enc = ?",
     )
     .bind(r.status)
     .bind(r.message)
@@ -187,6 +205,30 @@ pub async fn set_state(db: &SqlitePool, id: &str, r: CheckResult<'_>) -> sqlx::R
     .bind(r.unavailable_until)
     .bind(now())
     .bind(id)
+    .bind(&used.login)
+    .bind(&used.secret_enc)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// The check itself failed (network trouble etc.): only notes that. The status stays what it is
+/// now, which a download may have changed since the check started.
+pub async fn set_check_failed(
+    db: &SqlitePool,
+    id: &str,
+    used: &Login,
+    message: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE accounts SET status_message = ?, checked_at = ?
+         WHERE id = ? AND login = ? AND secret_enc = ?",
+    )
+    .bind(message)
+    .bind(now())
+    .bind(id)
+    .bind(&used.login)
+    .bind(&used.secret_enc)
     .execute(db)
     .await?;
     Ok(())
@@ -196,24 +238,40 @@ pub async fn set_state(db: &SqlitePool, id: &str, r: CheckResult<'_>) -> sqlx::R
 pub async fn set_unavailable(
     db: &SqlitePool,
     id: &str,
+    used: &Login,
     until: i64,
     message: &str,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE accounts SET status = 'unavailable', unavailable_until = ?, status_message = ? WHERE id = ?")
-        .bind(until)
-        .bind(message)
-        .bind(id)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE accounts SET status = 'unavailable', unavailable_until = ?, status_message = ?
+         WHERE id = ? AND login = ? AND secret_enc = ?",
+    )
+    .bind(until)
+    .bind(message)
+    .bind(id)
+    .bind(&used.login)
+    .bind(&used.secret_enc)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
-pub async fn set_invalid(db: &SqlitePool, id: &str, message: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE accounts SET status = 'invalid', status_message = ? WHERE id = ?")
-        .bind(message)
-        .bind(id)
-        .execute(db)
-        .await?;
+pub async fn set_invalid(
+    db: &SqlitePool,
+    id: &str,
+    used: &Login,
+    message: &str,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE accounts SET status = 'invalid', status_message = ?
+         WHERE id = ? AND login = ? AND secret_enc = ?",
+    )
+    .bind(message)
+    .bind(id)
+    .bind(&used.login)
+    .bind(&used.secret_enc)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -231,15 +289,22 @@ mod tests {
         let a = get(&db, id).await.unwrap().unwrap();
         assert_eq!(a.status, AccountStatus::Unchecked);
         assert!(a.usable());
+        let old = login(&db, id).await.unwrap().unwrap();
 
-        set_unavailable(&db, id, now() + 60, "quota").await.unwrap();
+        set_unavailable(&db, id, &old, now() + 60, "quota")
+            .await
+            .unwrap();
         assert!(!get(&db, id).await.unwrap().unwrap().usable());
-        set_unavailable(&db, id, now() - 1, "quota").await.unwrap();
+        set_unavailable(&db, id, &old, now() - 1, "quota")
+            .await
+            .unwrap();
         assert!(get(&db, id).await.unwrap().unwrap().usable());
 
-        set_plugin_state(&db, id, Some(b"token")).await.unwrap();
+        set_plugin_state(&db, id, &old, Some(b"token"))
+            .await
+            .unwrap();
         assert_eq!(plugin_state(&db, id).await.unwrap().unwrap(), b"token");
-        set_invalid(&db, id, "wrong password").await.unwrap();
+        set_invalid(&db, id, &old, "wrong password").await.unwrap();
         assert!(!get(&db, id).await.unwrap().unwrap().usable());
         // New credentials reset the status.
         update(
@@ -256,7 +321,11 @@ mod tests {
         .unwrap();
         let a = get(&db, id).await.unwrap().unwrap();
         assert_eq!((a.status, a.priority), (AccountStatus::Unchecked, 5));
-        assert_eq!(secret(&db, id).await.unwrap().unwrap(), b"new");
+        let new = login(&db, id).await.unwrap().unwrap();
+        assert_eq!(new.secret_enc, b"new");
+        // A login that was still running with the old ones says nothing about the new ones.
+        set_invalid(&db, id, &old, "wrong password").await.unwrap();
+        assert!(get(&db, id).await.unwrap().unwrap().usable());
         // ...and drop what the plugin saved for the old ones.
         assert_eq!(plugin_state(&db, id).await.unwrap(), None);
         assert!(delete(&db, id).await.unwrap());

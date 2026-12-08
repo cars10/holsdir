@@ -29,7 +29,7 @@ use crate::Settings;
 use crate::db::packages as db;
 use crate::db::vault::Vault;
 use crate::events::{Bus, Event};
-use crate::model::{FileStatus, LogLevel, PackageView};
+use crate::model::{FileStatus, LogLevel, OrganizeStatus, PackageView};
 use holsdir_hosters::Registry;
 use sqlx::SqlitePool;
 use tokio::sync::{mpsc, oneshot};
@@ -142,6 +142,14 @@ enum Cmd {
         action: links::LinkAction,
         reply: oneshot::Sender<Result<(), EngineError>>,
     },
+    /// Queues the package's paused and failed files again.
+    Resume(String, oneshot::Sender<Result<(), EngineError>>),
+    /// Finishes the package with what is there; replies whether it did.
+    Finish(String, oneshot::Sender<bool>),
+    /// A link check found links of the package offline: maybe nothing is left to download.
+    Settled(String),
+    /// An extraction of the package ended.
+    Extracted(String),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -158,6 +166,11 @@ pub(crate) struct Inner {
     /// Serializes settings writes: read, merge, validate and save happen as one step, so two
     /// concurrent patches can't overwrite each other's fields.
     settings_write: tokio::sync::Mutex<()>,
+    /// Held from picking a free package folder name until it's stored.
+    dir_names: tokio::sync::Mutex<()>,
+    /// Held while reading what an event carries and sending it: two tasks announcing the same
+    /// thing could otherwise send the older state last, and clients would keep it.
+    emitting: tokio::sync::Mutex<()>,
     cmd: mpsc::UnboundedSender<Cmd>,
     global_bucket: Arc<Bucket>,
     hoster_buckets: Mutex<HashMap<String, Arc<Bucket>>>,
@@ -206,21 +219,30 @@ impl Inner {
     }
 
     async fn emit_file(&self, id: &str) {
+        let _emitting = self.emitting.lock().await;
         if let Ok(Some(file)) = db::get_file(&self.db, id).await {
             self.bus.send(Event::File { file });
         }
     }
 
     async fn emit_package(&self, id: &str) {
+        let _emitting = self.emitting.lock().await;
         if let Ok(Some(package)) = db::get_package(&self.db, id).await {
             self.bus.send(Event::Package { package });
         }
     }
 
     async fn emit_account(&self, id: &str) {
+        let _emitting = self.emitting.lock().await;
         if let Ok(Some(account)) = crate::db::accounts::get(&self.db, id).await {
             self.bus.send(Event::Account { account });
         }
+    }
+
+    /// Announces a removal, after the rows are gone: never before an event that still read them.
+    async fn emit_removed(&self, event: Event) {
+        let _emitting = self.emitting.lock().await;
+        self.bus.send(event);
     }
 
     fn wake(&self) {
@@ -479,6 +501,8 @@ impl Engine {
             global_bucket: Arc::new(Bucket::new(settings.speed_limit_kib * 1024)),
             settings: RwLock::new(settings),
             settings_write: tokio::sync::Mutex::default(),
+            dir_names: tokio::sync::Mutex::default(),
+            emitting: tokio::sync::Mutex::default(),
             cmd: tx,
             hoster_buckets: Mutex::default(),
             router: router::RouterState::default(),
@@ -671,23 +695,7 @@ impl Engine {
 
     /// Moves a staged package into the download list; with `start` false its files wait paused.
     pub async fn confirm_package(&self, id: &str, start: bool) -> Result<(), EngineError> {
-        if !start {
-            if !self.package(id).await?.staged {
-                return Err(EngineError::Invalid("package is not staged".into()));
-            }
-            // Paused before unstaging, so the scheduler never sees them queued.
-            let ids = db::transition_package_files(
-                &self.inner.db,
-                id,
-                &[FileStatus::Queued],
-                FileStatus::Paused,
-            )
-            .await?;
-            for file in ids {
-                self.inner.emit_file(&file).await;
-            }
-        }
-        if !db::confirm_package(&self.inner.db, id).await? {
+        if !db::confirm_package(&self.inner.db, id, start).await? {
             self.package(id).await?;
             return Err(EngineError::Invalid("package is not staged".into()));
         }
@@ -720,9 +728,11 @@ impl Engine {
         // Nothing on disk yet: the download folder follows the new name.
         let base = http::sanitize(name);
         if p.staged && base != p.dir_name {
+            let _dir_names = self.inner.dir_names.lock().await;
             let dir_name = self.unique_dir_name(&base).await?;
-            db::set_dir_name(&self.inner.db, id, &dir_name).await?;
-            msg.push_str(&format!("; folder name {dir_name}"));
+            if db::set_dir_name(&self.inner.db, id, &dir_name).await? {
+                msg.push_str(&format!("; folder name {dir_name}"));
+            }
         }
         self.inner.log(Some(id), LogLevel::Info, &msg).await;
         self.inner.emit_package(id).await;
@@ -756,22 +766,8 @@ impl Engine {
 
     /// Queues paused and failed files again (failed ones start with a fresh retry budget).
     pub async fn resume_package(&self, id: &str) -> Result<(), EngineError> {
-        // Finished without some files: those stay behind.
-        if self.package(id).await?.finished_at.is_some() {
-            return Err(EngineError::Invalid("package is finished already".into()));
-        }
-        let from = [FileStatus::Paused, FileStatus::Failed];
-        let files =
-            db::transition_package_files(&self.inner.db, id, &from, FileStatus::Queued).await?;
-        if !files.is_empty() {
-            let msg = format!("resumed: {} link(s) queued", files.len());
-            self.inner.log(Some(id), LogLevel::Info, &msg).await;
-        }
-        for file in files {
-            self.inner.emit_file(&file).await;
-        }
-        self.inner.wake();
-        Ok(())
+        self.request(|reply| Cmd::Resume(id.to_string(), reply))
+            .await?
     }
 
     pub async fn set_priority(&self, id: &str, priority: i64) -> Result<(), EngineError> {
@@ -828,6 +824,9 @@ impl Engine {
                 "7-Zip was not found on the server".into(),
             ));
         }
+        if p.organize_status == Some(OrganizeStatus::Running) {
+            return Err(EngineError::Invalid("package is being organized".into()));
+        }
         let password = password.map(str::trim).filter(|p| !p.is_empty());
         if let Some(pw) = password {
             db::set_package_password(&self.inner.db, id, Some(pw)).await?;
@@ -867,7 +866,8 @@ impl Engine {
                 "nothing was downloaded; remove the package instead".into(),
             ));
         }
-        if !package::finish(&self.inner, id, true).await {
+        let finished = self.request(|reply| Cmd::Finish(id.to_string(), reply));
+        if !finished.await? {
             return Err(EngineError::Invalid(
                 "still downloading or extracting".into(),
             ));

@@ -48,6 +48,11 @@ impl Env {
                 "/search/shows",
                 get(|Query(q): Query<Vec<(String, String)>>| async move {
                     let hit = q.iter().any(|(_, v)| v.to_lowercase().contains("bonanza"));
+                    if q.iter()
+                        .any(|(_, v)| v.to_lowercase().contains("slow show"))
+                    {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
                     Json(if hit {
                         json!([{"show": {"id": 7, "name": "Bonanza",
                             "language": "English", "premiered": "1959-09-12"}}])
@@ -409,4 +414,32 @@ async fn live_lookups() {
             "Series/Bonanza/Season 01/Bonanza - S01E01 - Eine Falle für Little Joe.mkv",
         ]
     );
+}
+
+/// Redownloading stops the organize run of the old files. Left running, it moved the new video
+/// and deleted the folder the rest was still downloading into.
+#[tokio::test]
+async fn redownload_stops_organizing() {
+    let env = Env::new("redownload", None).await;
+    let files = ["Slow.Show.S01E01.720p.mkv", "z.bin?norange=1&rate=700"];
+    let p = env.add("Slow.Show.S01E01", &files, None).await;
+    let running = |p: &PackageView| p.organize_status == Some(OrganizeStatus::Running);
+    env.wait(&p.id, running).await;
+    let started = Instant::now();
+    env.engine.redownload_package(&p.id, true).await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "waited for the lookup instead of stopping it"
+    );
+
+    // Past the old run's lookup, with the second file still downloading.
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    let now = env.engine.package(&p.id).await.unwrap();
+    assert_eq!(now.organize_status, None);
+    assert!(now.finished_at.is_none() && now.moves.is_empty());
+    assert!(env.dir.join("downloads/Slow.Show.S01E01").exists());
+
+    let p = env.wait(&p.id, organized).await;
+    assert_eq!(p.organize_status, Some(OrganizeStatus::Done));
+    assert_eq!(p.moves.len(), 1);
 }

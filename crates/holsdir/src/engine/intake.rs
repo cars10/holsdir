@@ -22,7 +22,7 @@ use regex::Regex;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use crate::engine::{Engine, EngineError, Inner, exists, guard, http, package};
+use crate::engine::{Cmd, Engine, EngineError, Inner, exists, guard, http};
 
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s"'<>\[\]]+"#).unwrap());
 
@@ -340,6 +340,7 @@ impl Engine {
         let staged = self.staged(autostart);
         let mut out = Vec::new();
         for (name, mut entries) in groups {
+            let dir_names = e.dir_names.lock().await;
             let dir_name = self.unique_dir_name(&http::sanitize(&name)).await?;
             // Downloads run in this order: by name, so an archive's parts come together and
             // each archive can be extracted (and organized) while the rest still downloads.
@@ -376,6 +377,7 @@ impl Engine {
                 self.package(&id).await
             }
             .await;
+            drop(dir_names);
             let package = match stored {
                 Ok(package) => package,
                 Err(err) => {
@@ -392,9 +394,7 @@ impl Engine {
                 &added(&package, source, staged),
             )
             .await;
-            e.bus.send(Event::Package {
-                package: package.clone(),
-            });
+            e.emit_package(&package.id).await;
             self.check_in_background(
                 package
                     .files
@@ -431,6 +431,7 @@ impl Engine {
             let mut failed = HashSet::new();
             // Packages that lost a link to download.
             let mut lost = HashSet::new();
+            let urls: Vec<String> = links.iter().map(|(_, url)| url.clone()).collect();
             let mut results = pin!(check_links(&e, links));
             while let Some((i, info)) = results.next().await {
                 if let Some(info) = info {
@@ -438,12 +439,15 @@ impl Engine {
                     // Hoster-supplied: it becomes a path, so it must stay a plain file name.
                     let name = info.name.as_deref().map(http::sanitize);
                     let before = db::get_file(&e.db, &ids[i]).await.ok().flatten();
+                    let (id, url) = (&ids[i], &urls[i]);
                     let res =
-                        db::set_file_check(&e.db, &ids[i], name.as_deref(), size, info.online);
-                    if let Err(err) = res.await {
-                        tracing::warn!(file = %ids[i], "storing link check failed: {err}");
-                    }
-                    if info.online == Some(false)
+                        db::set_file_check(&e.db, id, url, name.as_deref(), size, info.online);
+                    let stored = res.await.unwrap_or_else(|err| {
+                        tracing::warn!(file = %id, "storing link check failed: {err}");
+                        false
+                    });
+                    if stored
+                        && info.online == Some(false)
                         && let Some(f) = before
                         && f.status == FileStatus::Queued
                     {
@@ -460,11 +464,12 @@ impl Engine {
             }
             log_checks(&e, &ids, &failed).await;
             for package in lost {
-                package::downloads_settled(&e, &package).await;
+                let _ = e.cmd.send(Cmd::Settled(package));
             }
         });
     }
 
+    /// Hold `Inner::dir_names` until the name is stored, or someone else may pick it too.
     pub(crate) async fn unique_dir_name(&self, base: &str) -> Result<String, EngineError> {
         let e = &self.inner;
         if !guard::is_plain_name(base) {

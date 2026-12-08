@@ -10,6 +10,10 @@ use crate::model::{FileStatus, LogLevel, PackageView};
 
 use super::{Engine, EngineError, http};
 
+fn started() -> EngineError {
+    EngineError::Invalid("links can only be changed before the package starts".into())
+}
+
 impl Engine {
     /// The packages the given files belong to; all must be staged.
     async fn staged_sources(&self, ids: &[String]) -> Result<BTreeSet<String>, EngineError> {
@@ -20,9 +24,7 @@ impl Engine {
         let packages: BTreeSet<String> = found.into_iter().map(|(_, p)| p).collect();
         for id in &packages {
             if !self.package(id).await?.staged {
-                return Err(EngineError::Invalid(
-                    "links can only be changed before the package starts".into(),
-                ));
+                return Err(started());
             }
         }
         Ok(packages)
@@ -37,13 +39,14 @@ impl Engine {
                 self.inner
                     .log(Some(id), LogLevel::Info, "removed: no links left")
                     .await;
-                db::delete_package(&self.inner.db, id).await?;
-                self.inner
-                    .bus
-                    .send(Event::PackageRemoved { id: id.clone() });
-            } else {
-                self.inner.emit_package(id).await;
+                if db::delete_empty_package(&self.inner.db, id).await? {
+                    self.inner
+                        .emit_removed(Event::PackageRemoved { id: id.clone() })
+                        .await;
+                    continue;
+                }
             }
+            self.inner.emit_package(id).await;
         }
         Ok(())
     }
@@ -54,11 +57,14 @@ impl Engine {
             return Ok(());
         }
         let sources = self.staged_sources(ids).await?;
-        for (package, names) in self.names_by_package(ids).await? {
+        let removing = self.names_by_package(ids).await?;
+        if !db::delete_staged_files(&self.inner.db, ids).await? {
+            return Err(started());
+        }
+        for (package, names) in removing {
             let msg = format!("removed {} link(s): {}", names.len(), names.join(", "));
             self.inner.log(Some(&package), LogLevel::Info, &msg).await;
         }
-        db::delete_files(&self.inner.db, ids).await?;
         self.settle(&sources).await
     }
 
@@ -88,6 +94,7 @@ impl Engine {
                 let first = db::file_packages(&self.inner.db, &ids[..1]).await?;
                 let from = self.package(&first[0].1).await?;
                 let password = db::package_password(&self.inner.db, &from.id).await?;
+                let _dir_names = self.inner.dir_names.lock().await;
                 let dir_name = self.unique_dir_name(&http::sanitize(name)).await?;
                 let id = db::create_package(
                     &self.inner.db,
@@ -110,7 +117,11 @@ impl Engine {
             }
         };
         let moving = self.names_by_package(ids).await?;
-        db::move_files(&self.inner.db, ids, &target).await?;
+        if !db::move_files(&self.inner.db, ids, &target).await? {
+            // A package just made for them; one with links stays.
+            db::delete_empty_package(&self.inner.db, &target).await?;
+            return Err(started());
+        }
         let to = self.package(&target).await?.name;
         for (package, names) in moving.iter().filter(|(p, _)| *p != target) {
             let from = self.package(package).await?.name;

@@ -23,6 +23,9 @@ pub enum DlError {
     /// Anything retrying won't fix (other 4xx, bad data).
     #[error("{0}")]
     Fatal(String),
+    /// The hoster has no usable account and no free mode.
+    #[error("{0}")]
+    NoAccount(String),
     /// The download doesn't match its checksum. Downloaded again from scratch a few times.
     #[error("corrupt: {0}")]
     Corrupt(String),

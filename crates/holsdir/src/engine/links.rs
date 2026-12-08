@@ -74,21 +74,6 @@ impl Engine {
     }
 
     async fn link_action(&self, id: &str, action: LinkAction) -> Result<(), EngineError> {
-        let f = db::get_file(&self.inner.db, id)
-            .await?
-            .ok_or(EngineError::NotFound)?;
-        let p = self.package(&f.package_id).await?;
-        if p.staged && !matches!(action, LinkAction::Replace { .. }) {
-            return Err(EngineError::Invalid("package is not confirmed yet".into()));
-        }
-        // shortcut: a finished package may be extracted and
-        // organized already; single links there would need un-finishing it. Use the package's
-        // Redownload until someone needs more.
-        if p.finished_at.is_some() {
-            return Err(EngineError::Invalid(
-                "package is finished; redownload the whole package instead".into(),
-            ));
-        }
         self.request(|reply| Cmd::Link {
             id: id.to_string(),
             action,
@@ -96,6 +81,29 @@ impl Engine {
         })
         .await?
     }
+}
+
+/// Whether the action fits the package as it is now. Runs in the scheduler, which finishes
+/// packages, so the answer holds until the action is done.
+pub(crate) async fn allowed(
+    e: &Inner,
+    f: &FileView,
+    action: &LinkAction,
+) -> Result<(), EngineError> {
+    let p = db::get_package(&e.db, &f.package_id)
+        .await?
+        .ok_or(EngineError::NotFound)?;
+    if p.staged && !matches!(action, LinkAction::Replace { .. }) {
+        return Err(EngineError::Invalid("package is not confirmed yet".into()));
+    }
+    // shortcut: a finished package may be extracted and organized already; single links there
+    // would need un-finishing it. Use the package's Redownload until someone needs more.
+    if p.finished_at.is_some() {
+        return Err(EngineError::Invalid(
+            "package is finished; redownload the whole package instead".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The package's archive sets that have `name` as one of their parts, as they are now.

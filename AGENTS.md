@@ -72,6 +72,38 @@ Rules for these:
 inside a `Cmd` handler (network, deleting big folders) holds up every other pause, remove and
 reorder command. Keep it out of there.
 
+## Race conditions
+
+Most of our worst bugs were races: deleted downloads, broken archives, accounts marked invalid.
+For every change, ask: **what if something else happens between this read and this write, or
+during this `await`?** Think of pause, remove, redownload, a second click, a second file starting
+at the same moment, a finished extraction, a restart.
+
+- **The scheduler loop owns packages.** Finishing, resuming, resetting and removing a package, and
+  starting or stopping transfers, happen only there. Other tasks and API handlers send a `Cmd`
+  (`Cmd::Extracted`, `Cmd::Finish`...). Never call into `engine/package.rs` from elsewhere.
+- **Check in the write, not before it.** A check followed by a write is two steps. Put the
+  condition into the SQL (`UPDATE ... WHERE status = 'pending'`), look at `rows_affected`, and
+  handle "it changed meanwhile". See `claim_file`, `claim_organize`, `set_package_finished`,
+  `archives::create`. Several statements that belong together go into one transaction.
+- **Results of slow work may be out of date.** Store them only if what they are about is still
+  the same: `set_file_check` compares the URL, `accounts::set_state` the login details.
+- **Work on a package's folder must be stoppable.** Register it with a `CancellationToken` before
+  claiming it. Remove and redownload change the rows first, then cancel and wait, then touch the
+  folder (`extract::cancel_package`, `organize::cancel_package`). Stop quickly, since the loop
+  waits, and check the token before deleting anything.
+- **Files get their final name last**, once they are complete and checked. A stop or crash at any
+  point must leave something the next run can go on from.
+- **Announce through `emit_*`**, never `bus.send` with a package, file, account or archive you
+  read earlier: clients would keep the older state if it arrives last.
+- **Plugins are called in parallel**, for several files on one account. Shared state (sessions,
+  cookies) needs one `tokio::sync::Mutex` around the whole "check, log in, store" step, as in
+  `Ddownload::open_session`.
+- Never hold a `std::sync::Mutex` across an `await`. Never wait for a `Cmd` reply inside the
+  scheduler loop, or in work the loop waits for: that deadlocks.
+- A fixed race gets a test that forces the bad timing (a slow server, a blocked read, two calls in
+  `tokio::join!`), not one that hopes for it.
+
 ## Conventions
 
 - Every state change goes to SQLite first, then the bus (`emit_file`, `emit_package`,

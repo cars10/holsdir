@@ -1,4 +1,7 @@
 //! Package-level transitions: a file settled, downloads done, package finished.
+//!
+//! Everything here runs in the scheduler loop. Other tasks send it a `Cmd`: between a file being
+//! done and its archive being registered, a package looks complete to anyone else.
 
 use crate::db::packages as db;
 use crate::model::{ArchiveStatus, FileStatus, LogLevel};
@@ -91,6 +94,18 @@ pub(crate) async fn finish(e: &Inner, package_id: &str, force: bool) -> bool {
         hooks::fire(e, "package_failed", Some(&p), &[("reason", reason)]);
         return false;
     }
+    // The folder is in place since the download started; its name was unique then.
+    let dir_name = p.dir_name.clone();
+    let path = e.download_dir().join(&dir_name).display().to_string();
+    match db::set_package_finished(&e.db, &p.id, &dir_name, &path).await {
+        Ok(true) => {}
+        // A link check or an account that works again just queued one of its files.
+        Ok(false) => return false,
+        Err(err) => {
+            tracing::error!(package = p.id, "{err}");
+            return false;
+        }
+    }
     // Their partial files are as big as the whole file, and of no use anymore.
     for f in &missing {
         links::delete_part(e, &p, f).await;
@@ -98,12 +113,6 @@ pub(crate) async fn finish(e: &Inner, package_id: &str, force: bool) -> bool {
     if !missing.is_empty() {
         let msg = format!("finishing without {names}");
         e.log(Some(package_id), LogLevel::Warn, &msg).await;
-    }
-    // The folder is in place since the download started; its name was unique then.
-    let dir_name = p.dir_name.clone();
-    let path = e.download_dir().join(&dir_name).display().to_string();
-    if let Err(err) = db::set_package_finished(&e.db, &p.id, &dir_name, &path).await {
-        tracing::error!(package = p.id, "{err}");
     }
     e.emit_package(&p.id).await;
     let Ok(Some(p)) = db::get_package(&e.db, package_id).await else {
@@ -129,6 +138,39 @@ pub(crate) async fn finish(e: &Inner, package_id: &str, force: bool) -> bool {
         .await;
     }
     true
+}
+
+/// An extraction ended. One retried on a finished package can complete it now.
+pub(crate) async fn extracted(e: &Inner, package_id: &str) {
+    let Ok(Some(p)) = db::get_package(&e.db, package_id).await else {
+        return;
+    };
+    if p.finished_at.is_none() {
+        finish_if_complete(e, package_id).await;
+    } else if p.archives.iter().all(|a| a.status == ArchiveStatus::Done) {
+        hooks::fire(e, "package_finished", Some(&p), &[]);
+        organize::queue(e, &p).await;
+        drop_download_dir(e, &p).await;
+    }
+    // An organize run may have waited for this extraction.
+    e.organize.notify.notify_one();
+    e.emit_package(package_id).await;
+}
+
+/// At startup: finishes packages that were complete when holsdir stopped before it got to that.
+pub(crate) async fn recover(e: &Inner) {
+    for p in db::list_packages(&e.db).await.unwrap_or_default() {
+        if p.staged
+            || p.finished_at.is_some()
+            || p.files.is_empty()
+            || p.files.iter().any(|f| f.status != FileStatus::Done)
+            || !failed_archives(&p).is_empty()
+        {
+            continue;
+        }
+        extract::register_sets(e, &p).await;
+        finish_if_complete(e, &p.id).await;
+    }
 }
 
 pub(crate) fn failed_archives(p: &crate::model::PackageView) -> Vec<String> {

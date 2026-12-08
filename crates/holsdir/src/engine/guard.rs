@@ -3,6 +3,7 @@
 //! overwrites a file it finds in its way.
 
 use std::path::{Component, Path, PathBuf};
+use tokio_util::sync::CancellationToken;
 
 /// One plain path segment: not empty, not `.`/`..`, no separators. Package folder names and
 /// archive part names must be this, or joining them could point anywhere.
@@ -164,8 +165,13 @@ pub(crate) async fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     .await?
 }
 
-/// Copies into a new file; never truncates an existing one.
-pub(crate) async fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Copies into a new file; never truncates an existing one. Can take minutes, so it stops when
+/// cancelled.
+pub(crate) async fn copy_new(
+    from: &Path,
+    to: &Path,
+    cancel: &CancellationToken,
+) -> std::io::Result<()> {
     let mut src = tokio::fs::File::open(from).await?;
     let mut dst = tokio::fs::OpenOptions::new()
         .write(true)
@@ -173,11 +179,15 @@ pub(crate) async fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
         .open(to)
         .await?;
     // From here on `to` is ours: a failed copy removes it again.
-    let res = async {
+    let copy = async {
         tokio::io::copy(&mut src, &mut dst).await?;
         dst.sync_all().await
-    }
-    .await;
+    };
+    let res = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(std::io::Error::other("cancelled")),
+        r = copy => r,
+    };
     if res.is_err() {
         let _ = tokio::fs::remove_file(to).await;
     }
@@ -360,7 +370,9 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-        let err = copy_new(&dir.join("a"), &dir.join("b")).await.unwrap_err();
+        let err = copy_new(&dir.join("a"), &dir.join("b"), &CancellationToken::new())
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(dir.join("b")).unwrap(), "users");
         rename_new(&dir.join("a"), &dir.join("c")).await.unwrap();

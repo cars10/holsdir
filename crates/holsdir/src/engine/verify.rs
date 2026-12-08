@@ -69,7 +69,7 @@ async fn known_crcs(e: &Inner, package_id: &str, dir: &Path) -> HashMap<String, 
     out
 }
 
-/// Runs on every finished download: an SFV checks the files that came before it, any other
+/// Runs on every finished download, still a `.part` at `path`: an SFV checks the files that came before it, any other
 /// file is checked against the SFVs there are.
 pub(crate) async fn after_download(
     e: &Inner,
@@ -146,10 +146,12 @@ async fn sfv_arrived(e: &Inner, package_id: &str, dir: &Path, sfv: &Path) {
         }
         // Hashing took a while: only a file that is still done and not taken up by an
         // extraction meanwhile goes again; one redownloaded or removed meanwhile is left alone.
-        if in_a_set(e, package_id, &f.name).await
-            || !db::reset_done_file(&e.db, &f.id).await.unwrap_or(false)
-        {
+        if !db::reset_done_file(&e.db, &f.id).await.unwrap_or(false) {
             continue;
+        }
+        // First thing: left there, the new download would get another name.
+        if let Err(err) = e.remove_package_file(&p, &path).await {
+            tracing::warn!("removing {}: {err}", path.display());
         }
         e.log(
             Some(package_id),
@@ -160,9 +162,6 @@ async fn sfv_arrived(e: &Inner, package_id: &str, dir: &Path, sfv: &Path) {
             ),
         )
         .await;
-        if let Err(err) = e.remove_package_file(&p, &path).await {
-            tracing::warn!("removing {}: {err}", path.display());
-        }
         e.emit_file(&f.id).await;
     }
     e.wake();

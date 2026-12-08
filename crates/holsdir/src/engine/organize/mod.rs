@@ -10,10 +10,11 @@ pub mod release;
 pub mod template;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 use crate::db::packages as db;
 use crate::model::{LogLevel, OrganizeStatus, PackageView};
@@ -30,9 +31,26 @@ const VIDEO: &[&str] = &[
 ];
 const SUBTITLES: &[&str] = &["srt", "ass", "ssa", "sub", "idx", "sup", "vtt"];
 
+const CANCELLED: &str = "cancelled";
+
 #[derive(Default)]
 pub(crate) struct OrganizeState {
     pub notify: Arc<Notify>,
+    /// The package being organized, and its stop signal.
+    running: Mutex<Option<(String, CancellationToken)>>,
+}
+
+/// Stops the package's organize run and waits until it ended. For when its folder goes: the run
+/// would otherwise move files of, and then delete, whatever takes the folder's place.
+pub(crate) async fn cancel_package(e: &Inner, package_id: &str) {
+    let running = || {
+        let running = e.organize.running.lock().unwrap();
+        running.clone().filter(|(id, _)| id == package_id)
+    };
+    if let Some((_, cancel)) = running() {
+        cancel.cancel();
+        extract::wait_stopped(package_id, "organizing", || running().is_some()).await;
+    }
 }
 
 pub(crate) fn enabled(e: &Inner, p: &PackageView) -> bool {
@@ -63,9 +81,13 @@ pub(crate) async fn worker(engine: Weak<Inner>) {
         {
             let Some(e) = engine.upgrade() else { return };
             for id in db::organize_pending(&e.db).await.unwrap_or_default() {
+                // Before the claim: whoever resets the package after it finds the run here.
+                let cancel = CancellationToken::new();
+                *e.organize.running.lock().unwrap() = Some((id.clone(), cancel.clone()));
                 if db::claim_organize(&e.db, &id).await.unwrap_or(false) {
-                    run(&e, &id).await;
+                    run(&e, &id, &cancel).await;
                 }
+                *e.organize.running.lock().unwrap() = None;
             }
         }
         tokio::select! {
@@ -84,13 +106,17 @@ struct Moved {
     what: String,
 }
 
-async fn run(e: &Inner, id: &str) {
+async fn run(e: &Inner, id: &str, cancel: &CancellationToken) {
     let Ok(Some(p)) = db::get_package(&e.db, id).await else {
         return;
     };
     e.emit_package(id).await;
     e.log(Some(id), LogLevel::Info, "organizing").await;
-    let result = organize(e, &p).await;
+    let result = organize(e, &p, cancel).await;
+    // The package was removed or starts over: nothing to report.
+    if cancel.is_cancelled() {
+        return;
+    }
     // Report on everything moved for the package, including archives organized early.
     let p = db::get_package(&e.db, id).await.ok().flatten().unwrap_or(p);
     let (status, note) = match result {
@@ -154,7 +180,7 @@ async fn roots(e: &Inner, p: &PackageView) -> Vec<PathBuf> {
     roots
 }
 
-async fn organize(e: &Inner, p: &PackageView) -> Result<(), String> {
+async fn organize(e: &Inner, p: &PackageView, cancel: &CancellationToken) -> Result<(), String> {
     let s = e.settings();
     let roots = roots(e, p).await;
     if roots.is_empty() {
@@ -171,8 +197,8 @@ async fn organize(e: &Inner, p: &PackageView) -> Result<(), String> {
     .await
     .map_err(|e| e.to_string())?;
 
-    let (moved, problems) = place(e, &s, p, &roots, &files).await;
-    record(e, &p.id, &moved).await;
+    let (moved, problems) = place(e, &s, p, &roots, &files, cancel).await;
+    record(e, &p.id, &moved, cancel).await;
     // Before the folder goes: what couldn't be moved is still in it.
     if !problems.is_empty() {
         return Err(problems.join("; "));
@@ -183,6 +209,9 @@ async fn organize(e: &Inner, p: &PackageView) -> Result<(), String> {
     if anything_moved && s.extract_cleanup != Cleanup::Keep && !extract::has_unextracted(p) {
         let mut removed = true;
         for root in &roots {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
             let (level, msg) = match e.remove_package_dir(root, p).await {
                 Ok(()) => (
                     LogLevel::Info,
@@ -208,7 +237,13 @@ async fn organize(e: &Inner, p: &PackageView) -> Result<(), String> {
 /// Organizes the videos one archive produced right after extracting it, while the rest of the
 /// package is still downloading. The package's own organize run later handles what's left and
 /// cleans up. Failures are only logged: that later run tries again.
-pub(crate) async fn early(e: &Inner, p: &PackageView, out: &Path, entries: &[String]) {
+pub(crate) async fn early(
+    e: &Inner,
+    p: &PackageView,
+    out: &Path,
+    entries: &[String],
+    cancel: &CancellationToken,
+) {
     if !enabled(e, p) {
         return;
     }
@@ -227,10 +262,13 @@ pub(crate) async fn early(e: &Inner, p: &PackageView, out: &Path, entries: &[Str
         .map(|x| out.join(x))
         .filter(|f| f.is_file())
         .collect();
-    let (moved, problems) = place(e, &s, p, &roots, &files).await;
+    let (moved, problems) = place(e, &s, p, &roots, &files, cancel).await;
     if !moved.is_empty() {
-        record(e, &p.id, &moved).await;
+        record(e, &p.id, &moved, cancel).await;
         e.emit_package(&p.id).await;
+    }
+    if cancel.is_cancelled() {
+        return;
     }
     for msg in problems {
         let msg = format!("organize (early): {msg}");
@@ -238,17 +276,20 @@ pub(crate) async fn early(e: &Inner, p: &PackageView, out: &Path, entries: &[Str
     }
 }
 
-async fn record(e: &Inner, id: &str, moved: &[Moved]) {
+/// Logs the moves, and stores them unless the package starts over: they aren't of its new files.
+async fn record(e: &Inner, id: &str, moved: &[Moved], cancel: &CancellationToken) {
     for m in moved {
-        let _ = db::add_move(
-            &e.db,
-            id,
-            &m.from.display().to_string(),
-            &m.to.display().to_string(),
-            m.size,
-            m.unsorted,
-        )
-        .await;
+        if !cancel.is_cancelled() {
+            let _ = db::add_move(
+                &e.db,
+                id,
+                &m.from.display().to_string(),
+                &m.to.display().to_string(),
+                m.size,
+                m.unsorted,
+            )
+            .await;
+        }
         e.log(
             Some(id),
             LogLevel::Info,
@@ -271,6 +312,7 @@ async fn place(
     p: &PackageView,
     roots: &[PathBuf],
     files: &[PathBuf],
+    cancel: &CancellationToken,
 ) -> (Vec<Moved>, Vec<String>) {
     let videos: Vec<&PathBuf> = files
         .iter()
@@ -287,6 +329,10 @@ async fn place(
     let mut moved = Vec::new();
     let mut problems = Vec::new();
     for video in videos {
+        if cancel.is_cancelled() {
+            problems.push(CANCELLED.into());
+            break;
+        }
         if let Err(msg) = place_video(
             e,
             s,
@@ -297,6 +343,7 @@ async fn place(
             &mut lookup,
             &mut moved,
             &mut problems,
+            cancel,
         )
         .await
         {
@@ -323,6 +370,7 @@ async fn place_video(
     lookup: &mut Lookup<'_>,
     moved: &mut Vec<Moved>,
     problems: &mut Vec<String>,
+    cancel: &CancellationToken,
 ) -> Result<(), String> {
     let shown = video.file_name().unwrap_or_default().to_string_lossy();
     if size_of(video).await == Some(0) {
@@ -335,16 +383,23 @@ async fn place_video(
         .map(PathBuf::as_path)
         .unwrap_or(Path::new("/"));
     let release = recognise(video, root, p);
-    let info = match &e.mediainfo {
-        Some(probe) => probe.probe(video).await.unwrap_or_default(),
-        None => MediaInfo::default(),
-    };
     let lang = s
         .organize_language
         .clone()
         .or(release.language.map(String::from))
         .unwrap_or_else(|| "en".into());
-    let (vars, (name, dir, template)) = names(lookup, s, p, video, &release, &info, &lang).await;
+    let named = async {
+        let info = match &e.mediainfo {
+            Some(probe) => probe.probe(video).await.unwrap_or_default(),
+            None => MediaInfo::default(),
+        };
+        names(lookup, s, p, video, &release, &info, &lang).await
+    };
+    let (vars, (name, dir, template)) = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(CANCELLED.into()),
+        n = named => n,
+    };
     let what = describe(&release, &vars);
     let base = template::render(template, &vars)?;
     let base = match (base.is_absolute(), dir) {
@@ -366,7 +421,7 @@ async fn place_video(
         .extension()
         .map(|x| x.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let to = move_file(video, &with_suffix(&base, &format!(".{ext}")))
+    let to = move_file(video, &with_suffix(&base, &format!(".{ext}")), cancel)
         .await
         .map_err(|err| {
             let dir = base.parent().unwrap_or(&base);
@@ -383,7 +438,7 @@ async fn place_video(
             .map(|x| x.to_string_lossy())
             .unwrap_or_default();
         let target = with_suffix(&final_base, &format!("{rest}.{ext}"));
-        match move_file(sub, &target).await {
+        match move_file(sub, &target, cancel).await {
             Ok(to) => moved.push(Moved {
                 size: size_of(&to).await,
                 from: (*sub).clone(),
@@ -686,7 +741,11 @@ fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Moves without overwriting: a taken name gets " (2)", " (3)", ...
-async fn move_file(src: &Path, target: &Path) -> std::io::Result<PathBuf> {
+async fn move_file(
+    src: &Path,
+    target: &Path,
+    cancel: &CancellationToken,
+) -> std::io::Result<PathBuf> {
     if let Some(parent) = target.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
@@ -706,7 +765,7 @@ async fn move_file(src: &Path, target: &Path) -> std::io::Result<PathBuf> {
         let res = match guard::rename_new(src, &to).await {
             // Another drive: copy, then delete the original.
             Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
-                match guard::copy_new(src, &to).await {
+                match guard::copy_new(src, &to, cancel).await {
                     Ok(()) => match tokio::fs::remove_file(src).await {
                         Ok(()) => return Ok(to),
                         // Take the copy back, or the next try would leave a second one. Only

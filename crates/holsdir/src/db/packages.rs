@@ -214,14 +214,21 @@ pub async fn reset_package(db: &SqlitePool, id: &str, status: FileStatus) -> sql
     Ok(true)
 }
 
+/// Marks the package finished; false if it already is, or if something of it was queued again or
+/// is being extracted by now.
 pub async fn set_package_finished(
     db: &SqlitePool,
     id: &str,
     dir_name: &str,
     path: &str,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE packages SET finished_at = ?, dir_name = ?, download_path = ? WHERE id = ?",
+) -> sqlx::Result<bool> {
+    let res = sqlx::query(
+        "UPDATE packages SET finished_at = ?, dir_name = ?, download_path = ?
+         WHERE id = ? AND finished_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM files f WHERE f.package_id = packages.id
+                           AND f.status NOT IN ('done', 'offline', 'failed'))
+           AND NOT EXISTS (SELECT 1 FROM archive_sets a WHERE a.package_id = packages.id
+                           AND a.status IN ('pending', 'extracting', 'organizing'))",
     )
     .bind(now())
     .bind(dir_name)
@@ -229,7 +236,7 @@ pub async fn set_package_finished(
     .bind(id)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(res.rows_affected() > 0)
 }
 
 pub async fn package_password(db: &SqlitePool, id: &str) -> sqlx::Result<Option<String>> {
@@ -242,13 +249,27 @@ pub async fn package_password(db: &SqlitePool, id: &str) -> sqlx::Result<Option<
     )
 }
 
-/// Moves a staged package into the queue. Returns false if it wasn't staged.
-pub async fn confirm_package(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+/// Moves a staged package into the queue, with `start` false paused. One step, so the scheduler
+/// never sees files that should be paused queued. Returns false if it wasn't staged.
+pub async fn confirm_package(db: &SqlitePool, id: &str, start: bool) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
     let res = sqlx::query("UPDATE packages SET staged = 0 WHERE id = ? AND staged = 1")
         .bind(id)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
-    Ok(res.rows_affected() > 0)
+    if res.rows_affected() == 0 {
+        return Ok(false);
+    }
+    if !start {
+        sqlx::query(
+            "UPDATE files SET status = 'paused' WHERE package_id = ? AND status = 'queued'",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 pub async fn rename_package(db: &SqlitePool, id: &str, name: &str) -> sqlx::Result<bool> {
@@ -275,15 +296,17 @@ pub async fn set_package_password(
 
 /// Stores a link check (only fields that were found): offline links that wait stop waiting,
 /// ones online again queue again. Name and size stay once the download started, since the
-/// partial file on disk carries them.
+/// partial file on disk carries them. False if there was nothing to store it for: the link was
+/// replaced or removed, or the package finished, since the check started.
 pub async fn set_file_check(
     db: &SqlitePool,
     id: &str,
+    url: &str,
     name: Option<&str>,
     size: Option<i64>,
     online: Option<bool>,
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<bool> {
+    let res = sqlx::query(
         "UPDATE files SET
             name = CASE WHEN bytes_done = 0 AND status IN ('queued', 'offline', 'paused') THEN COALESCE(?, name) ELSE name END,
             size = CASE WHEN bytes_done = 0 AND status IN ('queued', 'offline', 'paused') THEN COALESCE(?, size) ELSE size END,
@@ -292,7 +315,8 @@ pub async fn set_file_check(
                           WHEN ? = 1 AND status = 'offline' THEN 'queued'
                           ELSE status END,
             error = CASE WHEN ? = 1 AND status = 'offline' THEN NULL ELSE error END
-         WHERE id = ?",
+         WHERE id = ? AND url = ?
+           AND package_id IN (SELECT id FROM packages WHERE finished_at IS NULL)",
     )
     .bind(name)
     .bind(size)
@@ -301,9 +325,10 @@ pub async fn set_file_check(
     .bind(online)
     .bind(online)
     .bind(id)
+    .bind(url)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(res.rows_affected() > 0)
 }
 
 pub async fn set_route(db: &SqlitePool, id: &str, route: &str) -> sqlx::Result<()> {
@@ -330,17 +355,57 @@ pub async fn file_packages(db: &SqlitePool, ids: &[String]) -> sqlx::Result<Vec<
     Ok(out)
 }
 
-/// Moves files to another package, keeping their order behind its existing files.
-pub async fn move_files(db: &SqlitePool, ids: &[String], to: &str) -> sqlx::Result<()> {
+/// Moves files between staged packages, keeping their order behind the target's existing files.
+/// All or nothing: false if one of the packages started meanwhile.
+pub async fn move_files(db: &SqlitePool, ids: &[String], to: &str) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
     for id in ids {
-        sqlx::query("UPDATE files SET package_id = ? WHERE id = ?")
-            .bind(to)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        let res = sqlx::query(
+            "UPDATE files SET package_id = ?1
+             WHERE id = ?2 AND package_id IN (SELECT id FROM packages WHERE staged = 1)
+               AND EXISTS (SELECT 1 FROM packages WHERE id = ?1 AND staged = 1)",
+        )
+        .bind(to)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Ok(false);
+        }
     }
-    tx.commit().await
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Deletes files of staged packages. All or nothing: false if a package started meanwhile.
+pub async fn delete_staged_files(db: &SqlitePool, ids: &[String]) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
+    for id in ids {
+        let res = sqlx::query(
+            "DELETE FROM files
+             WHERE id = ? AND package_id IN (SELECT id FROM packages WHERE staged = 1)",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Ok(false);
+        }
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Deletes the package if it has no files; links may have been moved into it meanwhile.
+pub async fn delete_empty_package(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
+    let res = sqlx::query(
+        "DELETE FROM packages
+         WHERE id = ? AND NOT EXISTS (SELECT 1 FROM files WHERE package_id = packages.id)",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
 }
 
 pub async fn delete_files(db: &SqlitePool, ids: &[String]) -> sqlx::Result<()> {
@@ -364,13 +429,14 @@ pub async fn set_extract_path(db: &SqlitePool, id: &str, path: &str) -> sqlx::Re
     Ok(())
 }
 
-pub async fn set_dir_name(db: &SqlitePool, id: &str, dir_name: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE packages SET dir_name = ? WHERE id = ?")
+/// Only while staged: once started, files are in the folder. Returns whether it was set.
+pub async fn set_dir_name(db: &SqlitePool, id: &str, dir_name: &str) -> sqlx::Result<bool> {
+    let res = sqlx::query("UPDATE packages SET dir_name = ? WHERE id = ? AND staged = 1")
         .bind(dir_name)
         .bind(id)
         .execute(db)
         .await?;
-    Ok(())
+    Ok(res.rows_affected() > 0)
 }
 
 pub async fn set_package_extract(
@@ -421,10 +487,14 @@ pub async fn organize_pending(db: &SqlitePool) -> sqlx::Result<Vec<String>> {
         .await
 }
 
-/// Takes a pending package; false if someone else did.
+/// Takes a pending package; false if it's no longer pending, or an archive of it is (being)
+/// extracted: organizing deletes the folder. It stays pending then.
 pub async fn claim_organize(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     let res = sqlx::query(
-        "UPDATE packages SET organize_status = 'running' WHERE id = ? AND organize_status = 'pending'",
+        "UPDATE packages SET organize_status = 'running'
+         WHERE id = ? AND organize_status = 'pending'
+           AND NOT EXISTS (SELECT 1 FROM archive_sets a WHERE a.package_id = packages.id
+                           AND a.status IN ('pending', 'extracting', 'organizing'))",
     )
     .bind(id)
     .execute(db)
@@ -432,13 +502,15 @@ pub async fn claim_organize(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     Ok(res.rows_affected() > 0)
 }
 
+/// Ends a run. A package that was reset meanwhile (redownload) isn't running anymore and is left
+/// alone.
 pub async fn set_organize_status(
     db: &SqlitePool,
     id: &str,
     status: OrganizeStatus,
     note: Option<&str>,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE packages SET organize_status = ?, organize_note = ? WHERE id = ?")
+    sqlx::query("UPDATE packages SET organize_status = ?, organize_note = ? WHERE id = ? AND organize_status = 'running'")
         .bind(status)
         .bind(note)
         .bind(id)
@@ -544,7 +616,8 @@ pub async fn failed_or_waiting_files(db: &SqlitePool) -> sqlx::Result<Vec<FileVi
 pub async fn requeue_file(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     let res = sqlx::query(
         "UPDATE files SET status = 'queued', retry_at = NULL, error = NULL, retries = 0
-         WHERE id = ? AND status IN ('failed', 'waiting')",
+         WHERE id = ? AND status IN ('failed', 'waiting')
+           AND package_id IN (SELECT id FROM packages WHERE finished_at IS NULL)",
     )
     .bind(id)
     .execute(db)
@@ -608,14 +681,16 @@ pub async fn clear_progress(db: &SqlitePool, id: &str) -> sqlx::Result<()> {
     tx.commit().await
 }
 
-/// `reset_file` for a downloaded file, only if it is still done: something may have changed it
-/// while it was being checked. Returns whether it was reset.
+/// `reset_file` for a downloaded file, only if it is still done and no archive set needs it:
+/// something may have changed while it was being checked. Returns whether it was reset.
 pub async fn reset_done_file(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
     let res = sqlx::query(
         "UPDATE files SET status = 'queued', bytes_done = 0, retries = 0, retry_at = NULL,
              error = NULL, route = NULL
-         WHERE id = ? AND status = 'done'",
+         WHERE id = ? AND status = 'done'
+           AND NOT EXISTS (SELECT 1 FROM archive_sets a, json_each(a.parts) part
+                           WHERE a.package_id = files.package_id AND part.value = files.name)",
     )
     .bind(id)
     .execute(&mut *tx)
@@ -804,14 +879,14 @@ mod tests {
             .await
             .unwrap();
         let f = package_files(&db, &id).await.unwrap()[0].id.clone();
-        set_file_check(&db, &f, None, None, Some(false))
+        set_file_check(&db, &f, "http://x/a", None, None, Some(false))
             .await
             .unwrap();
         assert_eq!(
             package_files(&db, &id).await.unwrap()[0].status,
             FileStatus::Offline
         );
-        set_file_check(&db, &f, None, None, Some(true))
+        set_file_check(&db, &f, "http://x/a", None, None, Some(true))
             .await
             .unwrap();
         assert_eq!(
@@ -819,6 +894,34 @@ mod tests {
             FileStatus::Queued,
             "online again"
         );
+    }
+
+    /// Clicking Start right after renaming sends both at once, and a link check may still run.
+    #[tokio::test]
+    async fn started_packages_keep_folder_and_links() {
+        let db = crate::db::connect_memory().await;
+        let files = [file("http://x/a")];
+        let a = create_package(&db, "a", "a", None, true, &files)
+            .await
+            .unwrap();
+        let b = create_package(&db, "b", "b", None, true, &[])
+            .await
+            .unwrap();
+        let ids = [files[0].id.clone()];
+        assert!(set_dir_name(&db, &a, "a2").await.unwrap());
+        assert!(!delete_empty_package(&db, &a).await.unwrap());
+        assert!(confirm_package(&db, &a, false).await.unwrap());
+        let f = &package_files(&db, &a).await.unwrap()[0];
+        assert_eq!(f.status, FileStatus::Paused);
+
+        assert!(!set_dir_name(&db, &a, "a3").await.unwrap());
+        assert!(!move_files(&db, &ids, &b).await.unwrap());
+        assert!(!delete_staged_files(&db, &ids).await.unwrap());
+        let stored = set_file_check(&db, &ids[0], "http://x/old", None, None, Some(false));
+        assert!(!stored.await.unwrap(), "result for a replaced link");
+        let p = get_package(&db, &a).await.unwrap().unwrap();
+        assert_eq!((p.dir_name.as_str(), p.files.len()), ("a2", 1));
+        assert_eq!(p.files[0].online, None);
     }
 
     /// Updates made from what was read a while ago only apply if the file is still in that
@@ -877,6 +980,11 @@ mod tests {
             .await
             .unwrap();
         for id in [&empty, &moved] {
+            sqlx::query("UPDATE packages SET organize_status = 'running' WHERE id = ?")
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
             set_organize_status(&db, id, OrganizeStatus::Done, Some("n"))
                 .await
                 .unwrap();
@@ -930,8 +1038,8 @@ mod tests {
             .unwrap();
         let staged = staged.as_str();
         assert_eq!(runnable_files(&db).await.unwrap().len(), 3);
-        assert!(confirm_package(&db, staged).await.unwrap());
-        assert!(!confirm_package(&db, staged).await.unwrap());
+        assert!(confirm_package(&db, staged, true).await.unwrap());
+        assert!(!confirm_package(&db, staged, true).await.unwrap());
         assert_eq!(runnable_files(&db).await.unwrap().len(), 4);
         delete_package(&db, staged).await.unwrap();
 

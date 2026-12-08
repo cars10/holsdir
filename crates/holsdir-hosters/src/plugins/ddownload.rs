@@ -42,7 +42,18 @@ static SIZE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Requests spent looking for the backend that holds a session before calling it expired.
 const BACKEND_ATTEMPTS: usize = 12;
+/// Fresh logins tried before the account is paused.
+const LOGIN_ATTEMPTS: usize = 2;
 const USER_AGENT: &str = "JDownloader2";
+
+/// A session the account page just accepted.
+struct Session {
+    /// The login cookies alone, as cached in [`Ddownload::sessions`].
+    login: String,
+    /// The login cookies plus the backend that knows them.
+    cookie: String,
+    account_page: String,
+}
 
 pub struct Ddownload {
     web: String,
@@ -54,6 +65,9 @@ pub struct Ddownload {
     /// several backends and only the one holding the session accepts it; browsers keep
     /// this cookie, so we do too.
     backends: Mutex<HashMap<String, String>>,
+    /// Held while a session is opened: files starting together would each log in and
+    /// overwrite the backend the others' sessions live on.
+    opening: tokio::sync::Mutex<()>,
 }
 
 impl Default for Ddownload {
@@ -71,6 +85,7 @@ impl Ddownload {
             ctx: Ctx::with_user_agent(USER_AGENT),
             sessions: Mutex::default(),
             backends: Mutex::default(),
+            opening: tokio::sync::Mutex::default(),
         }
     }
 
@@ -82,16 +97,7 @@ impl Ddownload {
     /// if that expired) shows the expiry date and the traffic left (daily Ultimate traffic
     /// plus bought extra, in MB).
     async fn web_account_info(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<AccountInfo> {
-        let cookie = self.session(ctx, creds).await?;
-        let page = match self.account_page(ctx, creds, &cookie).await? {
-            Some(page) => page,
-            None => {
-                let cookie = self.login(ctx, creds).await?;
-                self.account_page(ctx, creds, &cookie)
-                    .await?
-                    .ok_or_else(|| HostError::AuthFailed("session rejected after login".into()))?
-            }
-        };
+        let page = self.open_session(ctx, creds, None).await?.account_page;
         let expires_at = EXPIRES.captures(&page).and_then(|c| parse_dmy(&c[1]));
         Ok(AccountInfo {
             // shortcut: without a readable expiry a logged-in account counts as premium; a free
@@ -210,17 +216,48 @@ impl Ddownload {
         Ok(None)
     }
 
-    async fn session(&self, ctx: &Ctx, creds: &Credentials) -> HostResult<String> {
+    /// The cached session if the site still accepts it, otherwise a fresh login. `stale` is a
+    /// login the caller saw rejected: it isn't reused, but one opened meanwhile is.
+    async fn open_session(
+        &self,
+        ctx: &Ctx,
+        creds: &Credentials,
+        stale: Option<&str>,
+    ) -> HostResult<Session> {
+        let _opening = self.opening.lock().await;
         let cached = self
             .sessions
             .lock()
             .unwrap()
             .get(&session_key(creds))
-            .cloned();
-        match cached {
-            Some(c) => Ok(c),
-            None => self.login(ctx, creds).await,
+            .cloned()
+            .filter(|c| Some(c.as_str()) != stale);
+        if let Some(login) = cached
+            && let Some(session) = self.verify(ctx, creds, login).await?
+        {
+            return Ok(session);
         }
+        for _ in 0..LOGIN_ATTEMPTS {
+            let login = self.login(ctx, creds).await?;
+            if let Some(session) = self.verify(ctx, creds, login).await? {
+                return Ok(session);
+            }
+        }
+        Err(session_rejected())
+    }
+
+    async fn verify(
+        &self,
+        ctx: &Ctx,
+        creds: &Credentials,
+        login: String,
+    ) -> HostResult<Option<Session>> {
+        let page = self.account_page(ctx, creds, &login).await?;
+        Ok(page.map(|account_page| Session {
+            cookie: self.with_backend(creds, &login),
+            login,
+            account_page,
+        }))
     }
 
     async fn try_resolve(
@@ -448,23 +485,24 @@ impl Hoster for Ddownload {
             return Err(HostError::CaptchaRequired);
         };
         let id = Self::file_id(url).ok_or(HostError::Offline)?;
-        let cookie = self.session(ctx, creds).await?;
-        if self.account_page(ctx, creds, &cookie).await?.is_some()
-            && let Some(link) = self
-                .try_resolve(ctx, &id, &self.with_backend(creds, &cookie))
-                .await?
-        {
+        let session = self.open_session(ctx, creds, None).await?;
+        if let Some(link) = self.try_resolve(ctx, &id, &session.cookie).await? {
             return Ok(link);
         }
-        // Session expired: log in again once.
-        let rejected = || HostError::AuthFailed("session rejected after login".into());
-        let cookie = self.login(ctx, creds).await?;
-        if self.account_page(ctx, creds, &cookie).await?.is_none() {
-            return Err(rejected());
-        }
-        self.try_resolve(ctx, &id, &self.with_backend(creds, &cookie))
+        // The session ended in between: open a new one, once.
+        let session = self.open_session(ctx, creds, Some(&session.login)).await?;
+        self.try_resolve(ctx, &id, &session.cookie)
             .await?
-            .ok_or_else(rejected)
+            .ok_or_else(session_rejected)
+    }
+}
+
+/// The site took the password but not the session it handed out: its trouble, not wrong
+/// credentials, so the account is paused briefly instead of marked invalid.
+fn session_rejected() -> HostError {
+    HostError::AccountUnavailable {
+        secs: 120,
+        reason: "session rejected after login".into(),
     }
 }
 
