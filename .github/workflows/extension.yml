@@ -64,8 +64,11 @@ jobs:
           git push -f origin refs/tags/extension
           if gh release view extension > /dev/null 2>&1; then
             gh release upload extension dist/holsdir-clicknload.xpi dist/holsdir-clicknload-chrome.zip --clobber
+            # Deleting the tag turns the release into a draft, whose downloads are 404: publish it again.
+            gh release edit extension --draft=false
           else
             gh release create extension dist/holsdir-clicknload.xpi dist/holsdir-clicknload-chrome.zip --prerelease \
               --title "Click'n'Load extension" \
               --notes "Firefox (signed .xpi) and Chrome (.zip to load unpacked) builds of extension/, updated on every change on main. See the README for how to install."
           fi
+          curl -fsSIL --retry 5 --retry-all-errors "https://github.com/$GITHUB_REPOSITORY/releases/download/extension/holsdir-clicknload.xpi"
