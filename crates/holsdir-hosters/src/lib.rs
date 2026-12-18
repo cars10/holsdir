@@ -69,6 +69,9 @@ pub struct DirectLink {
     pub max_conns: u32,
     pub name: Option<String>,
     pub size: Option<u64>,
+    /// The server answers this URL only once (1fichier free): no probe, no ranges, no retry
+    /// with the same URL.
+    pub single_use: bool,
 }
 
 impl DirectLink {
@@ -79,6 +82,7 @@ impl DirectLink {
             max_conns,
             name: None,
             size: None,
+            single_use: false,
         }
     }
 }

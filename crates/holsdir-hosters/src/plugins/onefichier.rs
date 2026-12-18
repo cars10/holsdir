@@ -232,9 +232,11 @@ impl OneFichier {
     }
 }
 
-/// One connection, with the cookies the site set on the way to the link.
+/// One connection, with the cookies the site set on the way to the link. Free links answer
+/// one request only: a second one gets 410 Gone.
 fn free_link(url: impl Into<String>, jar: &[String]) -> DirectLink {
     let mut d = DirectLink::new(url, 1);
+    d.single_use = true;
     d.headers.push(("Cookie".into(), jar.join("; ")));
     d
 }

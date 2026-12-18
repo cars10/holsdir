@@ -839,9 +839,19 @@ async fn download(
     };
     db::set_route(&e.db, &file.id, &resolved.route).await?;
     let link = resolved.link;
-    let probe = tokio::select! {
-        _ = cancel.cancelled() => return Err(DlError::Cancelled),
-        p = http::probe(&e.client, &link.url, &link.headers) => p?,
+    // A probe would use up a single-use link: stream it in one request, sized by the link check.
+    let probe = if link.single_use {
+        http::Probe {
+            size: link.size.or(file.size.map(|s| s as u64)),
+            ranges: false,
+            filename: None,
+            page: false,
+        }
+    } else {
+        tokio::select! {
+            _ = cancel.cancelled() => return Err(DlError::Cancelled),
+            p = http::probe(&e.client, &link.url, &link.headers) => p?,
+        }
     };
     let name = http::sanitize(
         probe

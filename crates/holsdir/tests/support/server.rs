@@ -5,6 +5,7 @@
 //! - `drop=N`: the first ranged request per URL sends N bytes, then closes early
 //! - `rate=N`: throttle each response to about N bytes/s
 //! - `status=N`: always answer with this status code
+//! - `once=1`: only the first request per name is served, later ones get 410 (1fichier free)
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -34,6 +35,7 @@ pub struct Stats {
     pub bytes_served: AtomicU64,
     pub requests: AtomicU64,
     dropped: Mutex<HashMap<String, bool>>,
+    served: Mutex<HashMap<String, bool>>,
 }
 
 #[allow(dead_code)] // used by the tests, not the example
@@ -61,6 +63,16 @@ async fn file(
     stats.requests.fetch_add(1, Ordering::Relaxed);
     if let Some(&code) = q.get("status") {
         return StatusCode::from_u16(code as u16).unwrap().into_response();
+    }
+    if q.contains_key("once")
+        && stats
+            .served
+            .lock()
+            .unwrap()
+            .insert(name.clone(), true)
+            .is_some()
+    {
+        return StatusCode::GONE.into_response();
     }
     let range = headers
         .get(header::RANGE)

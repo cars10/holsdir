@@ -28,6 +28,12 @@ struct FakeHoster {
 impl FakeHoster {
     fn direct(&self, url: &str) -> DirectLink {
         let path = url.trim_start_matches("https://fake.host/");
+        // Names with "once" get a link the server answers only once.
+        if path.contains("once") {
+            let mut d = DirectLink::new(format!("{}/file/{path}?once=1", self.base), 0);
+            d.single_use = true;
+            return d;
+        }
         DirectLink::new(format!("{}/file/{path}", self.base), 0)
     }
 }
@@ -608,6 +614,19 @@ async fn plugin_connection_limit_applies() {
         max_seen, 2,
         "FakeHoster allows 2 connections; settings allow 8"
     );
+}
+
+#[tokio::test]
+async fn single_use_link_is_not_probed() {
+    let (env, _) = Env::new("once", Ok(()), "").await;
+    let p = env
+        .add(&["https://fake.host/3000000/once.bin"], true)
+        .await
+        .remove(0);
+    let p = env.wait(&p.id, |p| p.finished_at.is_some()).await;
+    assert_eq!(p.files[0].status, FileStatus::Done, "{:?}", p.files[0]);
+    let got = std::fs::read(env.dir.join("downloads/once/once.bin")).unwrap();
+    assert_eq!(got, support::server::pattern(0..3_000_000));
 }
 
 #[tokio::test]
