@@ -231,7 +231,7 @@ pub(crate) async fn resolve(e: &Inner, ctx: &Ctx, file: &FileView) -> Result<Res
     if let Some(until) = free_block {
         return Err(DlError::Wait {
             secs: (until - now()).max(1) as u64,
-            reason: "free-mode limit, waiting".into(),
+            reason: "free download limit reached".into(),
         });
     }
     // A paused account comes back by itself: wait for it instead of failing the file.

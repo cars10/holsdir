@@ -17,7 +17,7 @@ export function packageState(p: Package): PackageState {
   const count = (s: Schemas['FileStatus']) => files.filter((f) => f.status === s).length
   const done = count('done')
   const archives = p.archives
-  if (count('downloading')) return { label: `Downloading ${done}/${files.length}`, tone: 'blue', active: true }
+  if (count('downloading')) return { label: `Downloading ${count('downloading')} · ${done}/${files.length} done`, tone: 'blue', active: true }
   if (archives.some((a) => a.status === 'extracting')) return { label: 'Extracting', tone: 'violet', active: true }
   if (archives.some((a) => a.status === 'organizing')) return { label: 'Organizing', tone: 'violet', active: true }
   if (archives.some((a) => a.status === 'needs_password')) return { label: 'Needs password', tone: 'red', active: false }
@@ -97,7 +97,7 @@ export function packageSteps(p: Package, organizeOn: boolean): Step[] {
   const done = count('done')
   let dl: Step
   if (p.finished_at) dl = count('offline') ? { label: 'DL', state: 'warn', note: `${count('offline')} link(s) offline` } : { label: 'DL', state: 'done', note: 'downloaded' }
-  else if (count('downloading')) dl = { label: 'DL', state: 'running', note: `downloading ${done}/${p.files.length}` }
+  else if (count('downloading')) dl = { label: 'DL', state: 'running', note: `downloading ${count('downloading')}, ${done}/${p.files.length} done` }
   else if (count('waiting')) dl = { label: 'DL', state: 'waiting', note: 'waiting to retry' }
   else if (count('queued')) dl = { label: 'DL', state: 'skipped', note: `queued, ${done}/${p.files.length} done` }
   else if (count('paused')) dl = { label: 'DL', state: 'paused', note: 'paused' }
