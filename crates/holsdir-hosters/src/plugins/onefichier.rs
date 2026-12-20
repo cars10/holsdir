@@ -305,7 +305,10 @@ fn check_page_errors(page: &str) -> HostResult<()> {
     if lower.contains("ip locked") || lower.contains("will be unlocked within 1h") {
         return Err(HostError::IpBlocked { secs: 3600 });
     }
-    if lower.contains("you can only download one file at a time")
+    // Past the daily number of free files this replaces the page on some requests only, and names
+    // no time: asking again every few minutes gets through.
+    if lower.contains("you already downloaded for free more than")
+        || lower.contains("you can only download one file at a time")
         || lower.contains("without premium, you must wait")
         || lower.contains("you already downloading")
         || lower.contains("without premium status, you can download only one file at a time")

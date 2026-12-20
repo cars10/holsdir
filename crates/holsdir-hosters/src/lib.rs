@@ -138,7 +138,7 @@ pub enum HostError {
     #[error("wait {secs}s: {reason}")]
     Wait { secs: u64, reason: String },
     /// This IP hit a limit; another route (account, proxy) may still work.
-    #[error("IP limit reached, wait {secs}s")]
+    #[error("free download limit reached, wait {secs}s")]
     IpBlocked { secs: u64 },
     /// The hoster as a whole is unavailable (maintenance, overload).
     #[error("hoster unavailable: {reason}")]

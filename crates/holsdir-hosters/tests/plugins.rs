@@ -110,6 +110,7 @@ async fn of_page(State(m): State<Mock>, RawQuery(q): RawQuery) -> Response {
         .to_string();
     match id.as_str() {
         "waitid1" => "<div>Warning ! Without premium, you must wait between downloads. You must wait 7 minutes</div>".into_response(),
+        "dailyid1" => "<div>You already downloaded for free more than 10 files today.<br/>The free offer is intended to</div>".into_response(),
         "downid1" => (StatusCode::SERVICE_UNAVAILABLE, "<h1>Bad gateway</h1>").into_response(),
         "countid1" => "<script>var ct = 999;</script><form method=\"post\" action=\"\"></form>".into_response(),
         _ => (
@@ -263,6 +264,11 @@ async fn onefichier() {
         of.resolve(&ctx, "https://1fichier.com/?waitid1", None, None)
             .await,
         Err(HostError::IpBlocked { secs: 420 })
+    );
+    assert_eq!(
+        of.resolve(&ctx, "https://1fichier.com/?dailyid1", None, None)
+            .await,
+        Err(HostError::IpBlocked { secs: 300 })
     );
     assert!(
         free.headers

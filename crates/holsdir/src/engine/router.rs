@@ -269,7 +269,7 @@ impl From<HostError> for DlError {
             HostError::Wait { secs, reason } => Self::Wait { secs, reason },
             HostError::IpBlocked { secs } => Self::Wait {
                 secs,
-                reason: "IP limit reached".into(),
+                reason: "free download limit reached".into(),
             },
             HostError::HosterDown { secs, reason } => Self::Wait {
                 secs,
