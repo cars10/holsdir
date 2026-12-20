@@ -352,7 +352,7 @@ async fn pause_link(State(state): State<AppState>, Path(id): Path<Uuid>) -> ApiR
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Queues a paused or failed link again.
+/// Queues a paused or failed link again, or retries a waiting one now.
 #[utoipa::path(post, path = "/links/{id}/resume", tag = "packages", params(("id" = Uuid, Path)),
     responses((status = 204), (status = 400, body = crate::api::error::ErrorBody), (status = 404, body = crate::api::error::ErrorBody)))]
 async fn resume_link(State(state): State<AppState>, Path(id): Path<Uuid>) -> ApiResult<StatusCode> {

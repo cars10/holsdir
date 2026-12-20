@@ -7,6 +7,7 @@
 //! Plugins never download bytes themselves; the engine does that with the [`DirectLink`].
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicI64;
 
 use async_trait::async_trait;
 use serde::Serialize;
@@ -22,6 +23,9 @@ pub use plugins::registry;
 #[derive(Clone)]
 pub struct Ctx {
     pub client: reqwest::Client,
+    /// Unix seconds until which `resolve` waits out a countdown of the site; the engine gives
+    /// each download its own and shows the time left.
+    pub countdown_until: Arc<AtomicI64>,
 }
 
 impl Ctx {
@@ -38,7 +42,10 @@ impl Ctx {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("http client");
-        Self { client }
+        Self {
+            client,
+            countdown_until: Arc::default(),
+        }
     }
 }
 
@@ -152,8 +159,9 @@ pub enum HostError {
     CaptchaRequired,
     #[error("file password missing or wrong")]
     PasswordRequired,
-    /// The page or API changed in a way the plugin doesn't understand.
-    #[error("plugin needs an update: {0}")]
+    /// An answer the plugin doesn't understand: the site changed, or it shows a passing notice
+    /// the plugin doesn't know. Retried, since the two look the same from here.
+    #[error("unexpected answer, the plugin may need an update: {0}")]
     PluginBroken(String),
 }
 

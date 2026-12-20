@@ -306,7 +306,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Queues a paused or failed link again. */
+        /** Queues a paused or failed link again, or retries a waiting one now. */
         post: operations["resume_link"];
         delete?: never;
         options?: never;
@@ -964,6 +964,11 @@ export interface components {
             bytes_done: number;
             /** Format: int32 */
             connections: number;
+            /**
+             * Format: int64
+             * @description Seconds left of the hoster's countdown before the download can start; 0 = none.
+             */
+            countdown: number;
             /** Format: uuid */
             id: string;
             /**

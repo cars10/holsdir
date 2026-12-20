@@ -2,13 +2,16 @@
 
 use std::time::Duration;
 
-use reqwest::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
+use reqwest::header::{
+    CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HeaderMap, RANGE,
+};
 use reqwest::{Client, StatusCode};
 use url::Url;
 
 use crate::engine::error::DlError;
 pub use holsdir_hosters::disposition_filename;
 
+pub const PAGE_INSTEAD: &str = "the server sent a web page instead of the file";
 pub const EMPTY_FILE: &str = "the hoster sent an empty file (0 bytes)";
 
 pub fn client() -> Client {
@@ -54,11 +57,7 @@ pub async fn probe(
         .get(CONTENT_DISPOSITION)
         .and_then(|v| v.to_str().ok())
         .and_then(disposition_filename);
-    let page = filename.is_none()
-        && headers
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("text/html"));
+    let page = is_page(headers);
     let (size, ranges) = if status == StatusCode::PARTIAL_CONTENT {
         // Content-Range: bytes 0-0/12345
         let total = headers
@@ -80,6 +79,20 @@ pub async fn probe(
         filename,
         page,
     })
+}
+
+/// Whether the answer is a web page, not something sent as a file.
+pub fn is_page(headers: &HeaderMap) -> bool {
+    let named = headers
+        .get(CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(disposition_filename)
+        .is_some();
+    !named
+        && headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/html"))
 }
 
 /// Whether a web page is a plausible download under this name: `index.html`, `show.php`, or no

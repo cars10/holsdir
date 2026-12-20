@@ -110,11 +110,12 @@ async fn of_page(State(m): State<Mock>, RawQuery(q): RawQuery) -> Response {
         .to_string();
     match id.as_str() {
         "waitid1" => "<div>Warning ! Without premium, you must wait between downloads. You must wait 7 minutes</div>".into_response(),
+        "downid1" => (StatusCode::SERVICE_UNAVAILABLE, "<h1>Bad gateway</h1>").into_response(),
         "countid1" => "<script>var ct = 999;</script><form method=\"post\" action=\"\"></form>".into_response(),
         _ => (
             [(header::SET_COOKIE, "AF=1; path=/")],
             format!(
-                r#"<script>var ct = 1; $('#dlw').html('Free download in &#x23F3; ' + ct);</script><form method="post" action="{}/1f/?{id}"><input type="hidden" name="adz" value="1.23"><input type="checkbox" name="dl_no_ssl" /><input type="submit" name="save" value="Download"></form>"#,
+                r#"<script>var ct = 1; $('#dlw').html('Free download in &#x23F3; ' + ct);</script><form method="post" action="{}/1f/?{id}"><input type="hidden" name="adz" value="1.23"><input type="checkbox" name="dl_no_ssl" /><input type="submit" name="save" value="Download"></form><p>Cloud Storage</p>"#,
                 m.base
             ),
         )
@@ -137,14 +138,24 @@ async fn of_post(
         "cookies must be kept: {cookie}"
     );
     assert!(!f.contains_key("save") && !f.contains_key("dl_no_ssl"));
-    if f.get("step").map(String::as_str) == Some("2") {
+    let q = q.unwrap_or_default();
+    if q.starts_with("noticeid1") {
+        return "<p>Cloud Storage</p><script>var x;</script><p>Come back <b>later</b></p>"
+            .into_response();
+    }
+    let step: u32 = f.get("step").map_or(1, |s| s.parse().unwrap());
+    // As many forms as the plugin is willing to submit, or the usual two.
+    if step == if q.starts_with("longid1") { 4 } else { 2 } {
         return r#"<a href="https://a-7.1fichier.com/c123/archive.part1.rar" style="x">Click here to download the file</a>"#.into_response();
     }
-    assert_eq!(f.get("adz").map(String::as_str), Some("1.23"));
+    if step == 1 {
+        assert_eq!(f.get("adz").map(String::as_str), Some("1.23"));
+    }
     format!(
-        r#"<form method="post" action="{}/1f/?{}"><input type="hidden" name="step" value="2"><input type="submit" name="save" value="Show the download link"></form>"#,
+        r#"<form method="post" action="{}/1f/?{}"><input type="hidden" name="step" value="{}"><input type="submit" name="save" value="Show the download link"></form>"#,
         m.base,
-        q.unwrap_or_default()
+        q,
+        step + 1
     )
     .into_response()
 }
@@ -244,6 +255,10 @@ async fn onefichier() {
         (free.url.as_str(), free.max_conns),
         ("https://a-7.1fichier.com/c123/archive.part1.rar", 1)
     );
+    assert!(
+        ctx.countdown_until.load(Ordering::SeqCst) > 0,
+        "the countdown is reported"
+    );
     assert_eq!(
         of.resolve(&ctx, "https://1fichier.com/?waitid1", None, None)
             .await,
@@ -259,6 +274,30 @@ async fn onefichier() {
             .await,
         Err(HostError::Wait { secs: 999, .. })
     ));
+
+    // Unknown pages: quoted in the error without what the first page said already.
+    let err = of
+        .resolve(&ctx, "https://1fichier.com/?noticeid1", None, None)
+        .await
+        .unwrap_err();
+    let HostError::PluginBroken(msg) = err else {
+        panic!("{err:?}")
+    };
+    assert!(msg.ends_with("(HTTP 200 OK): Come back later"), "{msg}");
+    let err = of
+        .resolve(&ctx, "https://1fichier.com/?downid1", None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, HostError::Temporary(m) if m.contains("503")),
+        "{err:?}"
+    );
+    // The answer to the last form counts too.
+    assert!(
+        of.resolve(&ctx, "https://1fichier.com/?longid1", None, None)
+            .await
+            .is_ok()
+    );
 
     let files = of
         .crawl(&ctx, "https://1fichier.com/dir/Xk42Pq", None)

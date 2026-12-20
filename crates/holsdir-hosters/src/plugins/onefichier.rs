@@ -7,6 +7,7 @@
 //! (about a minute) the page runs before its download button works.
 
 use std::sync::LazyLock;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -53,6 +54,8 @@ static COUNTDOWN: LazyLock<Regex> =
 const MAX_COUNTDOWN: u64 = 5 * 60;
 /// Form submissions before giving up on a free download.
 const FREE_STEPS: usize = 4;
+/// Characters of an unknown page quoted in the error.
+const MAX_NOTICE: usize = 500;
 
 pub struct OneFichier {
     web: String,
@@ -163,8 +166,12 @@ impl OneFichier {
             .send()
             .await?;
         let mut password_sent = false;
-        for _ in 0..FREE_STEPS {
-            if res.status().as_u16() == 404 {
+        let mut status = res.status();
+        let mut first_page: Option<Vec<String>> = None;
+        let mut notice = String::new();
+        for step in 0..=FREE_STEPS {
+            status = res.status();
+            if status.as_u16() == 404 {
                 return Err(HostError::Offline);
             }
             for c in cookies(&res) {
@@ -180,6 +187,19 @@ impl OneFichier {
             check_page_errors(&body)?;
             if let Some(c) = DL_LINKS.iter().find_map(|r| r.captures(&body)) {
                 return Ok(free_link(html::decode_entities(&c[1]), &jar));
+            }
+            // What this page says that the first one didn't, for the error below.
+            let texts = html::texts(&body);
+            let known = first_page.as_deref().unwrap_or_default();
+            let new: Vec<&str> = texts
+                .iter()
+                .filter(|t| !known.contains(t))
+                .map(String::as_str)
+                .collect();
+            notice = new.join(" ").chars().take(MAX_NOTICE).collect();
+            first_page.get_or_insert(texts);
+            if !status.is_success() || step == FREE_STEPS {
+                break;
             }
             let forms = html::forms(&body);
             let Some(form) = forms
@@ -212,7 +232,12 @@ impl OneFichier {
                     reason: "1fichier free download countdown".into(),
                 });
             }
-            tokio::time::sleep(self.form_delay + Duration::from_secs(countdown)).await;
+            let wait = self.form_delay + Duration::from_secs(countdown);
+            if countdown > 0 {
+                let until = super::now() + wait.as_secs() as i64;
+                ctx.countdown_until.store(until, Ordering::Relaxed);
+            }
+            tokio::time::sleep(wait).await;
             let action = if form.action.starts_with("http") {
                 form.action.clone()
             } else {
@@ -226,9 +251,12 @@ impl OneFichier {
                 .send()
                 .await?;
         }
-        Err(HostError::PluginBroken(
-            "1fichier: free download link not found".into(),
-        ))
+        let msg = format!("1fichier sent no download link (HTTP {status}): {notice}");
+        Err(if status.is_success() {
+            HostError::PluginBroken(msg)
+        } else {
+            HostError::Temporary(msg)
+        })
     }
 }
 

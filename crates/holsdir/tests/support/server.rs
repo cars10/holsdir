@@ -5,6 +5,7 @@
 //! - `drop=N`: the first ranged request per URL sends N bytes, then closes early
 //! - `rate=N`: throttle each response to about N bytes/s
 //! - `status=N`: always answer with this status code
+//! - `page=1`: answer with a web page instead of the file
 //! - `once=1`: only the first request per name is served, later ones get 410 (1fichier free)
 
 use std::collections::HashMap;
@@ -63,6 +64,9 @@ async fn file(
     stats.requests.fetch_add(1, Ordering::Relaxed);
     if let Some(&code) = q.get("status") {
         return StatusCode::from_u16(code as u16).unwrap().into_response();
+    }
+    if q.contains_key("page") {
+        return axum::response::Html("<p>Too busy</p>").into_response();
     }
     if q.contains_key("once")
         && stats

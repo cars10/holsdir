@@ -65,6 +65,9 @@ const status = computed(() => {
   return { label: 'Idle', text: 'text-muted', dot: 'bg-faint' }
 })
 
+// On phones the moving graph says it; the label would only take its room.
+const downloading = computed(() => status.value.label === 'Downloading')
+
 const counts = computed(() =>
   [
     count('downloading') && `${count('downloading')} active`,
@@ -94,7 +97,7 @@ const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings
     aria-label="Download status"
   >
     <div class="mx-auto flex h-14 max-w-[1400px] items-center gap-3 px-4 sm:gap-5 md:px-10">
-      <span class="caps flex shrink-0 items-center gap-2" :class="status.text"><span class="size-1.5 rounded-xs" :class="status.dot" />{{ status.label }}</span>
+      <span class="caps flex shrink-0 items-center gap-2" :class="status.text"><span class="size-1.5 rounded-xs" :class="status.dot" /><span :class="{ 'max-sm:sr-only': downloading }">{{ status.label }}</span></span>
 
       <template v-if="extractOnly">
         <span class="num min-w-0 truncate text-xs text-muted sm:max-w-[40%]" :title="extracting.map((x) => x.name).join(', ')">{{ extracting.map((x) => x.name).join(', ') }}</span>
@@ -105,7 +108,7 @@ const togglePause = () => pending.run('pause', () => api.PATCH('/api/v1/settings
       </template>
       <template v-else-if="busy">
         <span class="num shrink-0 text-lg font-medium whitespace-nowrap" :class="live.totalSpeed ? 'text-text' : 'text-muted'">{{ speed(live.totalSpeed) }}</span>
-        <svg class="hidden h-8 w-28 shrink-0 lg:block" :viewBox="`0 0 ${SAMPLES - 1} 100`" preserveAspectRatio="none" role="img" :aria-label="`Speed over the last 2 minutes, peak ${speed(peak)}`">
+        <svg class="h-8 lg:block lg:w-28 lg:flex-none" :class="downloading ? 'min-w-0 flex-1 sm:hidden' : 'hidden'" :viewBox="`0 0 ${SAMPLES - 1} 100`" preserveAspectRatio="none" role="img" :aria-label="`Speed over the last 2 minutes, peak ${speed(peak)}`">
           <title>peak {{ speed(peak) }}</title>
           <line x1="0" y1="100" :x2="SAMPLES - 1" y2="100" class="stroke-line" vector-effect="non-scaling-stroke" />
           <template v-if="chart">

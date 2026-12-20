@@ -139,7 +139,8 @@ function filePct(f: Schemas['FileView']) {
 function fileNote(f: Schemas['FileView']) {
   const p = live.progress.get(f.id)
   if (f.status === 'downloading' && p?.verifying) return 'verifying checksum'
-  if (f.status === 'downloading' && p) return `${p.connections} conn · ${speed(p.speed)}`
+  if (f.status === 'downloading' && p?.countdown) return `waiting for ${f.hoster} timer · ${duration(p.countdown)}`
+  if (f.status === 'downloading' && p) return p.connections ? speed(p.speed) : 'getting download link'
   if (f.status === 'waiting' && f.retry_at) return `retry in ${duration(f.retry_at - Date.now() / 1000)} · ${f.error ?? ''}`
   if (f.error) return f.error
   return f.status
@@ -197,26 +198,32 @@ const finish = () => send('action', () => api.POST('/api/v1/packages/{id}/finish
 const each = async (files: Schemas['FileView'][], request: (params: { path: { id: string } }) => Promise<{ error?: unknown }>) =>
   (await Promise.all(files.map((f) => request({ path: { id: f.id } })))).find((r) => r.error) ?? {}
 // Not the package's resume: that would start paused links too.
-const retryFailed = () => send('action', () => each(failed.value, (params) => api.POST('/api/v1/links/{id}/resume', { params })))
+const retryable = computed(() => (props.pkg.finished_at || props.pkg.staged ? [] : props.pkg.files.filter((f) => f.status === 'failed' || f.status === 'waiting')))
+const retryLabel = computed(() => {
+  const waiting = retryable.value.length - failed.value.length
+  return [failed.value.length && `${failed.value.length} failed`, waiting && `${waiting} waiting`].filter(Boolean).join(', ')
+})
+const retryAll = () => send('action', () => each(retryable.value, (params) => api.POST('/api/v1/links/{id}/resume', { params })))
 const removeOffline = () => send('action', () => each(offline.value, (params) => api.DELETE('/api/v1/links/{id}', { params })))
 // Redownload and remove delete files the extractor may be reading right now.
 const unpacking = computed(() => props.pkg.archives.some((a) => a.status === 'extracting' || a.status === 'organizing'))
 const linkBlocked = (la: LinkAction) => unpacking.value && (la === 'redownload' || la === 'remove')
 
-const linkTitle: Record<LinkAction, string> = { pause: 'Pause link', resume: 'Start link', redownload: 'Redownload link', remove: 'Remove link' }
+const linkTitles: Record<LinkAction, string> = { pause: 'Pause link', resume: 'Start link', redownload: 'Redownload link', remove: 'Remove link' }
+const linkTitle = (f: Schemas['FileView'], la: LinkAction) => (la === 'resume' && f.status !== 'paused' ? 'Retry link now' : linkTitles[la])
 const linkIcon: Record<LinkAction, 'pause' | 'play' | 'refresh' | 'trash'> = { pause: 'pause', resume: 'play', redownload: 'refresh', remove: 'trash' }
 // Files and archives share the columns (name, status, bar, size, actions); the actions column
 // only while links can change.
 const rowGrid = computed(() =>
   linkActions.value
-    ? 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_minmax(0,180px)_120px_80px_84px]'
+    ? 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_minmax(0,180px)_120px_80px_112px]'
     : 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_minmax(0,180px)_120px_80px]',
 )
 const canPause = (f: Schemas['FileView']) => ['queued', 'waiting', 'downloading'].includes(f.status)
-const canResume = (f: Schemas['FileView']) => ['paused', 'failed'].includes(f.status)
-// Anything to throw away or fetch again: some bytes in, or past queued. A dead link has nothing to
-// fetch; it's checked again or replaced.
-const canRedownload = (f: Schemas['FileView']) => f.status !== 'offline' && (live.fileDone(f) > 0 || !['queued', 'paused'].includes(f.status))
+const canResume = (f: Schemas['FileView']) => ['paused', 'failed', 'waiting'].includes(f.status)
+// Only with bytes to throw away; without, a failed link is simply started again. A dead link has
+// nothing to fetch; it's checked again or replaced.
+const canRedownload = (f: Schemas['FileView']) => f.status !== 'offline' && live.fileDone(f) > 0
 
 // While one asks for its second click, it's the only one: the confirm text needs the room.
 function linkButtons(f: Schemas['FileView']): LinkAction[] {
@@ -245,8 +252,8 @@ function follow() {
 }
 onUnmounted(() => removeEventListener('scroll', follow, true))
 
-// Anything on disk to throw away: some bytes in, or a file got past queued.
-const started = computed(() => !props.pkg.staged && props.pkg.files.some((f) => live.fileDone(f) > 0 || !['queued', 'paused', 'offline'].includes(f.status)))
+// Anything on disk to throw away.
+const started = computed(() => !props.pkg.staged && props.pkg.files.some((f) => live.fileDone(f) > 0))
 
 const actions = computed(() => [
   { key: 'redownload', label: 'Redownload', note: 'Delete files, start over', danger: true, show: started.value },
@@ -409,8 +416,8 @@ function run(key: string, danger: boolean) {
     </template>
     <template #below>
       <div v-if="actionError" class="border-t border-line bg-red/5 pkg-pad py-2 text-xs text-red">{{ actionError }}</div>
-      <div v-if="missing" class="-mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 pkg-pad pb-3">
-        <button v-if="failed.length" class="quick-btn" :disabled="busy('action')" @click="retryFailed">Retry {{ failed.length }} failed</button>
+      <div v-if="missing || retryable.length" class="-mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 pkg-pad pb-3">
+        <button v-if="retryable.length" class="quick-btn" :disabled="busy('action')" @click="retryAll">Retry {{ retryLabel }}</button>
         <button v-if="offline.length" class="quick-btn" :disabled="busy('action') || checking" @click="recheck">{{ checking ? 'Checking…' : 'Check again' }}</button>
         <button v-if="offline.length" class="quick-btn" :disabled="busy('action') || checking" @click="replaceOffline">Replace {{ offline.length }} offline</button>
         <button v-if="offline.length" class="quick-btn" :class="{ 'text-red hover:text-red': armed === 'remove' }" :disabled="busy('action') || unpacking" @click="confirmed('remove', removeOffline)">Remove {{ offline.length }} offline{{ armed === 'remove' ? '? Click to confirm' : '' }}</button>
@@ -472,8 +479,8 @@ function run(key: string, danger: boolean) {
               class="btn h-[24px] px-0 text-muted"
               :class="armed === `${f.id}:${la}` ? 'w-auto px-2 text-xs text-red' : 'w-[24px] opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100'"
               :disabled="busy(`link:${f.id}`) || linkBlocked(la)"
-              :title="linkBlocked(la) ? `${linkTitle[la]}: not while extracting` : linkTitle[la]"
-              :aria-label="`${linkTitle[la]}: ${f.name}`"
+              :title="linkBlocked(la) ? `${linkTitle(f, la)}: not while extracting` : linkTitle(f, la)"
+              :aria-label="`${linkTitle(f, la)}: ${f.name}`"
               @click="linkClick(f, la)"
             >
               <template v-if="armed === `${f.id}:${la}`">{{ la === 'remove' ? 'Remove?' : 'Redownload?' }}</template>

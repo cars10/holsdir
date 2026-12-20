@@ -544,6 +544,7 @@ impl Scheduler {
                 speed: r.speed as u64,
                 connections: r.transfer.connections(),
                 verifying,
+                countdown: r.transfer.countdown(),
             });
         }
         self.e
@@ -723,7 +724,7 @@ impl Scheduler {
         ) {
             links::release_sets(&self.e, &file).await?;
         }
-        // Resume only touches paused/failed links: nothing of theirs runs.
+        // Resume only touches paused, failed and waiting links: nothing of theirs runs.
         if !matches!(action, links::LinkAction::Resume) {
             let completed = self.stop(|k, _| k == id).await;
             // Pausing a link that just finished: it's done, not paused.
@@ -833,9 +834,13 @@ async fn download(
     max_conns: u32,
 ) -> Result<(String, u64), DlError> {
     // Direct links expire quickly, so every attempt resolves a fresh one.
+    let ctx = holsdir_hosters::Ctx {
+        countdown_until: transfer.countdown_until.clone(),
+        ..e.ctx.clone()
+    };
     let resolved = tokio::select! {
         _ = cancel.cancelled() => return Err(DlError::Cancelled),
-        r = router::resolve(e, file) => r?,
+        r = router::resolve(e, &ctx, file) => r?,
     };
     db::set_route(&e.db, &file.id, &resolved.route).await?;
     let link = resolved.link;
@@ -861,9 +866,7 @@ async fn download(
             .unwrap_or(&file.name),
     );
     if probe.page && !http::may_be_page(&name) {
-        return Err(DlError::Temporary(
-            "the server sent a web page instead of the file".into(),
-        ));
+        return Err(DlError::Temporary(http::PAGE_INSTEAD.into()));
     }
     // The tightest of: settings, hoster plugin, this particular link.
     let max_conns = [max_conns, resolved.limits.max_conns, link.max_conns]
@@ -911,6 +914,7 @@ async fn download(
         path: part.clone(),
         size: probe.size,
         ranges: probe.ranges,
+        single_use: link.single_use,
         max_conns,
         buckets,
         cancel: cancel.clone(),

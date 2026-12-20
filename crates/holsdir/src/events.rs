@@ -100,6 +100,8 @@ pub struct FileProgress {
     pub connections: u32,
     /// Downloaded; being checked against its checksum.
     pub verifying: bool,
+    /// Seconds left of the hoster's countdown before the download can start; 0 = none.
+    pub countdown: i64,
 }
 
 /// Sends never fail: no subscribers simply means nobody is listening.

@@ -8,7 +8,7 @@
 use std::fs::File;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine::bucket::Bucket;
 use crate::engine::error::DlError;
+use crate::engine::http;
 
 /// Smallest chunk worth its own connection, and the smallest piece a steal leaves behind.
 const MIN_CHUNK: u64 = 4 << 20;
@@ -70,9 +71,16 @@ pub struct Transfer {
     connections: AtomicU32,
     /// The bytes are in; the file is being checked against its checksum.
     verifying: AtomicBool,
+    /// Set by the hoster plugin, see [`holsdir_hosters::Ctx`].
+    pub countdown_until: Arc<AtomicI64>,
 }
 
 impl Transfer {
+    /// Seconds left of the hoster's countdown, 0 if there is none.
+    pub fn countdown(&self) -> i64 {
+        (self.countdown_until.load(Ordering::Relaxed) - crate::db::now()).max(0)
+    }
+
     pub fn set_verifying(&self, on: bool) {
         self.verifying.store(on, Ordering::Relaxed);
     }
@@ -165,6 +173,8 @@ pub struct Job {
     pub path: PathBuf,
     pub size: Option<u64>,
     pub ranges: bool,
+    /// Not probed, so the download's own answer has to be checked.
+    pub single_use: bool,
     pub max_conns: u32,
     pub buckets: Vec<Arc<Bucket>>,
     pub cancel: CancellationToken,
@@ -385,7 +395,15 @@ async fn run_stream(job: Arc<Job>, t: Arc<Transfer>) -> Result<u64, DlError> {
         r = job.request().send() => r?,
     };
     if !res.status().is_success() {
-        return Err(DlError::from_status(res.status()));
+        // A refused single-use link is used up or expired, which says nothing about the file.
+        return Err(if job.single_use {
+            DlError::Temporary(format!("download link refused: HTTP {}", res.status()))
+        } else {
+            DlError::from_status(res.status())
+        });
+    }
+    if job.single_use && http::is_page(res.headers()) {
+        return Err(DlError::Temporary(http::PAGE_INSTEAD.into()));
     }
     t.connections.store(1, Ordering::Relaxed);
     let result = async {

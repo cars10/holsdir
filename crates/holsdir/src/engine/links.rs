@@ -24,7 +24,7 @@ impl Engine {
         self.link_action(id, LinkAction::Pause).await
     }
 
-    /// Queues a paused or failed link again with a fresh retry budget.
+    /// Queues a paused, failed or waiting link again with a fresh retry budget.
     pub async fn resume_link(&self, id: &str) -> Result<(), EngineError> {
         self.link_action(id, LinkAction::Resume).await
     }
@@ -162,7 +162,13 @@ pub(crate) async fn apply(e: &Inner, f: &FileView, action: &LinkAction) -> Resul
             e.emit_file(&f.id).await;
         }
         LinkAction::Resume => {
-            if matches!(f.status, FileStatus::Paused | FileStatus::Failed) {
+            if matches!(
+                f.status,
+                FileStatus::Paused | FileStatus::Failed | FileStatus::Waiting
+            ) {
+                // Asked for by hand: let the hoster say whether its limit still holds (the user
+                // may have a new IP), instead of going by what it said last time.
+                e.router.unblock_free(&f.hoster);
                 db::reset_file_status(&e.db, &f.id, FileStatus::Queued).await?;
             }
             e.emit_file(&f.id).await;

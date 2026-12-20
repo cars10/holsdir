@@ -13,6 +13,11 @@ static ATTR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)([a-z_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
 });
 
+static INVISIBLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->").unwrap()
+});
+static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Form {
     pub action: String,
@@ -70,6 +75,17 @@ pub fn forms(html: &str) -> Vec<Form> {
         .collect()
 }
 
+/// The page's visible text, one entry per run between two tags.
+pub fn texts(html: &str) -> Vec<String> {
+    TAG.split(&INVISIBLE.replace_all(html, "<br>"))
+        .map(|t| {
+            let words: Vec<&str> = t.split_whitespace().collect();
+            decode_entities(&words.join(" "))
+        })
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
 pub fn decode_entities(s: &str) -> String {
     s.replace("&amp;", "&")
         .replace("&quot;", "\"")
@@ -107,6 +123,12 @@ mod tests {
         assert_eq!(f.method, "post");
         assert_eq!(f.inputs.get("adz").unwrap(), "1.2");
         assert!(!f.inputs.contains_key("dl_no_ssl"));
+    }
+
+    #[test]
+    fn visible_texts() {
+        let html = "<style>a{}</style><p>You\n must <b>wait</b></p><script>if (a < b) {}</script><!-- <i>no</i> --> A &amp; B";
+        assert_eq!(texts(html), ["You must", "wait", "A & B"]);
     }
 
     #[test]

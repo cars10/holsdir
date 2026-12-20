@@ -4,6 +4,7 @@ mod support;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -23,6 +24,7 @@ use support::server;
 struct FakeHoster {
     base: String,
     free: Result<(), HostError>,
+    free_calls: Arc<AtomicU32>,
 }
 
 impl FakeHoster {
@@ -30,7 +32,12 @@ impl FakeHoster {
         let path = url.trim_start_matches("https://fake.host/");
         // Names with "once" get a link the server answers only once.
         if path.contains("once") {
-            let mut d = DirectLink::new(format!("{}/file/{path}?once=1", self.base), 0);
+            let query = match path {
+                p if p.contains("used") => "status=410",
+                p if p.contains("page") => "page=1",
+                _ => "once=1",
+            };
+            let mut d = DirectLink::new(format!("{}/file/{path}?{query}", self.base), 0);
             d.single_use = true;
             return d;
         }
@@ -49,7 +56,10 @@ impl Hoster for FakeHoster {
             secret_label: "Password",
             secret_help: None,
             supports_free: self.free.is_ok()
-                || matches!(self.free, Err(HostError::IpBlocked { .. })),
+                || matches!(
+                    self.free,
+                    Err(HostError::IpBlocked { .. } | HostError::PluginBroken(_))
+                ),
         }
     }
     fn matches(&self, url: &str) -> bool {
@@ -105,7 +115,10 @@ impl Hoster for FakeHoster {
                 reason: "session rejected".into(),
             }),
             Some(_) => Err(HostError::AuthFailed("session rejected".into())),
-            None => self.free.clone().map(|_| self.direct(url)),
+            None => {
+                self.free_calls.fetch_add(1, Ordering::SeqCst);
+                self.free.clone().map(|_| self.direct(url))
+            }
         }
     }
 }
@@ -113,6 +126,7 @@ impl Hoster for FakeHoster {
 struct Env {
     dir: PathBuf,
     engine: Engine,
+    free_calls: Arc<AtomicU32>,
 }
 
 impl Env {
@@ -123,10 +137,12 @@ impl Env {
             std::env::temp_dir().join(format!("holsdir-routing-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let db = holsdir::db::connect(&dir.join("data")).await.unwrap();
+        let free_calls = Arc::new(AtomicU32::new(0));
         let registry = Registry {
             hosters: vec![Arc::new(FakeHoster {
                 base: base.clone(),
                 free,
+                free_calls: free_calls.clone(),
             })],
             crawlers: vec![],
         };
@@ -136,7 +152,12 @@ impl Env {
         // Fake bytes named like archives: nothing to extract.
         cfg.sevenzip = None;
         let engine = Engine::start(db, Bus::new(), cfg).await.unwrap();
-        (Self { dir, engine }, base)
+        let env = Self {
+            dir,
+            engine,
+            free_calls,
+        };
+        (env, base)
     }
 
     async fn account(&self, service: &str, secret: &str) -> String {
@@ -341,6 +362,44 @@ async fn free_mode_ip_block_waits() {
     let f = &p.files[0];
     assert_eq!(f.retries, 0, "a hoster wait is not a failed attempt");
     assert!(f.retry_at.unwrap() > holsdir::db::now() + 100);
+
+    // Retried by hand: asks the hoster again right away instead of sitting out the block.
+    assert_eq!(env.free_calls.load(Ordering::SeqCst), 1);
+    env.engine.resume_link(&f.id).await.unwrap();
+    env.wait(&p.id, |p| {
+        env.free_calls.load(Ordering::SeqCst) == 2 && p.files[0].status == FileStatus::Waiting
+    })
+    .await;
+}
+
+/// An unknown page is usually a passing notice: it must not fail the whole queue for good.
+#[tokio::test]
+async fn unknown_answer_is_retried() {
+    let broken = Err(HostError::PluginBroken("busy".into()));
+    let (env, _) = Env::new("unknown", broken, "").await;
+    let p = env
+        .add(&["https://fake.host/100/x.bin"], true)
+        .await
+        .remove(0);
+    let p = env.wait(&p.id, |p| p.files[0].error.is_some()).await;
+    let f = &p.files[0];
+    assert_eq!((f.status, f.retries), (FileStatus::Waiting, 1));
+}
+
+/// A used-up link or an error page in place of the file says nothing about the file itself.
+#[tokio::test]
+async fn bad_single_use_answers_are_retried() {
+    let (env, _) = Env::new("singleuse", Ok(()), "").await;
+    for (name, error) in [("once-used.rar", "410"), ("once-page.rar", "web page")] {
+        let p = env
+            .add(&[&format!("https://fake.host/100/{name}")], true)
+            .await
+            .remove(0);
+        let p = env.wait(&p.id, |p| p.files[0].error.is_some()).await;
+        let f = &p.files[0];
+        assert_eq!((f.status, f.retries), (FileStatus::Waiting, 1), "{name}");
+        assert!(f.error.as_ref().unwrap().contains(error), "{:?}", f.error);
+    }
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use crate::db::accounts::{self as acc, Account, AccountStatus};
 use crate::db::packages as db;
 use crate::model::{FileView, LogLevel};
-use holsdir_hosters::{Credentials, DirectLink, HostError, Limits};
+use holsdir_hosters::{Credentials, Ctx, DirectLink, HostError, Limits};
 
 use crate::engine::Inner;
 use crate::engine::error::DlError;
@@ -22,6 +22,13 @@ pub(crate) const NO_ACCOUNT: &str = "needs a premium account (free mode requires
 pub(crate) struct RouterState {
     /// Hoster id -> until: free mode is IP-blocked.
     free_blocked: Mutex<HashMap<String, i64>>,
+}
+
+impl RouterState {
+    /// Forgets that this IP hit the hoster's limit.
+    pub(crate) fn unblock_free(&self, hoster: &str) {
+        self.free_blocked.lock().unwrap().remove(hoster);
+    }
 }
 
 pub(crate) struct Resolved {
@@ -73,7 +80,7 @@ async fn credentials(e: &Inner, a: &Account) -> Option<(Credentials, acc::Login)
 }
 
 /// Resolves a direct link for the file, trying routes until one works.
-pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlError> {
+pub(crate) async fn resolve(e: &Inner, ctx: &Ctx, file: &FileView) -> Result<Resolved, DlError> {
     let hoster = e
         .registry
         .hoster(&file.hoster)
@@ -118,7 +125,7 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
             Route::Free => (
                 None,
                 hoster
-                    .resolve(&e.ctx, &file.url, None, password.as_deref())
+                    .resolve(ctx, &file.url, None, password.as_deref())
                     .await,
             ),
             Route::Account(a) => {
@@ -128,7 +135,7 @@ pub(crate) async fn resolve(e: &Inner, file: &FileView) -> Result<Resolved, DlEr
                 (
                     Some((a, used)),
                     hoster
-                        .resolve(&e.ctx, &file.url, Some(&creds), password.as_deref())
+                        .resolve(ctx, &file.url, Some(&creds), password.as_deref())
                         .await,
                 )
             }
@@ -281,7 +288,7 @@ impl From<HostError> for DlError {
             HostError::PasswordRequired => {
                 Self::Fatal("file password missing or wrong (set it on the package)".into())
             }
-            HostError::PluginBroken(m) => Self::Fatal(format!("plugin needs an update: {m}")),
+            HostError::PluginBroken(_) => Self::Temporary(err.to_string()),
         }
     }
 }
