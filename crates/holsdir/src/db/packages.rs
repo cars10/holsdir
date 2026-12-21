@@ -798,6 +798,25 @@ pub async fn set_waiting(
     Ok(())
 }
 
+/// Shows a queued file the wait its hoster's free limit puts on it. Only while still queued:
+/// it may have been paused or removed since the scheduler listed it.
+pub async fn park_queued(
+    db: &SqlitePool,
+    id: &str,
+    retry_at: i64,
+    error: &str,
+) -> sqlx::Result<bool> {
+    let res = sqlx::query(
+        "UPDATE files SET status = 'waiting', retry_at = ?, error = ? WHERE id = ? AND status = 'queued'",
+    )
+    .bind(retry_at)
+    .bind(error)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 pub async fn set_failed(
     db: &SqlitePool,
     id: &str,

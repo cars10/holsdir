@@ -209,11 +209,14 @@ impl Scheduler {
             {
                 continue;
             }
-            // The hoster's free limit holds for all its links: they stay queued, without each
-            // picking up the same wait.
+            // The hoster's free limit holds for all its links: they wait it out without asking
+            // the hoster each, and show why (a plain "queued" looks stuck, e.g. after a resume).
             if !router::has_account_route(&accounts, &file.hoster)
-                && self.e.router.free_block(&file.hoster).is_some()
+                && let Some((until, reason)) = self.e.router.free_block(&file.hoster)
             {
+                if db::park_queued(&self.e.db, &file.id, until, &reason).await? {
+                    self.e.emit_file(&file.id).await;
+                }
                 continue;
             }
             // Per-hoster cap: the user's setting and the plugin's limit, whichever is tighter.

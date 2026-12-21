@@ -1,3 +1,4 @@
+import { reactive } from 'vue'
 import type { IconName } from './components/Icon.vue'
 import type { Schemas } from './api/client'
 
@@ -128,6 +129,10 @@ export function packageSteps(p: Package, organizeOn: boolean): Step[] {
             : { label: 'ORG', state: 'skipped', note: organizeOn ? 'after the download' : 'off for this package' }
   return [dl, ex, org]
 }
+
+export type PackageTab = 'links' | 'archives' | 'organized' | 'settings'
+/** The open tab of each expanded package: outside the component, so it survives a remount. */
+export const packageTab = reactive(new Map<string, PackageTab>())
 
 export const stepNames: Record<string, string> = { DL: 'Download', EX: 'Extract', ORG: 'Organize' }
 

@@ -9,7 +9,7 @@ const opened = reactive(new Set<string>())
 import { computed, onUnmounted, ref } from 'vue'
 import { api, errorMessage, type Schemas } from '../api/client'
 import { ago, bytes, duration, speed } from '../format'
-import { barClass, onlineSummary, packageState, type Tone } from '../packageState'
+import { barClass, onlineSummary, packageState, packageTab, type Tone } from '../packageState'
 import { useLive } from '../stores/live'
 import { useBusy } from '../busy'
 import LinkName from './LinkName.vue'
@@ -111,15 +111,20 @@ const archiveNote: Record<Schemas['ArchiveStatus'], string> = {
   needs_password: 'needs password',
 }
 
-const extracted = computed(() => props.pkg.archives.filter((a) => a.extracted_to))
-
 function basename(path: string) {
   return path.split('/').pop() ?? path
 }
 
-// "x.part1.rar" / "x.7z.001" → "x": the set, not its first file.
-function archiveName(first: string) {
-  return first.replace(/(\.part0*1)?\.(rar|zip|7z)(\.0*1)?$/i, '').replace(/\.0*1$/, '')
+// "x.part07.rar" / "x.r00" / "x.7z.003" → "x": the set a part belongs to.
+function archiveName(part: string) {
+  return part.replace(/(\.part\d+)?\.(rar|zip|7z)(\.\d+)?$/i, '').replace(/\.(r\d\d|\d{3})$/i, '')
+}
+
+// Each downloaded link's archive set (nested ones come from no link), for its row's indicator.
+const archiveOf = computed(() => new Map(props.pkg.archives.filter((a) => !a.depth).map((a) => [archiveName(basename(a.first_part)), a])))
+const linkArchive = (f: Schemas['FileView']) => {
+  const a = archiveOf.value.get(archiveName(f.name))
+  return a && a.status !== 'pending' ? a : undefined
 }
 
 const fileTone: Record<Schemas['FileStatus'], Tone> = {
@@ -146,9 +151,24 @@ function fileNote(f: Schemas['FileView']) {
   return f.status
 }
 
+// Organized files mostly land in one folder: name it once, then just the file names.
+const dirname = (path: string) => path.slice(0, path.lastIndexOf('/'))
+const moveDir = computed(() => {
+  const dirs = new Set(props.pkg.moves.map((m) => dirname(m.target)))
+  return dirs.size === 1 ? [...dirs][0]! : null
+})
+
 const noteClass = (f: Schemas['FileView']) => (f.error && f.status !== 'downloading' ? 'text-red' : 'text-muted')
+// A downloaded link's state goes on with its archive: "extracted" rather than just "done".
+function linkNote(f: Schemas['FileView']) {
+  const a = f.status === 'done' ? linkArchive(f) : undefined
+  if (a) return { text: archiveNote[a.status], cls: toneText[archiveTone[a.status]], check: a.status === 'done', title: `${basename(a.first_part)}: ${archiveText(a)}` }
+  const text = fileNote(f)
+  return { text, cls: noteClass(f), check: f.status === 'done', title: text }
+}
 function archiveText(a: Schemas['PackageView']['archives'][number]) {
   if (a.error) return a.error
+  if (a.status === 'done' && a.extracted_to) return `extracted · ${a.extracted_files} file${a.extracted_files === 1 ? '' : 's'}`
   const pct = a.status === 'extracting' ? ` · ${(live.archiveProgress.get(a.id) ?? 0).toFixed(0)}%` : ''
   return `${archiveNote[a.status]}${pct}${a.depth ? ' · nested' : ''}`
 }
@@ -190,6 +210,7 @@ const replacing = ref<string | null>(null)
 const replaceable = (f: Schemas['FileView']) => linkActions.value && (f.status === 'offline' || f.status === 'failed')
 function replaceOffline() {
   open.value = true
+  packageTab.set(props.pkg.id, 'links')
   replacing.value = offline.value[0]!.id
 }
 const checking = computed(() => props.pkg.files.some((f) => live.checking.has(f.id)))
@@ -212,13 +233,15 @@ const linkBlocked = (la: LinkAction) => unpacking.value && (la === 'redownload' 
 const linkTitles: Record<LinkAction, string> = { pause: 'Pause link', resume: 'Start link', redownload: 'Redownload link', remove: 'Remove link' }
 const linkTitle = (f: Schemas['FileView'], la: LinkAction) => (la === 'resume' && f.status !== 'paused' ? 'Retry link now' : linkTitles[la])
 const linkIcon: Record<LinkAction, 'pause' | 'play' | 'refresh' | 'trash'> = { pause: 'pause', resume: 'play', redownload: 'refresh', remove: 'trash' }
-// Files and archives share the columns (name, status, bar, size, actions); the actions column
-// only while links can change.
-const rowGrid = computed(() =>
-  linkActions.value
-    ? 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_minmax(0,180px)_120px_80px_112px]'
-    : 'grid-cols-[1fr_auto] md:grid-cols-[minmax(0,1fr)_minmax(0,180px)_120px_80px]',
-)
+// Rows are name · status · bar · size, one grid for the whole list (subgrid rows): the status
+// starts where the longest name ends, so the columns line up; the bar takes the room left.
+// Narrow (dashboard card, phones): name and size, then status, then the bar across. The link's
+// buttons share the size's cell: with a mouse they cover it on hover or focus, so they take no
+// room; on touch they're always there and the size moves into the status line.
+const listGrid = 'grid grid-cols-[minmax(0,max-content)_minmax(0,max-content)_minmax(4rem,1fr)_auto] gap-x-4 @xl:gap-x-6'
+const rowGrid = 'link-row col-span-full grid grid-cols-subgrid items-center gap-y-1'
+const archivePct = (a: Schemas['PackageView']['archives'][number]) => (a.status === 'done' || a.status === 'organizing' ? 100 : (live.archiveProgress.get(a.id) ?? 0))
+const sizeText = (f: Schemas['FileView']) => (f.size != null ? bytes(f.size) : '–')
 const canPause = (f: Schemas['FileView']) => ['queued', 'waiting', 'downloading'].includes(f.status)
 const canResume = (f: Schemas['FileView']) => ['paused', 'failed', 'waiting'].includes(f.status)
 // Only with bytes to throw away; without, a failed link is simply started again. A dead link has
@@ -425,86 +448,85 @@ function run(key: string, danger: boolean) {
       </div>
       <ProblemPanel :pkg="pkg" />
     </template>
-    <template #results>
-      <template v-if="extracted.length">
-        <dt class="caps">Extracted</dt>
-        <dd class="flex min-w-0 flex-col gap-1.5">
-          <div v-for="a in extracted" :key="a.id" class="min-w-0">
-            <MidTruncate class="num" :text="archiveName(a.first_part)" />
-            <div class="flex min-w-0 text-xs text-muted">
-              <span class="shrink-0 whitespace-pre">{{ bytes(a.extracted_bytes) }} in {{ a.extracted_files }} file{{ a.extracted_files === 1 ? '' : 's' }} → </span>
-              <MidTruncate class="num" :text="a.extracted_to!" />
-            </div>
-          </div>
-        </dd>
-      </template>
-      <template v-if="pkg.moves.length || pkg.organize_note">
-        <dt class="caps">Organized</dt>
-        <dd class="flex min-w-0 flex-col gap-1.5">
-          <div v-for="(m, i) in pkg.moves" :key="i" class="min-w-0">
-            <MidTruncate class="num" :text="m.target" :tail="Math.min(basename(m.target).length + 1, 40)" />
-            <div class="flex min-w-0 text-xs text-muted">
-              <span class="shrink-0 whitespace-pre">{{ bytes(m.size) }} · from </span>
-              <MidTruncate :text="basename(m.source)" />
-              <span v-if="m.unsorted" class="shrink-0 whitespace-pre text-amber"> · not recognised</span>
-            </div>
-          </div>
-          <div v-if="pkg.organize_status === 'failed' || !pkg.moves.length" class="text-xs" :class="pkg.organize_status === 'failed' ? 'text-red' : 'text-muted'">
-            {{ pkg.organize_note }}
-          </div>
-        </dd>
-      </template>
-    </template>
     <template #links>
-      <ul>
-        <li v-for="f in pkg.files" :key="f.id" class="group/link link-row grid items-center gap-x-4 gap-y-1" :class="rowGrid">
-          <div class="min-w-0">
-            <LinkName :file="f" :dot="!!online" />
-            <div class="truncate text-xs md:hidden" :class="[noteClass(f), online ? 'pl-[36px]' : 'pl-[22px]']" :title="fileNote(f)">{{ fileNote(f) }}</div>
-          </div>
-          <span class="hidden truncate text-xs md:block" :class="noteClass(f)" :title="fileNote(f)">{{ fileNote(f) }}</span>
-          <div class="order-2 col-span-2 h-1 overflow-hidden rounded-xs bg-line md:order-none md:col-span-1">
-            <div class="bar-fill" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
-          </div>
-          <!-- As in a staged package: in place of the size. Phones have no size column, so it's
-               with the actions there. -->
-          <button v-if="replaceable(f)" class="hidden text-right font-medium text-accent hover:underline disabled:opacity-50 md:block" :disabled="live.checking.has(f.id)" :aria-label="`Replace link of ${f.name}`" @click="replacing = f.id">Replace</button>
-          <span v-else class="num hidden text-right text-muted md:block">{{ f.size != null ? bytes(f.size) : '–' }}</span>
-          <!-- Occasional actions: shown on hover/focus so the list stays calm; always on touch. -->
-          <div v-if="linkActions" class="order-1 flex justify-end gap-1 md:order-none">
-            <button v-if="replaceable(f)" class="px-2 font-medium text-accent disabled:opacity-50 md:hidden" :disabled="live.checking.has(f.id)" :aria-label="`Replace link of ${f.name}`" @click="replacing = f.id">Replace</button>
-            <button
-              v-for="la in linkButtons(f)"
-              :key="la"
-              class="btn h-[24px] px-0 text-muted"
-              :class="armed === `${f.id}:${la}` ? 'w-auto px-2 text-xs text-red' : 'w-[24px] opacity-0 group-hover/link:opacity-100 pointer-coarse:opacity-100 focus-visible:opacity-100'"
-              :disabled="busy(`link:${f.id}`) || linkBlocked(la)"
-              :title="linkBlocked(la) ? `${linkTitle(f, la)}: not while extracting` : linkTitle(f, la)"
-              :aria-label="`${linkTitle(f, la)}: ${f.name}`"
-              @click="linkClick(f, la)"
-            >
-              <template v-if="armed === `${f.id}:${la}`">{{ la === 'remove' ? 'Remove?' : 'Redownload?' }}</template>
-              <Icon v-else :name="linkIcon[la]" :size="13" />
-            </button>
-          </div>
-          <ReplaceLink v-if="replacing === f.id && replaceable(f)" class="order-3 col-span-full max-w-2xl md:order-none" :file="f" @close="replacing = null" />
-        </li>
-        <li v-for="a in pkg.archives" :key="a.id" class="link-row grid items-center gap-x-4 gap-y-1" :class="rowGrid">
-          <div class="min-w-0">
-            <div class="flex min-w-0 items-center gap-2" :title="a.first_part">
-              <Icon name="archive" :size="14" class="shrink-0 text-violet" />
-              <MidTruncate class="num" :text="'↳ '.repeat(a.depth) + archiveName(a.first_part)" />
+      <ul :class="listGrid">
+        <li v-for="f in pkg.files" :key="f.id" class="group/link" :class="rowGrid">
+            <LinkName class="col-span-3 min-w-0 @xl:col-span-1" :file="f" :dot="!!online" />
+            <span class="hidden min-w-0 items-center gap-1.5 text-xs @xl:flex" :class="linkNote(f).cls" :title="linkNote(f).title">
+              <Icon v-if="linkNote(f).check" name="check" :size="12" class="shrink-0 text-green" /><span class="truncate">{{ linkNote(f).text }}</span>
+            </span>
+            <div class="hidden h-1 overflow-hidden rounded-xs bg-line @xl:block">
+              <div class="bar-fill" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
             </div>
-            <div class="truncate pl-[22px] text-xs md:hidden" :class="a.error ? 'text-red' : 'text-muted'" :title="a.error ?? undefined">{{ archiveText(a) }}</div>
+            <div class="relative col-start-4 flex h-6 w-20 items-center justify-end gap-1 pointer-coarse:w-auto pointer-coarse:min-w-20">
+              <!-- As in a staged package: in place of the size. -->
+              <button v-if="replaceable(f)" class="px-1 font-medium text-accent hover:underline disabled:opacity-50" :disabled="live.checking.has(f.id)" :aria-label="`Replace link of ${f.name}`" @click="replacing = f.id">Replace</button>
+              <span v-else class="num text-muted pointer-coarse:hidden">{{ sizeText(f) }}</span>
+              <div
+                v-if="linkActions"
+                class="flex min-w-full justify-end gap-1 bg-panel-2 pointer-fine:absolute pointer-fine:inset-y-0 pointer-fine:right-0 pointer-fine:items-center pointer-fine:pl-2"
+                :class="{ 'pointer-fine:invisible pointer-fine:group-hover/link:visible pointer-fine:group-focus-within/link:visible': !armed?.startsWith(`${f.id}:`) }"
+              >
+                <button
+                  v-for="la in linkButtons(f)"
+                  :key="la"
+                  class="btn h-[24px] px-0 text-muted"
+                  :class="armed === `${f.id}:${la}` ? 'w-auto px-2 text-xs text-red' : 'w-[24px]'"
+                  :disabled="busy(`link:${f.id}`) || linkBlocked(la)"
+                  :title="linkBlocked(la) ? `${linkTitle(f, la)}: not while extracting` : linkTitle(f, la)"
+                  :aria-label="`${linkTitle(f, la)}: ${f.name}`"
+                  @click="linkClick(f, la)"
+                >
+                  <template v-if="armed === `${f.id}:${la}`">{{ la === 'remove' ? 'Remove?' : 'Redownload?' }}</template>
+                  <Icon v-else :name="linkIcon[la]" :size="13" />
+                </button>
+              </div>
+            </div>
+          <div class="col-span-full @xl:hidden" :class="online ? 'pl-[36px]' : 'pl-[22px]'">
+            <div class="flex min-w-0 items-center gap-1.5 text-xs" :class="linkNote(f).cls" :title="linkNote(f).title">
+              <Icon v-if="linkNote(f).check" name="check" :size="12" class="shrink-0 text-green" />
+              <span class="truncate">{{ linkNote(f).text }}<span class="hidden text-muted pointer-coarse:inline"> · {{ sizeText(f) }}</span></span>
+            </div>
+            <div class="mt-1 h-1 overflow-hidden rounded-xs bg-line">
+              <div class="bar-fill" :class="barClass[fileTone[f.status]]" :style="{ width: `${filePct(f)}%` }" />
+            </div>
           </div>
-          <span class="hidden truncate text-xs md:block" :class="a.error ? 'text-red' : 'text-muted'" :title="a.error ?? undefined">{{ archiveText(a) }}</span>
-          <div class="col-span-2 h-1 overflow-hidden rounded-xs bg-line md:col-span-1">
-            <div class="bar-fill" :class="barClass[archiveTone[a.status]]" :style="{ width: `${a.status === 'done' || a.status === 'organizing' ? 100 : (live.archiveProgress.get(a.id) ?? 0)}%` }" />
-          </div>
-          <span class="num hidden text-right text-xs text-muted md:block">archive</span>
-          <span v-if="linkActions" class="hidden md:block" />
+          <ReplaceLink v-if="replacing === f.id && replaceable(f)" class="col-span-full mt-0.5 max-w-2xl" :file="f" @close="replacing = null" />
         </li>
       </ul>
+    </template>
+    <template v-if="pkg.archives.length" #archives>
+      <ul :class="listGrid">
+        <li v-for="a in pkg.archives" :key="a.id" :class="rowGrid">
+            <div class="col-span-3 flex min-w-0 items-center gap-2 @xl:col-span-1" :title="a.extracted_to ? `${a.first_part} → ${a.extracted_to}` : a.first_part">
+              <Icon name="archive" :size="14" class="shrink-0" :class="toneText[archiveTone[a.status]]" />
+              <MidTruncate class="num" :text="'↳ '.repeat(a.depth) + basename(a.first_part)" />
+            </div>
+            <span class="hidden min-w-0 truncate text-xs @xl:block" :class="a.error ? 'text-red' : 'text-muted'" :title="a.error ?? undefined">{{ archiveText(a) }}</span>
+            <div class="hidden h-1 overflow-hidden rounded-xs bg-line @xl:block">
+              <div class="bar-fill" :class="barClass[archiveTone[a.status]]" :style="{ width: `${archivePct(a)}%` }" />
+            </div>
+            <span class="num col-start-4 flex h-6 w-20 items-center justify-end text-muted">{{ a.extracted_to ? bytes(a.extracted_bytes) : '' }}</span>
+          <div class="col-span-full pl-[22px] @xl:hidden">
+            <div class="truncate text-xs" :class="a.error ? 'text-red' : 'text-muted'" :title="a.error ?? undefined">{{ archiveText(a) }}</div>
+            <div class="mt-1 h-1 overflow-hidden rounded-xs bg-line">
+              <div class="bar-fill" :class="barClass[archiveTone[a.status]]" :style="{ width: `${archivePct(a)}%` }" />
+            </div>
+          </div>
+        </li>
+      </ul>
+    </template>
+    <template v-if="pkg.moves.length || pkg.organize_note" #organized>
+      <div v-if="moveDir" class="link-row flex min-w-0 items-center gap-1.5 text-muted">
+        <Icon name="folder" :size="13" class="shrink-0 text-faint" /><MidTruncate class="num" :text="moveDir" />
+      </div>
+      <div v-for="(m, i) in pkg.moves" :key="i" class="link-row flex min-w-0 gap-4" :title="`${m.target}\nfrom ${m.source}`">
+        <!-- Whole, wrapping if need be: the episode sits mid-name, where cutting would hide it. -->
+        <span class="num min-w-0 flex-1 break-all">{{ moveDir ? basename(m.target) : m.target }}</span>
+        <span v-if="m.unsorted" class="shrink-0 text-xs text-amber">not recognised</span>
+        <span class="num shrink-0 text-muted">{{ bytes(m.size) }}</span>
+      </div>
+      <p v-if="pkg.organize_status === 'failed' || !pkg.moves.length" class="link-row text-xs" :class="pkg.organize_status === 'failed' ? 'text-red' : 'text-muted'">{{ pkg.organize_note }}</p>
     </template>
   </PackageItem>
 </template>

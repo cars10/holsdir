@@ -7,7 +7,7 @@ import PackageRow from '../components/PackageRow.vue'
 import StagedList from '../components/StagedList.vue'
 import Icon from '../components/Icon.vue'
 import DiskUsage from '../components/DiskUsage.vue'
-import { bytes, duration } from '../format'
+import { bytes } from '../format'
 import { problems } from '../packageState'
 import { queueOf, swapInQueue } from '../queue'
 import { useLive } from '../stores/live'
@@ -43,6 +43,7 @@ const picked = useSelection(() => queue.value)
 const move = (index: number, by: -1 | 1) => run('move', () => swapInQueue(queue.value, queue.value[index]!.id, queue.value[index + by]!.id))
 
 // --- Needs attention
+// Only what the user can fix (waiting for a hoster is not: the package row says when it goes on).
 // What and why; the fixes are on the package itself.
 const issues = computed(() =>
   live.list.flatMap((p) => {
@@ -55,15 +56,6 @@ const issues = computed(() =>
     }))
     if (p.staged) return out
     if (p.organize_status === 'partial') out.push({ key: `${p.id}-partial`, pkg: p, title: 'Partly unsorted', note: p.organize_note ?? 'some files not recognised', tone: 'amber' })
-    // One line for all of them: a hoster's limit holds back every link of the package at once.
-    const waiting = p.files.filter((f) => f.status === 'waiting')
-    if (waiting.length) {
-      const next = Math.min(...waiting.map((f) => f.retry_at ?? Infinity))
-      const why = [...new Set(waiting.map((f) => f.error).filter(Boolean))].join(', ')
-      const what = waiting.length === 1 ? waiting[0]!.name : ''
-      const count = `${waiting.length} link${waiting.length === 1 ? '' : 's'} waiting`
-      out.push({ key: `${p.id}-waiting`, pkg: p, title: next < Infinity ? `${count}, retry in ${duration(next - now.value)}` : count, note: [what, why].filter(Boolean).join(': '), tone: 'amber' })
-    }
     return out
   }),
 )

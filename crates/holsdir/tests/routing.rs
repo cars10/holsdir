@@ -372,7 +372,7 @@ async fn free_mode_ip_block_waits() {
     .await;
 }
 
-/// The free limit holds for the whole hoster: the other links stay queued without asking it.
+/// The free limit holds for the whole hoster: the other links wait it out without asking it.
 #[tokio::test]
 async fn free_mode_ip_block_leaves_other_links_queued() {
     let (env, _) = Env::new("freeblockall", Err(HostError::IpBlocked { secs: 120 }), "").await;
@@ -398,13 +398,24 @@ async fn free_mode_ip_block_leaves_other_links_queued() {
     // Room for the scheduler to (wrongly) start the next link.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let p = env.wait(&p.id, |_| true).await;
-    let mut statuses: Vec<_> = p
-        .files
-        .iter()
-        .map(|f| (f.status, f.error.clone()))
-        .collect();
-    statuses.sort_by_key(|(s, _)| *s != FileStatus::Waiting);
-    assert_eq!(statuses[1], (FileStatus::Queued, None), "{statuses:?}");
+    assert!(
+        p.files
+            .iter()
+            .all(|f| f.status == FileStatus::Waiting && f.error.is_some() && f.retries == 0),
+        "{:?}",
+        p.files
+    );
+    assert_eq!(env.free_calls.load(Ordering::SeqCst), 1);
+
+    // Paused and started again: back to waiting with the reason, not a silent "queued".
+    env.engine.pause_package(&p.id).await.unwrap();
+    env.engine.resume_package(&p.id).await.unwrap();
+    env.wait(&p.id, |p| {
+        p.files
+            .iter()
+            .all(|f| f.status == FileStatus::Waiting && f.error.is_some())
+    })
+    .await;
     assert_eq!(env.free_calls.load(Ordering::SeqCst), 1);
 }
 

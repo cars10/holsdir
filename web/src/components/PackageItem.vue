@@ -1,15 +1,16 @@
 <script setup lang="ts">
 // One package in a list, staged (StagedPackage) or not (PackageRow): the shell both share. The
-// top row (arrow, checkbox, hoster icons, name, actions), and when open the settings line and
-// the block of links. The callers fill in the status line, actions and link rows.
+// top row (arrow, checkbox, hoster icons, name, actions), and when open the tabs: links, archives
+// and organized files (the callers' slots; a tab only when its slot is given) and settings.
 //
 // --pkg-indent is where the name starts. The arrow and checkbox sit in a box that wide, and
 // everything under the name (`pkg-pad`) is indented by the same variable, so it all lines up
 // whatever the browser makes of the checkbox.
-import { computed } from 'vue'
+import { computed, useSlots } from 'vue'
 import type { Schemas } from '../api/client'
-import { byHoster } from '../packageState'
+import { byHoster, packageTab, type PackageTab } from '../packageState'
 import HosterIcon from './HosterIcon.vue'
+import Icon from './Icon.vue'
 import PackageSettings from './PackageSettings.vue'
 
 // flat: never expands, no arrow. selectable: a checkbox for acting on several packages at once
@@ -20,6 +21,27 @@ const open = defineModel<boolean>('open', { required: true })
 const hosters = computed(() => byHoster(props.pkg).map((g) => g[0]!))
 // Padding 20, then arrow 14 + gap 8, then checkbox 13 + gap 8 (rounded up for its border).
 const indent = computed(() => (props.flat ? '20px' : props.selectable ? '63px' : '40px'))
+
+// One thing at a time: opening a package shows its links, the rest is a click away.
+const slots = useSlots()
+const tabs = computed(() => {
+  const all: { key: PackageTab; label: string; count: number }[] = [
+    { key: 'links', label: 'Links', count: props.pkg.files.length },
+    { key: 'archives', label: 'Archives', count: props.pkg.archives.length },
+    { key: 'organized', label: 'Organized', count: props.pkg.moves.length },
+  ]
+  return all.filter((t) => slots[t.key])
+})
+// A tab can go away (redownload drops the archives): back to the links then.
+const tab = computed({
+  get: () => {
+    const t = packageTab.get(props.pkg.id)
+    return t === 'settings' || tabs.value.some((x) => x.key === t) ? t! : 'links'
+  },
+  set: (t) => packageTab.set(props.pkg.id, t),
+})
+const tabClass = (on: boolean) =>
+  ['-mb-px inline-flex items-center gap-1.5 border-b-2 py-2 font-medium', on ? 'border-accent text-text' : 'border-transparent text-muted hover:text-text']
 </script>
 
 <template>
@@ -52,10 +74,21 @@ const indent = computed(() => (props.flat ? '20px' : props.selectable ? '63px' :
     <slot name="below" />
 
     <template v-if="open">
-      <PackageSettings :pkg="pkg"><slot name="results" /></PackageSettings>
-      <!-- Links (and archives): one block on the lighter panel, rows with faint separators
-           (`link-row`). -->
-      <div class="border-t border-line bg-panel-2"><slot name="links" /></div>
+      <!-- pkg-pad: indented to the package name. -->
+      <div role="tablist" class="pkg-pad flex items-center gap-5 border-t border-line text-xs">
+        <button v-for="t in tabs" :key="t.key" role="tab" :aria-selected="tab === t.key" :class="tabClass(tab === t.key)" @click="tab = t.key">
+          {{ t.label }}<span class="num text-faint">{{ t.count }}</span>
+        </button>
+        <button role="tab" :aria-selected="tab === 'settings'" :class="tabClass(tab === 'settings')" class="ml-auto" :aria-label="`Settings for ${pkg.name}`" @click="tab = 'settings'">
+          <Icon name="settings" :size="13" /><span class="hidden sm:inline">Settings</span>
+        </button>
+      </div>
+      <!-- One block on the lighter panel, rows with faint separators (`link-row`). @container:
+           rows lay out by this block's width (PackageRow). -->
+      <div role="tabpanel" class="@container border-t border-line bg-panel-2">
+        <PackageSettings v-if="tab === 'settings'" :pkg="pkg" />
+        <slot v-else :name="tab" />
+      </div>
     </template>
   </div>
 </template>
