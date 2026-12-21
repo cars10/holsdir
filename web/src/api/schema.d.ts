@@ -1488,8 +1488,12 @@ export interface components {
             download_dir: string;
             /** @description The 7-Zip binary used for extraction; null if none was found. */
             extractor?: string | null;
+            /** @description 7-Zip's version, as it reports it; null if not found or not readable. */
+            extractor_version?: string | null;
             /** @description The MediaInfo binary used for quality tags; null if none was found. */
             mediainfo?: string | null;
+            /** @description MediaInfo's version, as it reports it; null if not found or not readable. */
+            mediainfo_version?: string | null;
             /** Format: int64 */
             uptime_secs: number;
             version: string;

@@ -4028,12 +4028,26 @@
             ],
             "description": "The 7-Zip binary used for extraction; null if none was found."
           },
+          "extractor_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "7-Zip's version, as it reports it; null if not found or not readable."
+          },
           "mediainfo": {
             "type": [
               "string",
               "null"
             ],
             "description": "The MediaInfo binary used for quality tags; null if none was found."
+          },
+          "mediainfo_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "MediaInfo's version, as it reports it; null if not found or not readable."
           },
           "uptime_secs": {
             "type": "integer",

@@ -950,6 +950,15 @@ impl Engine {
             .map(|t| t.path.display().to_string())
     }
 
+    /// Versions of 7-Zip and MediaInfo, as far as they are found and report one.
+    pub fn tool_versions(&self) -> (Option<String>, Option<String>) {
+        let i = &self.inner;
+        (
+            i.sevenzip.as_ref().and_then(|t| t.version.clone()),
+            i.mediainfo.as_ref().and_then(|t| t.version.clone()),
+        )
+    }
+
     /// The 7-Zip binary in use, if any.
     pub fn extractor(&self) -> Option<String> {
         self.inner

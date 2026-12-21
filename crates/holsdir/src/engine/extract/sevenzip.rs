@@ -25,6 +25,8 @@ static PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,3})%").unw
 #[derive(Debug, Clone)]
 pub struct SevenZip {
     pub path: PathBuf,
+    /// As it reports itself, for the System page.
+    pub version: Option<String>,
     /// `nice` and `ionice`, for low priority extraction; either may be missing.
     nice: Option<PathBuf>,
     ionice: Option<PathBuf>,
@@ -50,8 +52,11 @@ pub enum Error {
 impl SevenZip {
     /// Looks for 7-Zip in PATH. `7za` is skipped: it can't read RAR.
     pub fn find() -> Option<Self> {
+        let path = find_in_path("7zz").or_else(|| find_in_path("7z"))?;
         Some(Self {
-            path: find_in_path("7zz").or_else(|| find_in_path("7z"))?,
+            // Without arguments it prints its banner and usage, and exits.
+            version: tool_version(&path, &[]),
+            path,
             nice: find_in_path("nice"),
             ionice: find_in_path("ionice"),
         })
@@ -292,6 +297,24 @@ fn find_in_path(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+\.\d+(?:\.\d+)*").unwrap());
+
+/// The first version number a tool prints ("7-Zip (z) 24.08 (x64)", "MediaInfoLib - v24.06").
+/// Run once at startup, when the tools are looked up.
+pub(crate) fn tool_version(path: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    version_in(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn version_in(text: &str) -> Option<String> {
+    VERSION.find(text).map(|m| m.as_str().to_owned())
+}
+
 fn classify_failure(text: &str) -> Error {
     let lower = text.to_lowercase();
     if lower.contains("wrong password")
@@ -406,6 +429,7 @@ mod tests {
         };
         let mut z = SevenZip {
             path: "/bin/7z".into(),
+            version: None,
             nice: Some("/bin/nice".into()),
             ionice: Some("/bin/ionice".into()),
         };
@@ -515,5 +539,16 @@ Encrypted = -
         assert!(
             matches!(classify_failure("ERROR: CRC Failed : a.mkv"), Error::Failed(m) if m.starts_with("the archive is damaged"))
         );
+    }
+
+    #[test]
+    fn version_from_banner() {
+        let seven = "\n7-Zip (z) 24.08 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-08-11\n";
+        assert_eq!(version_in(seven).as_deref(), Some("24.08"));
+        let p7zip = "\n7-Zip [64] 16.02 : Copyright (c) 1999-2016 Igor Pavlov : 2016-05-21\n";
+        assert_eq!(version_in(p7zip).as_deref(), Some("16.02"));
+        let mediainfo = "MediaInfo Command line, \nMediaInfoLib - v24.06\n";
+        assert_eq!(version_in(mediainfo).as_deref(), Some("24.06"));
+        assert_eq!(version_in("usage: 7z"), None);
     }
 }

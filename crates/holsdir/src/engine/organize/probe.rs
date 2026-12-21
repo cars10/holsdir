@@ -11,6 +11,8 @@ use tokio::process::Command;
 #[derive(Debug, Clone)]
 pub struct Probe {
     pub path: PathBuf,
+    /// As it reports itself, for the System page.
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -66,7 +68,10 @@ impl Probe {
         std::env::split_paths(&path)
             .map(|d| d.join("mediainfo"))
             .find(|p| p.is_file())
-            .map(|path| Self { path })
+            .map(|path| Self {
+                version: crate::engine::extract::sevenzip::tool_version(&path, &["--Version"]),
+                path,
+            })
     }
 
     /// None when the file can't be read (not a video, damaged, timeout).

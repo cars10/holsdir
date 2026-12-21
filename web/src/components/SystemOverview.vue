@@ -28,8 +28,8 @@ const features = computed(() => [
   { label: 'Organize', on: !!settings.value?.organize, note: '' },
 ])
 const tools = computed(() => [
-  { label: '7-Zip', path: system.value?.extractor, missing: 'not found, extraction is off' },
-  { label: 'MediaInfo', path: system.value?.mediainfo, missing: 'not found, quality tags come from release names' },
+  { label: '7-Zip', path: system.value?.extractor, version: system.value?.extractor_version, missing: 'not found, extraction is off' },
+  { label: 'MediaInfo', path: system.value?.mediainfo, version: system.value?.mediainfo_version, missing: 'not found, quality tags come from release names' },
 ])
 
 const roleLabel: Record<string, string> = { data: 'Data', downloads: 'Downloads', extract: 'Extraction', movies: 'Movies', series: 'Series', unsorted: 'Unsorted' }
@@ -66,7 +66,10 @@ const roleLabel: Record<string, string> = { data: 'Data', downloads: 'Downloads'
     </div>
     <div v-for="t in tools" :key="t.label" class="flex items-start gap-4 border-b border-line px-5 py-3 last:border-b-0">
       <span class="w-28 shrink-0 text-muted">{{ t.label }}</span>
-      <MidTruncate v-if="t.path" class="num" :text="t.path" />
+      <template v-if="t.path">
+        <span v-if="t.version" class="num shrink-0">{{ t.version }}</span>
+        <MidTruncate class="num text-muted" :text="t.path" />
+      </template>
       <span v-else class="text-amber">{{ t.missing }}</span>
     </div>
   </div>

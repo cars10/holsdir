@@ -23,8 +23,12 @@ pub struct SystemInfo {
     pub webui_enabled: bool,
     /// The 7-Zip binary used for extraction; null if none was found.
     pub extractor: Option<String>,
+    /// 7-Zip's version, as it reports it; null if not found or not readable.
+    pub extractor_version: Option<String>,
     /// The MediaInfo binary used for quality tags; null if none was found.
     pub mediainfo: Option<String>,
+    /// MediaInfo's version, as it reports it; null if not found or not readable.
+    pub mediainfo_version: Option<String>,
     /// Where finished downloads go (the setting, or its default).
     pub download_dir: String,
     /// Free space where the database, downloads, extracted files (if set apart) and the media
@@ -112,12 +116,15 @@ async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
     let settings = state.engine.settings();
     // holsdir always runs in a container, so the root mount is the container's own layer.
     let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").ok();
+    let (extractor_version, mediainfo_version) = state.engine.tool_versions();
     Json(SystemInfo {
         version: crate::VERSION.into(),
         uptime_secs: state.started.elapsed().as_secs(),
         webui_enabled: state.config.webui_enabled,
         extractor: state.engine.extractor(),
+        extractor_version,
         mediainfo: state.engine.mediainfo(),
+        mediainfo_version,
         download_dir: state.engine.download_dir().display().to_string(),
         disks: [
             Some(("data", state.config.data_dir.clone())),
