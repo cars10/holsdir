@@ -87,11 +87,7 @@ async function logout() {
     </header>
 
     <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto lg:overflow-visible">
-      <main class="mx-auto flex max-w-[1400px] overflow-x-clip flex-col gap-6 px-4 pt-6 pb-10 md:gap-8 md:px-10 md:pt-12">
-        <div v-if="$route.meta.title">
-          <h1 class="text-[28px] leading-tight font-semibold tracking-tight">{{ $route.meta.title }}</h1>
-          <p class="mt-2 text-[15px] text-muted">{{ $route.meta.hint }}</p>
-        </div>
+      <main class="mx-auto flex max-w-[1400px] overflow-x-clip flex-col gap-6 px-4 pt-4 pb-10 md:gap-8 md:px-10 md:pt-8">
         <RouterView />
       </main>
     </div>

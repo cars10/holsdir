@@ -81,6 +81,10 @@ body {
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
 }
+/* Pages of different heights must not shift sideways as the scrollbar comes and goes. */
+html {
+  scrollbar-gutter: stable;
+}
 ::selection {
   background: color-mix(in srgb, var(--accent) 35%, transparent);
 }
