@@ -68,7 +68,7 @@ onMounted(load)
 
 const strip = ref<HTMLElement | null>(null)
 const pane = ref<HTMLElement | null>(null)
-useSwipe({ strip, pane, keys: sections.map((x) => x.key), current: () => section.value, go: (key) => router.push(`/settings/${key}`) })
+useSwipe({ strip, pane, keys: () => sections.map((x) => x.key), current: () => section.value, go: (key) => router.push(`/settings/${key}`) })
 </script>
 
 <template>

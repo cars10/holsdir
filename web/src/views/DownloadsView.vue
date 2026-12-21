@@ -56,7 +56,7 @@ const tabs = [
 
 const strip = ref<HTMLElement | null>(null)
 const pane = ref<HTMLElement | null>(null)
-useSwipe({ strip, pane, keys: tabs.map((t) => t.key), current: () => filter.value, go: (key) => (filter.value = key as typeof filter.value) })
+useSwipe({ strip, pane, keys: () => tabs.map((t) => t.key), current: () => filter.value, go: (key) => (filter.value = key as typeof filter.value) })
 </script>
 
 <template>
