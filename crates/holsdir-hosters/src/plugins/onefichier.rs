@@ -288,10 +288,18 @@ fn check_page_errors(page: &str) -> HostResult<()> {
             secs: mins.max(1) * 60,
         });
     }
+    // Like JDownloader, limits of this IP or of the site hold for every link of the hoster:
+    // the engine then leaves the others queued instead of asking for each one.
     if lower.contains("your requests are too fast") {
-        return Err(HostError::Wait {
+        return Err(HostError::HosterDown {
             secs: 30,
             reason: "1fichier rate limit".into(),
+        });
+    }
+    if lower.contains("internal error") && lower.contains("please try again later") {
+        return Err(HostError::HosterDown {
+            secs: 5 * 60,
+            reason: "1fichier internal error".into(),
         });
     }
     if lower.contains("access to this file is protected")
@@ -302,16 +310,26 @@ fn check_page_errors(page: &str) -> HostResult<()> {
     if lower.contains("software error:") || lower.contains("can't connect db") {
         return Err(HostError::Temporary("1fichier: server error".into()));
     }
-    if lower.contains("ip locked") || lower.contains("will be unlocked within 1h") {
+    if lower.contains("ip locked")
+        || lower.contains("will be unlocked within 1h")
+        || lower.contains("your account will be unlock")
+    {
         return Err(HostError::IpBlocked { secs: 3600 });
     }
-    // Past the daily number of free files this replaces the page on some requests only, and names
-    // no time: asking again every few minutes gets through.
-    if lower.contains("you already downloaded for free more than")
-        || lower.contains("you can only download one file at a time")
+    // The daily number of free files is used up: names no time, JDownloader waits an hour.
+    if lower.contains("the free offer is intended to")
+        && (lower.contains("you already downloaded for free more than")
+            || lower.contains("it is not designed for intensive or continuous use")
+            || lower.contains("these limitations are necessary to"))
+    {
+        return Err(HostError::IpBlocked { secs: 60 * 60 });
+    }
+    if lower.contains("you can only download one file at a time")
         || lower.contains("without premium, you must wait")
         || lower.contains("you already downloading")
         || lower.contains("without premium status, you can download only one file at a time")
+        || lower.contains("without premium, you can only download one file at a time")
+        || lower.contains("votre adresse ip ouvre trop de connexions")
         || lower.contains("without subscription, you can only download one file at")
         || lower.contains("please wait a few seconds before downloading new ones")
         || lower.contains("you must wait for another download")
@@ -320,6 +338,9 @@ fn check_page_errors(page: &str) -> HostResult<()> {
     }
     if lower.contains("our services are in maintenance")
         || lower.contains("temporarily limited due to high demand")
+        || lower.contains("free downloads are limited")
+        || lower.contains("all free guest slots are currently in use")
+        || lower.contains("all free download slots are currently in use")
     {
         return Err(HostError::HosterDown {
             secs: 20 * 60,

@@ -20,14 +20,31 @@ pub(crate) const NO_ACCOUNT: &str = "needs a premium account (free mode requires
 
 #[derive(Default)]
 pub(crate) struct RouterState {
-    /// Hoster id -> until: free mode is IP-blocked.
-    free_blocked: Mutex<HashMap<String, i64>>,
+    /// Hoster id -> (until, reason): free mode is blocked for every link of the hoster (IP
+    /// limit, no free slots, maintenance).
+    free_blocked: Mutex<HashMap<String, (i64, String)>>,
 }
 
 impl RouterState {
     /// Forgets that this IP hit the hoster's limit.
     pub(crate) fn unblock_free(&self, hoster: &str) {
         self.free_blocked.lock().unwrap().remove(hoster);
+    }
+
+    /// Until when free mode is blocked for the hoster, and why.
+    pub(crate) fn free_block(&self, hoster: &str) -> Option<(i64, String)> {
+        let blocked = self.free_blocked.lock().unwrap();
+        blocked.get(hoster).filter(|(t, _)| *t > now()).cloned()
+    }
+
+    /// When the next free-mode block ends, for the scheduler to try again.
+    pub(crate) fn next_unblock(&self) -> Option<i64> {
+        let blocked = self.free_blocked.lock().unwrap();
+        blocked
+            .values()
+            .map(|(t, _)| *t)
+            .filter(|&t| t > now())
+            .min()
     }
 }
 
@@ -106,14 +123,7 @@ pub(crate) async fn resolve(e: &Inner, ctx: &Ctx, file: &FileView) -> Result<Res
                 .is_none_or(|(left, need)| left >= need)
         });
     let mut routes: Vec<Route> = premium.into_iter().cloned().map(Route::Account).collect();
-    let free_block = e
-        .router
-        .free_blocked
-        .lock()
-        .unwrap()
-        .get(&hoster_id)
-        .copied()
-        .filter(|&t| t > now());
+    let free_block = e.router.free_block(&hoster_id);
     if hoster.info().supports_free && free_block.is_none() {
         routes.push(Route::Free);
     }
@@ -192,13 +202,14 @@ pub(crate) async fn resolve(e: &Inner, ctx: &Ctx, file: &FileView) -> Result<Res
                 account_trouble = true;
             }
             (HostError::PremiumRequired, Some(_)) => account_trouble = true,
-            (HostError::IpBlocked { secs }, None) => {
-                e.router
-                    .free_blocked
-                    .lock()
-                    .unwrap()
-                    .insert(hoster_id.clone(), now() + *secs as i64);
-                return Err(err.into());
+            (HostError::IpBlocked { secs } | HostError::HosterDown { secs, .. }, None) => {
+                let err = DlError::from(err.clone());
+                if let DlError::Wait { reason, .. } = &err {
+                    let until = now() + *secs as i64;
+                    let mut blocked = e.router.free_blocked.lock().unwrap();
+                    blocked.insert(hoster_id.clone(), (until, reason.clone()));
+                }
+                return Err(err);
             }
             (HostError::CaptchaRequired, None) => {}
             _ => return Err(err.into()),
@@ -228,10 +239,10 @@ pub(crate) async fn resolve(e: &Inner, ctx: &Ctx, file: &FileView) -> Result<Res
             reason: "waiting for account traffic: not enough left for this file".into(),
         });
     }
-    if let Some(until) = free_block {
+    if let Some((until, reason)) = free_block {
         return Err(DlError::Wait {
             secs: (until - now()).max(1) as u64,
-            reason: "free download limit reached".into(),
+            reason,
         });
     }
     // A paused account comes back by itself: wait for it instead of failing the file.

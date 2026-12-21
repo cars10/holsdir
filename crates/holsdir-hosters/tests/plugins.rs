@@ -268,7 +268,7 @@ async fn onefichier() {
     assert_eq!(
         of.resolve(&ctx, "https://1fichier.com/?dailyid1", None, None)
             .await,
-        Err(HostError::IpBlocked { secs: 300 })
+        Err(HostError::IpBlocked { secs: 3600 })
     );
     assert!(
         free.headers

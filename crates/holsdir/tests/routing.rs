@@ -372,6 +372,42 @@ async fn free_mode_ip_block_waits() {
     .await;
 }
 
+/// The free limit holds for the whole hoster: the other links stay queued without asking it.
+#[tokio::test]
+async fn free_mode_ip_block_leaves_other_links_queued() {
+    let (env, _) = Env::new("freeblockall", Err(HostError::IpBlocked { secs: 120 }), "").await;
+    let urls = [
+        "https://fake.host/100/x.part1.rar",
+        "https://fake.host/100/x.part2.rar",
+    ];
+    // One free download at a time, as 1fichier allows.
+    let mut s = env.engine.settings();
+    s.hosters.insert(
+        "fake".into(),
+        holsdir::settings::HosterLimits {
+            max_parallel: Some(1),
+            speed_limit_kib: None,
+        },
+    );
+    env.engine.update_settings(s).await.unwrap();
+    let p = env.add(&urls, true).await.remove(0);
+    env.wait(&p.id, |p| {
+        p.files.iter().any(|f| f.status == FileStatus::Waiting)
+    })
+    .await;
+    // Room for the scheduler to (wrongly) start the next link.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let p = env.wait(&p.id, |_| true).await;
+    let mut statuses: Vec<_> = p
+        .files
+        .iter()
+        .map(|f| (f.status, f.error.clone()))
+        .collect();
+    statuses.sort_by_key(|(s, _)| *s != FileStatus::Waiting);
+    assert_eq!(statuses[1], (FileStatus::Queued, None), "{statuses:?}");
+    assert_eq!(env.free_calls.load(Ordering::SeqCst), 1);
+}
+
 /// An unknown page is usually a passing notice: it must not fail the whole queue for good.
 #[tokio::test]
 async fn unknown_answer_is_retried() {

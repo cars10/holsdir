@@ -166,9 +166,11 @@ impl Scheduler {
     }
 
     async fn next_retry(&self) -> Duration {
-        match db::next_retry_at(&self.e.db).await {
-            Ok(Some(at)) => Duration::from_secs((at - crate::db::now()).max(0) as u64 + 1),
-            _ => Duration::from_secs(3600),
+        let file = db::next_retry_at(&self.e.db).await.ok().flatten();
+        let hoster = self.e.router.next_unblock();
+        match file.into_iter().chain(hoster).min() {
+            Some(at) => Duration::from_secs((at - crate::db::now()).max(0) as u64 + 1),
+            None => Duration::from_secs(3600),
         }
     }
 
@@ -204,6 +206,13 @@ impl Scheduler {
             }
             if self.running.contains_key(&file.id)
                 || self.e.checking.lock().unwrap().contains(&file.id)
+            {
+                continue;
+            }
+            // The hoster's free limit holds for all its links: they stay queued, without each
+            // picking up the same wait.
+            if !router::has_account_route(&accounts, &file.hoster)
+                && self.e.router.free_block(&file.hoster).is_some()
             {
                 continue;
             }
