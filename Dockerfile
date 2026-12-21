@@ -10,18 +10,26 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM rust:1.100-trixie AS build
+FROM rust:1.100-trixie AS chef
+RUN cargo install cargo-chef --locked
 WORKDIR /src
+
+FROM chef AS plan
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo chef prepare --recipe-path recipe.json
+
+# Dependencies compile in their own layer, which only changes with Cargo.toml/Cargo.lock. Unlike
+# cache mounts, layers survive in CI's layer cache, so a code change only recompiles our crates.
+FROM chef AS build
+# `demo` only for the website screenshots (holsdir.dev); releases build without features.
+ARG FEATURES=""
+COPY --from=plan /src/recipe.json recipe.json
+RUN cargo chef cook --release --locked -p holsdir ${FEATURES:+--features $FEATURES} --recipe-path recipe.json
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY --from=web /web/dist web/dist
-# `demo` only for the website screenshots (holsdir.dev); releases build without features.
-ARG FEATURES=""
-# Cache mounts keep the crate downloads and compiled dependencies between builds, so a code change
-# only recompiles our own crates. The target dir isn't part of the image, hence the copy out.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p holsdir ${FEATURES:+--features $FEATURES} \
+RUN cargo build --release --locked -p holsdir ${FEATURES:+--features $FEATURES} \
     && cp target/release/holsdir /usr/local/bin/holsdir
 
 FROM debian:trixie-slim
