@@ -231,16 +231,7 @@ mod tests {
 
     #[tokio::test]
     async fn probes_a_real_file() {
-        let (Some(probe), Ok(true)) = (
-            Probe::find(),
-            std::process::Command::new("ffmpeg")
-                .arg("-version")
-                .output()
-                .map(|o| o.status.success()),
-        ) else {
-            eprintln!("skipping: mediainfo or ffmpeg (to make a test video) not found");
-            return;
-        };
+        let probe = Probe::find().expect("needs mediainfo in PATH");
         let dir = std::env::temp_dir().join(format!("holsdir-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("clip.mkv");
@@ -267,7 +258,7 @@ mod tests {
             ])
             .arg(&file)
             .status()
-            .unwrap();
+            .expect("needs ffmpeg in PATH, to make a test video");
         assert!(ok.success());
         let m = probe.probe(&file).await.unwrap();
         assert_eq!(m.resolution.as_deref(), Some("720p"));

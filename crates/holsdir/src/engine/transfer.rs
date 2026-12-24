@@ -613,3 +613,141 @@ async fn run_stream(job: Arc<Job>, t: Arc<Transfer>) -> Result<u64, DlError> {
     t.connections.store(0, Ordering::Relaxed);
     result
 }
+
+#[cfg(test)]
+#[path = "../../tests/support/server.rs"]
+mod server;
+
+#[cfg(test)]
+mod tests {
+    use axum::http::{StatusCode, header};
+
+    use super::*;
+
+    const MB: u64 = 1 << 20;
+
+    /// A finished or failed download of `size` bytes from `url`, and what is on disk then.
+    async fn download(
+        url: String,
+        size: u64,
+        saved: &[(i64, i64, i64)],
+        single_use: bool,
+    ) -> (Result<u64, DlError>, Arc<Transfer>, Vec<u8>) {
+        let path = std::env::temp_dir().join(format!("holsdir-transfer-{}", crate::new_id()));
+        // What an earlier attempt left on disk.
+        let mut old = vec![0; size as usize];
+        for &(start, pos, _) in saved {
+            old[start as usize..pos as usize]
+                .copy_from_slice(&server::pattern(start as u64..pos as u64));
+        }
+        std::fs::write(&path, old).unwrap();
+        let t = Arc::new(Transfer::default());
+        t.restore(saved);
+        let job = Job {
+            client: Client::new(),
+            url,
+            headers: vec![],
+            path: path.clone(),
+            size: Some(size),
+            ranges: true,
+            single_use,
+            max_conns: 2,
+            buckets: vec![],
+            cancel: CancellationToken::new(),
+        };
+        let res = run(Arc::new(job), t.clone()).await;
+        let data = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        (res, t, data)
+    }
+
+    #[test]
+    fn stealing_takes_the_back_half_of_the_largest_chunk() {
+        let t = Transfer::default();
+        let mb = MB as i64;
+        t.restore(&[(0, 4 * mb, 10 * mb), (10 * mb, 12 * mb, 32 * mb)]);
+        t.steal(&t.pending()).unwrap();
+        assert_eq!(
+            t.chunk_map(),
+            [
+                (0, 4 * mb, 10 * mb),
+                (10 * mb, 12 * mb, 22 * mb),
+                (22 * mb, 22 * mb, 32 * mb)
+            ]
+        );
+        assert_eq!(t.bytes_done(), 6 * MB, "stealing changes no progress");
+
+        // Too little left to be worth a connection.
+        t.restore(&[(0, 0, 8 * mb - 1)]);
+        assert!(t.steal(&t.pending()).is_none());
+        assert!(t.steal(&[]).is_none());
+    }
+
+    /// The connection may have written past the end it lost: those bytes are the thief's.
+    #[test]
+    fn bytes_past_a_stolen_end_count_once() {
+        let t = Transfer::default();
+        t.restore(&[(0, 70, 50), (50, 60, 100)]);
+        assert_eq!(t.bytes_done(), 60);
+        assert_eq!(t.chunk_map(), [(0, 50, 50), (50, 60, 100)]);
+    }
+
+    #[test]
+    fn prefix_ends_at_the_first_gap() {
+        for (chunks, want) in [
+            (vec![], 0),
+            (vec![(0, 30, 50), (50, 100, 100)], 30),
+            (vec![(50, 70, 100), (0, 50, 50)], 70),
+            (vec![(0, 50, 50), (50, 100, 100)], 100),
+            (vec![(10, 50, 50)], 0),
+        ] {
+            let t = Transfer::default();
+            t.restore(&chunks);
+            assert_eq!(t.prefix(), want, "{chunks:?}");
+        }
+    }
+
+    /// One chunk is almost done, so its connection steals from the other while that one runs.
+    #[tokio::test]
+    async fn stolen_chunks_leave_no_hole() {
+        let (addr, stats) = server::spawn().await;
+        let size = 20 * MB + 7;
+        let url = format!("http://{addr}/file/{size}/a.bin?rate=20000000");
+        let (mb, end) = (MB as i64, size as i64);
+        let saved = [(0, mb - 1, mb), (mb, mb, end)];
+        let (res, t, data) = download(url, size, &saved, false).await;
+        assert_eq!(res.unwrap(), size);
+        assert!(t.chunk_map().len() > 2, "nothing was stolen");
+        assert_eq!(t.bytes_done(), size);
+        assert!(data == server::pattern(0..size), "content differs");
+        let served = stats.bytes_served.load(Ordering::Relaxed);
+        assert!(served < size + 4 * MB, "{served} bytes served");
+    }
+
+    /// Writing a whole-file answer at a chunk's position would break the file.
+    #[tokio::test]
+    async fn a_server_that_stops_honouring_ranges_fails_the_download() {
+        let (addr, _) = server::spawn().await;
+        let url = format!("http://{addr}/file/1000/a.bin?norange=1");
+        let (res, _, data) = download(url, 1000, &[(0, 400, 1000)], false).await;
+        assert!(matches!(res, Err(DlError::Fatal(_))), "{res:?}");
+        assert!(data[..400] == server::pattern(0..400), "progress was hit");
+    }
+
+    /// Not the bytes asked for, nor the start of the file: nothing of it can be used.
+    #[tokio::test]
+    async fn a_single_use_answer_from_elsewhere_is_not_written() {
+        let answer = || async {
+            let range = [(header::CONTENT_RANGE, "bytes 500-999/1000")];
+            (StatusCode::PARTIAL_CONTENT, range, vec![1u8; 500])
+        };
+        let app = axum::Router::new().route("/", axum::routing::get(answer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (res, t, data) = download(url, 1000, &[(0, 400, 1000)], true).await;
+        assert!(matches!(res, Err(DlError::Temporary(_))), "{res:?}");
+        assert_eq!(t.bytes_done(), 0, "starts over with the next link");
+        assert!(data[500..] != [1u8; 500], "written anyway");
+    }
+}

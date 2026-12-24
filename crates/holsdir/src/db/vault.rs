@@ -106,7 +106,7 @@ mod tests {
     fn roundtrip_and_tamper() {
         let v = Vault::from_key(&[7; 32]);
         let enc = v.encrypt("hunter2");
-        assert_ne!(&enc[24..], b"hunter2");
+        assert!(!enc.windows(7).any(|w| w == b"hunter2"));
         assert_eq!(v.decrypt(&enc).unwrap(), "hunter2");
         let mut bad = enc.clone();
         *bad.last_mut().unwrap() ^= 1;

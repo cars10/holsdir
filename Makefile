@@ -32,7 +32,7 @@ logs:
 
 test: dirs
 	$(API) cargo test --workspace
-	$(WEB) sh -c '$(NPM_DEPS) && npm run typecheck'
+	$(WEB) sh -c '$(NPM_DEPS) && npm run typecheck && npm test'
 
 # Live plugin tests against the real services; credentials in .env.test
 # (see crates/holsdir-hosters/tests/live.rs).

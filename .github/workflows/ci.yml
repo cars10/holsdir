@@ -14,6 +14,8 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # The tests run these tools and fail without them.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends 7zip 7zip-rar mediainfo ffmpeg
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -29,6 +31,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm install -g npm@12.2.3
       - run: npm ci
+        working-directory: web
+      - run: npm test
         working-directory: web
       - run: npm run build
         working-directory: web

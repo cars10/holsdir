@@ -1,5 +1,5 @@
 //! End to end: download real archives, find the password, extract (also nested archives),
-//! clean up, run hooks. Needs 7-Zip (`7zz` or `7z`) in PATH; skipped otherwise.
+//! clean up, run hooks. Needs 7-Zip (`7zz` or `7z`) in PATH.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,15 +20,12 @@ struct Env {
 }
 
 impl Env {
-    async fn new(name: &str) -> Option<Self> {
+    async fn new(name: &str) -> Self {
         Self::with(name, |_| {}).await
     }
 
-    async fn with(name: &str, adjust: impl FnOnce(&mut EngineConfig)) -> Option<Self> {
-        let Some(tool) = SevenZip::find() else {
-            eprintln!("skipping: 7-Zip not found");
-            return None;
-        };
+    async fn with(name: &str, adjust: impl FnOnce(&mut EngineConfig)) -> Self {
+        let tool = SevenZip::find().expect("these tests need 7-Zip (7zz or 7z) in PATH");
         let dir =
             std::env::temp_dir().join(format!("holsdir-extract-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -81,7 +78,7 @@ impl Env {
             ..engine.settings()
         };
         engine.update_settings(settings).await.unwrap();
-        Some(Self { dir, engine, base })
+        Self { dir, engine, base }
     }
 
     fn sevenzip(&self, args: &[&str]) {
@@ -186,9 +183,7 @@ fn files_in(dir: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn multivolume_password_nested_cleanup_and_hooks() {
-    let Some(env) = Env::new("full").await else {
-        return;
-    };
+    let env = Env::new("full").await;
     let movie: Vec<u8> = (0..3_000_000u32).map(|i| (i * 31 % 251) as u8).collect();
     env.write_src("movie.bin", &movie);
     env.write_src("inner.txt", b"nested content");
@@ -274,9 +269,7 @@ async fn multivolume_password_nested_cleanup_and_hooks() {
 #[tokio::test]
 async fn archive_bombs_are_stopped() {
     let allow = |n: u64| move |cfg: &mut EngineConfig| cfg.extract_always_allowed = n;
-    let Some(env) = Env::with("bomb", allow(64 << 20)).await else {
-        return;
-    };
+    let env = Env::with("bomb", allow(64 << 20)).await;
     // Says how big it is: refused up front.
     env.write_src("zeros.bin", &vec![0; 100 << 20]);
     env.sevenzip(&["a", "honest.7z", "zeros.bin"]);
@@ -312,9 +305,7 @@ async fn archive_bombs_are_stopped() {
 
 #[tokio::test]
 async fn keeps_the_configured_space_free() {
-    let Some(env) = Env::new("minfree").await else {
-        return;
-    };
+    let env = Env::new("minfree").await;
     let set = async |extract_min_free| {
         let settings = Settings {
             extract_min_free,
@@ -338,9 +329,7 @@ async fn keeps_the_configured_space_free() {
 
 #[tokio::test]
 async fn compressed_tar_is_unpacked_fully() {
-    let Some(env) = Env::new("tarxz").await else {
-        return;
-    };
+    let env = Env::new("tarxz").await;
     env.write_src("doc.txt", b"hello");
     env.sevenzip(&["a", "docs.tar", "doc.txt"]);
     env.sevenzip(&["a", "docs.tar.xz", "docs.tar"]);
@@ -352,9 +341,7 @@ async fn compressed_tar_is_unpacked_fully() {
 
 #[tokio::test]
 async fn unknown_password_then_retry() {
-    let Some(env) = Env::new("password").await else {
-        return;
-    };
+    let env = Env::new("password").await;
     env.write_src("doc.txt", b"secret doc");
     env.sevenzip(&["a", "-ptopsecret", "locked.7z", "doc.txt"]);
     let urls = env.publish(&["locked.7z"]);
@@ -399,19 +386,14 @@ async fn unknown_password_then_retry() {
 
 #[tokio::test]
 async fn refuses_path_traversal() {
-    let Some(env) = Env::new("traversal").await else {
-        return;
-    };
+    let env = Env::new("traversal").await;
     // 7-Zip itself refuses to create such entries; Python's zipfile doesn't.
     let script = "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'w'); z.writestr('../evil.txt','x'); z.writestr('ok.txt','y'); z.close()";
     let built = Command::new("python3")
         .args(["-c", script])
         .arg(env.dir.join("src/evil.zip"))
         .status();
-    if !built.is_ok_and(|s| s.success()) {
-        eprintln!("skipping: python3 not available");
-        return;
-    }
+    assert!(built.is_ok_and(|s| s.success()), "needs python3");
     let urls = env.publish(&["evil.zip"]);
     let p = env.add(urls, "Evil").await;
     let p = env.wait(&p.id, "refusal", settled).await;
@@ -438,9 +420,7 @@ async fn refuses_path_traversal() {
 
 #[tokio::test]
 async fn missing_part_holds_the_package_back() {
-    let Some(env) = Env::new("missing").await else {
-        return;
-    };
+    let env = Env::new("missing").await;
     let data: Vec<u8> = (0..2_500_000u32).map(|i| (i % 253) as u8).collect();
     env.write_src("big.bin", &data);
     env.sevenzip(&["a", "-v1m", "-mx=0", "Set.7z", "big.bin"]);
@@ -474,9 +454,7 @@ async fn missing_part_holds_the_package_back() {
 /// the package is neither extracted into nor organized from nor deleted.
 #[tokio::test]
 async fn never_extracts_into_a_users_folder() {
-    let Some(env) = Env::new("usersdir").await else {
-        return;
-    };
+    let env = Env::new("usersdir").await;
     let out = env.dir.join("library");
     std::fs::create_dir_all(out.join("Show")).unwrap();
     std::fs::write(out.join("Show/episode.mkv"), b"users").unwrap();
@@ -504,9 +482,7 @@ async fn never_extracts_into_a_users_folder() {
 
 #[tokio::test]
 async fn extracts_to_separate_dir() {
-    let Some(env) = Env::new("outdir").await else {
-        return;
-    };
+    let env = Env::new("outdir").await;
     let out = env.dir.join("extracted");
     let settings = Settings {
         extract_dir: Some(out.display().to_string()),
@@ -572,9 +548,7 @@ async fn extracts_to_separate_dir() {
 
 #[tokio::test]
 async fn per_package_extract_override() {
-    let Some(env) = Env::new("override").await else {
-        return;
-    };
+    let env = Env::new("override").await;
     env.write_src("a.txt", b"a");
     env.sevenzip(&["a", "Off.7z", "a.txt"]);
     env.write_src("b.txt", b"b");
@@ -632,9 +606,7 @@ async fn per_package_extract_override() {
 
 #[tokio::test]
 async fn each_archive_is_organized_while_the_rest_downloads() {
-    let Some(env) = Env::new("early").await else {
-        return;
-    };
+    let env = Env::new("early").await;
     let media = env.dir.join("media");
     let settings = Settings {
         organize: true,
@@ -703,9 +675,7 @@ fn file<'a>(p: &'a PackageView, name: &str) -> &'a holsdir::model::FileView {
 /// The SFV downloads first; a file that doesn't match it is thrown away and fetched again.
 #[tokio::test]
 async fn sfv_mismatch_downloads_again() {
-    let Some(env) = Env::new("sfv").await else {
-        return;
-    };
+    let env = Env::new("sfv").await;
     let settings = Settings {
         max_parallel_downloads: 1,
         ..env.engine.settings()
@@ -745,9 +715,7 @@ async fn sfv_mismatch_downloads_again() {
 /// An SFV that arrives last still checks what came before it.
 #[tokio::test]
 async fn late_sfv_checks_earlier_files() {
-    let Some(env) = Env::new("latesfv").await else {
-        return;
-    };
+    let env = Env::new("latesfv").await;
     env.write_src("bad.bin", b"arrived broken");
     env.write_src(
         "late.sfv",
@@ -772,9 +740,7 @@ async fn late_sfv_checks_earlier_files() {
 /// downloaded again, and extraction runs again.
 #[tokio::test]
 async fn broken_part_redownloaded_after_failed_extraction() {
-    let Some(env) = Env::new("brokenpart").await else {
-        return;
-    };
+    let env = Env::new("brokenpart").await;
     let data: Vec<u8> = (0..2_500_000u32).map(|i| (i * 7 % 251) as u8).collect();
     env.write_src("big.bin", &data);
     env.sevenzip(&["a", "-v1m", "-mx=0", "Set.7z", "big.bin"]);
@@ -819,9 +785,7 @@ async fn broken_part_redownloaded_after_failed_extraction() {
 /// one is fetched again before the set is complete.
 #[tokio::test]
 async fn broken_rar_part_is_caught_on_download() {
-    let Some(env) = Env::new("rarpart").await else {
-        return;
-    };
+    let env = Env::new("rarpart").await;
     let fixture = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/rar5-volume.part1.rar"
@@ -853,9 +817,7 @@ async fn broken_rar_part_is_caught_on_download() {
 /// checked, extracted by 7-Zip; a part broken on the way is caught and fetched again before
 /// anything is extracted.
 async fn download_check_extract(env_name: &str, format: &str, parts: &[&str], broken: &str) {
-    let Some(env) = Env::new(env_name).await else {
-        return;
-    };
+    let env = Env::new(env_name).await;
     let dir = format!("{}/tests/fixtures/{format}", env!("CARGO_MANIFEST_DIR"));
     for name in parts {
         std::fs::copy(format!("{dir}/{name}"), env.dir.join("src").join(name)).unwrap();
@@ -930,9 +892,7 @@ async fn real_rar4_volumes_old_names() {
 /// deleted folder, failed there, and reported `extraction_failed` for a package that was gone.
 #[tokio::test]
 async fn removing_stops_a_running_extraction() {
-    let Some(env) = Env::new("cancelx").await else {
-        return;
-    };
+    let env = Env::new("cancelx").await;
     // Big enough that extracting takes a moment.
     let names: Vec<String> = (0..40).map(|i| format!("f{i:02}.bin")).collect();
     for (i, n) in names.iter().enumerate() {

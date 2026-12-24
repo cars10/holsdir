@@ -600,7 +600,7 @@ async fn deleting_never_escapes_the_package_folder() {
 
     // Single links: hostile names, and a link in the package folder that leads into the library.
     for name in [
-        "../../../library/Movie/movie.mkv",
+        "../../library/Movie/movie.mkv",
         "..",
         "",
         "/etc/passwd",

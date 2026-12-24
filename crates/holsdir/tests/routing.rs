@@ -774,8 +774,6 @@ async fn single_use_link_resumes_after_a_drop() {
     assert_eq!(got, support::server::pattern(0..3_000_000));
 }
 
-/// Paused, then resumed on a server that ignores ranges: the whole file again, not the start
-/// of it written behind what was there.
 /// Until there is a new link nothing is known to have changed: what is on disk stays recorded
 /// while the hoster makes us wait for one, or the free slot goes to bytes we already have.
 #[tokio::test]
@@ -800,6 +798,8 @@ async fn progress_survives_waiting_for_a_link() {
     }
 }
 
+/// Paused, then resumed on a server that ignores ranges: the whole file again, not the start
+/// of it written behind what was there.
 #[tokio::test]
 async fn single_use_link_without_ranges_starts_over() {
     let (env, _) = Env::new("oncenorange", Ok(()), "").await;

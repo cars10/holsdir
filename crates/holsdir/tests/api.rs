@@ -322,9 +322,21 @@ async fn wrong_passwords_slow_down_guessing() {
     let guess = || post("/api/v1/auth/login", json!({"password": "wrong"}));
 
     let start = std::time::Instant::now();
-    // Sent at once, and the first client hangs up right away: each still takes its turn.
+    // The first client hangs up right away: its wrong password still blocks the next check.
     let hung_up = tokio::time::timeout(std::time::Duration::from_millis(5), send(&app, guess()));
-    let _ = hung_up.await;
+    assert!(hung_up.await.is_err(), "answered before it could hang up");
+    let filter = holsdir::db::log::Filter {
+        limit: 10,
+        ..Default::default()
+    };
+    // Logged once the password was checked; the pause comes after it.
+    while !(state.engine.log(&filter).await.unwrap().iter())
+        .any(|l| l.message == "wrong admin password")
+    {
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(state.password_check.available_permits(), 0);
     let (a, b) = tokio::join!(send(&app, guess()), send(&app, guess()));
     assert_eq!(
         (a.0, b.0),
@@ -333,17 +345,40 @@ async fn wrong_passwords_slow_down_guessing() {
     assert!(start.elapsed() >= std::time::Duration::from_secs(2));
 }
 
+/// Routes and their documentation are registered together, so the spec knows every route.
 #[tokio::test]
-async fn openapi_lists_all_routes() {
-    let paths: Vec<String> = holsdir::api::openapi().paths.paths.into_keys().collect();
-    for p in [
-        "/api/v1/auth/login",
-        "/api/v1/system",
-        "/api/v1/tokens",
-        "/api/v1/tokens/{id}",
-    ] {
-        assert!(paths.iter().any(|x| x == p), "missing {p} in {paths:?}");
+async fn only_the_login_routes_are_public() {
+    let (app, _) = app().await;
+    let mut public = Vec::new();
+    for (path, item) in holsdir::api::openapi().paths.paths {
+        let uri = path.replace("{id}", "00000000-0000-7000-8000-000000000000");
+        assert!(!uri.contains('{'), "fill in the parameter of {path}");
+        for (method, op) in [
+            ("GET", item.get),
+            ("POST", item.post),
+            ("PUT", item.put),
+            ("PATCH", item.patch),
+            ("DELETE", item.delete),
+        ] {
+            if op.is_none() {
+                continue;
+            }
+            let req = json_req(method, &uri, json!({}));
+            if send(&app, req).await.0 != StatusCode::UNAUTHORIZED {
+                public.push(format!("{method} {path}"));
+            }
+        }
     }
+    public.sort();
+    assert_eq!(
+        public,
+        [
+            "GET /api/v1/auth/status",
+            "POST /api/v1/auth/login",
+            "POST /api/v1/auth/logout",
+            "POST /api/v1/auth/setup",
+        ]
+    );
 }
 
 #[tokio::test]
@@ -556,4 +591,129 @@ async fn services_and_account_validation() {
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "Username is required");
+}
+
+// ---------- WebSocket ----------
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Serves the app on a real port, with one logged-in session (its cookie is returned).
+async fn serve() -> (std::net::SocketAddr, AppState, String) {
+    let (app, state) = app().await;
+    let hash = holsdir::api::auth::sha256_hex("s3ss10n");
+    holsdir::db::auth::create_session(&state.db, &hash, 60)
+        .await
+        .unwrap();
+    let cookie = format!("{}=s3ss10n", holsdir::api::auth::SESSION_COOKIE);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (addr, state, cookie)
+}
+
+/// Connects with these headers; the error is the status it was refused with.
+async fn connect(
+    addr: std::net::SocketAddr,
+    headers: &[(&'static str, &str)],
+) -> Result<Socket, StatusCode> {
+    use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest};
+    let mut req = format!("ws://{addr}/api/v1/ws")
+        .into_client_request()
+        .unwrap();
+    for (k, v) in headers {
+        req.headers_mut().insert(*k, v.parse().unwrap());
+    }
+    match tokio_tungstenite::connect_async(req).await {
+        Ok((socket, _)) => Ok(socket),
+        Err(Error::Http(res)) => Err(res.status()),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// The next event, `None` once the server closed the connection.
+async fn next_event(socket: &mut Socket) -> Option<Value> {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let next = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next());
+    match next.await.expect("nothing arrived") {
+        Some(Ok(Message::Text(t))) => Some(serde_json::from_str(&t).unwrap()),
+        Some(Ok(Message::Close(_))) | None => None,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn websocket_sends_a_snapshot_then_events() {
+    use holsdir::engine::Intake;
+    let (addr, state, cookie) = serve().await;
+    let intake = |name: &str| Intake {
+        urls: vec![format!("http://127.0.0.1:9/{name}.bin")],
+        autostart: Some(false),
+        ..Default::default()
+    };
+    state.engine.add_links(intake("before")).await.unwrap();
+
+    let mut socket = connect(addr, &[("cookie", &cookie)]).await.unwrap();
+    let snapshot = next_event(&mut socket).await.unwrap();
+    assert_eq!(snapshot["type"], "snapshot");
+    assert_eq!(snapshot["packages"][0]["name"], "before");
+
+    state.engine.add_links(intake("after")).await.unwrap();
+    loop {
+        let ev = next_event(&mut socket).await.expect("closed");
+        if ev["type"] == "package" && ev["package"]["name"] == "after" {
+            break;
+        }
+    }
+}
+
+/// Browsers send the session cookie along from any site, so the origin has to match.
+#[tokio::test]
+async fn websocket_refuses_strangers_and_other_sites() {
+    let (addr, _, cookie) = serve().await;
+    assert_eq!(
+        connect(addr, &[]).await.err(),
+        Some(StatusCode::UNAUTHORIZED)
+    );
+    for origin in ["https://evil.example", "null"] {
+        let headers = [("cookie", cookie.as_str()), ("origin", origin)];
+        let refused = connect(addr, &headers).await.err();
+        assert_eq!(refused, Some(StatusCode::FORBIDDEN), "{origin}");
+    }
+    let own = format!("http://{addr}");
+    let headers = [("cookie", cookie.as_str()), ("origin", &own)];
+    assert!(connect(addr, &headers).await.is_ok());
+}
+
+#[tokio::test]
+async fn websocket_closes_when_access_is_revoked() {
+    let (addr, state, cookie) = serve().await;
+    let mut socket = connect(addr, &[("cookie", &cookie)]).await.unwrap();
+    assert_eq!(next_event(&mut socket).await.unwrap()["type"], "snapshot");
+
+    let mut req = post("/api/v1/auth/logout-all", json!({}));
+    req.headers_mut()
+        .insert(header::COOKIE, cookie.parse().unwrap());
+    req.headers_mut()
+        .insert("x-holsdir-csrf", "1".parse().unwrap());
+    let app = holsdir::api::router(state);
+    assert_eq!(send(&app, req).await.0, StatusCode::NO_CONTENT);
+    while next_event(&mut socket).await.is_some() {}
+    let again = connect(addr, &[("cookie", &cookie)]).await.err();
+    assert_eq!(again, Some(StatusCode::UNAUTHORIZED));
+}
+
+/// More events at once than the bus holds: the client gets the full state, not a gap.
+#[tokio::test]
+async fn websocket_that_fell_behind_gets_a_fresh_snapshot() {
+    let (addr, state, cookie) = serve().await;
+    let mut socket = connect(addr, &[("cookie", &cookie)]).await.unwrap();
+    assert_eq!(next_event(&mut socket).await.unwrap()["type"], "snapshot");
+    // No await in between: the server's side of the socket can't keep up.
+    for _ in 0..5000 {
+        let paused = holsdir::events::Event::QueuePaused { paused: false };
+        state.engine.bus().send(paused);
+    }
+    assert_eq!(next_event(&mut socket).await.unwrap()["type"], "snapshot");
 }

@@ -1,5 +1,6 @@
 mod ddownload;
-#[cfg(feature = "demo")]
+#[cfg(any(feature = "demo", test))]
+#[cfg_attr(not(feature = "demo"), allow(dead_code))] // built for its own tests
 mod demo;
 mod direct;
 mod onefichier;

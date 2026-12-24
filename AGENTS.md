@@ -16,7 +16,7 @@ to run it; this file covers how to change it.
 Everything runs in Docker through make; don't run cargo or npm on the host.
 
 ```sh
-make test       # cargo test --workspace + vue-tsc
+make test       # cargo test --workspace + vue-tsc + vitest
 make lint       # cargo fmt --check, clippy -D warnings, vue-tsc
 make fmt        # cargo fmt
 make api        # after changing any API type or Event: regenerates openapi.json and schema.d.ts
