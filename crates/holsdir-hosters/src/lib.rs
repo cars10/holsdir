@@ -19,6 +19,10 @@ pub mod plugins;
 
 pub use plugins::registry;
 
+/// Sent with page requests; file servers may expect it from the download as well.
+pub const USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
+
 /// Shared HTTP client for API and page requests (not for the downloads themselves).
 #[derive(Clone)]
 pub struct Ctx {
@@ -30,9 +34,7 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new() -> Self {
-        Self::with_user_agent(
-            "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0",
-        )
+        Self::with_user_agent(USER_AGENT)
     }
 
     pub fn with_user_agent(ua: &str) -> Self {
@@ -76,8 +78,8 @@ pub struct DirectLink {
     pub max_conns: u32,
     pub name: Option<String>,
     pub size: Option<u64>,
-    /// The server answers this URL only once (1fichier free): no probe, no ranges, no retry
-    /// with the same URL.
+    /// The server answers this URL only once (1fichier free): no probe, and a single request
+    /// that asks for everything still missing.
     pub single_use: bool,
 }
 

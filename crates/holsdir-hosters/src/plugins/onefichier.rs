@@ -3,11 +3,11 @@
 //! check and shared-folder crawling.
 //!
 //! Free mode follows JDownloader's plugin: keep the site's cookies, submit the page's
-//! forms one after the other until a download link shows up, waiting out the countdown
-//! (about a minute) the page runs before its download button works.
+//! forms one after the other until a download link shows up. The first form goes out at once;
+//! the countdown the page runs (about a minute) is only waited out if the site insists.
 
 use std::sync::LazyLock;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::{cookies, json_u64, location, parse_datetime};
 use crate::{
     AccountInfo, CrawledFile, Crawler, Credentials, Ctx, DirectLink, FileInfo, HostError,
-    HostResult, Hoster, Limits, ServiceInfo, html,
+    HostResult, Hoster, Limits, ServiceInfo, USER_AGENT, html,
 };
 
 const DOMAINS: &str = r"1fichier\.com|alterupload\.com|cjoint\.net|d(?:es)?fichiers\.com|dl4free\.com|megadl\.fr|mesfichiers\.org|piecejointe\.net|pjointe\.com|tenvoi\.com";
@@ -50,10 +50,21 @@ static DL_LINKS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
 /// Seconds the page counts down before its download button works (`var ct = 60;`).
 static COUNTDOWN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"var (?:ct|count) = (\d+);").unwrap());
+/// No free slot right now. Anchored to the start of a text like in JDownloader: ordinary pages
+/// advertise premium in similar words.
+static NO_SLOTS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)>\s*(?:Free downloads are limited|Free download is temporarily limited due to high demand|all free (?:guest|download) slots are currently in use)",
+    )
+    .unwrap()
+});
 /// Longest countdown waited out while resolving; longer ones are reported as a wait.
 const MAX_COUNTDOWN: u64 = 5 * 60;
 /// Form submissions before giving up on a free download.
 const FREE_STEPS: usize = 4;
+/// Longest wait for an answer in free mode. Giving up on a slow one would throw away the link
+/// the site just issued, and with it a slot.
+const FREE_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 /// Characters of an unknown page quoted in the error.
 const MAX_NOTICE: usize = 500;
 
@@ -62,6 +73,9 @@ pub struct OneFichier {
     api: String,
     /// Pause before each free-mode form post; the site rejects instant posts.
     form_delay: Duration,
+    /// The site turned down a form posted before the countdown ended: wait it out first from
+    /// now on (until a restart), instead of being turned down for every file.
+    wait_countdown: AtomicBool,
 }
 
 impl Default for OneFichier {
@@ -80,6 +94,7 @@ impl OneFichier {
             web: web.trim_end_matches('/').into(),
             api: api.trim_end_matches('/').into(),
             form_delay,
+            wait_countdown: AtomicBool::new(false),
         }
     }
 
@@ -162,10 +177,12 @@ impl OneFichier {
         let mut res = ctx
             .client
             .get(&page_url)
+            .timeout(FREE_TIMEOUT)
             .header("Cookie", jar.join("; "))
             .send()
             .await?;
         let mut password_sent = false;
+        let mut skipped: Option<u64> = None;
         let mut status = res.status();
         let mut first_page: Option<Vec<String>> = None;
         let mut notice = String::new();
@@ -181,13 +198,31 @@ impl OneFichier {
             }
             // Hotlinks redirect straight to the file.
             if let Some(loc) = location(&res) {
-                return Ok(free_link(loc, &jar));
+                return Ok(free_link(loc, &jar, &page_url));
             }
             let body = res.text().await?;
-            check_page_errors(&body)?;
-            if let Some(c) = DL_LINKS.iter().find_map(|r| r.captures(&body)) {
-                return Ok(free_link(html::decode_entities(&c[1]), &jar));
+            // In JDownloader's order: a page with the link may also carry the "one file at a time"
+            // notices. Taken for an error, the issued link would be lost and the slot wasted.
+            if NO_SLOTS.is_match(&body) {
+                return Err(HostError::HosterDown {
+                    secs: 15 * 60,
+                    reason: "no free download slots".into(),
+                });
             }
+            if let Some(c) = DL_LINKS.iter().find_map(|r| r.captures(&body)) {
+                return Ok(free_link(html::decode_entities(&c[1]), &jar, &page_url));
+            }
+            let errors = check_page_errors(&body);
+            // Limits have nothing to do with the countdown; anything else may.
+            if skipped.is_some()
+                && !matches!(
+                    errors,
+                    Err(HostError::IpBlocked { .. } | HostError::Offline)
+                )
+            {
+                self.wait_countdown.store(true, Ordering::Relaxed);
+            }
+            errors?;
             // What this page says that the first one didn't, for the error below.
             let texts = html::texts(&body);
             let known = first_page.as_deref().unwrap_or_default();
@@ -218,14 +253,20 @@ impl OneFichier {
                 }
                 let pass = password.ok_or(HostError::PasswordRequired)?;
                 inputs.insert("pass".into(), pass.to_string());
-                inputs.insert("did".into(), "1".into());
                 password_sent = true;
             }
-            // The form is only accepted once the page's countdown has run out.
-            let countdown = COUNTDOWN
+            inputs.insert("did".into(), "1".into());
+            // JDownloader posts the first form without waiting. Should the site answer with
+            // another form instead of the link, its countdown (or the first page's) counts.
+            let shown = COUNTDOWN
                 .captures(&body)
-                .and_then(|c| c[1].parse::<u64>().ok())
-                .unwrap_or(0);
+                .and_then(|c| c[1].parse::<u64>().ok());
+            let countdown = if step == 0 && !self.wait_countdown.load(Ordering::Relaxed) {
+                skipped = shown;
+                0
+            } else {
+                shown.or(skipped.take()).unwrap_or(0)
+            };
             if countdown > MAX_COUNTDOWN {
                 return Err(HostError::Wait {
                     secs: countdown,
@@ -246,6 +287,7 @@ impl OneFichier {
             res = ctx
                 .client
                 .post(action)
+                .timeout(FREE_TIMEOUT)
                 .header("Cookie", jar.join("; "))
                 .form(&inputs)
                 .send()
@@ -260,12 +302,14 @@ impl OneFichier {
     }
 }
 
-/// One connection, with the cookies the site set on the way to the link. Free links answer
-/// one request only: a second one gets 410 Gone.
-fn free_link(url: impl Into<String>, jar: &[String]) -> DirectLink {
+/// One connection, with the cookies, browser and referer the link was requested with. Free
+/// links answer one request only: a second one gets 410 Gone.
+fn free_link(url: impl Into<String>, jar: &[String], page_url: &str) -> DirectLink {
     let mut d = DirectLink::new(url, 1);
     d.single_use = true;
     d.headers.push(("Cookie".into(), jar.join("; ")));
+    d.headers.push(("User-Agent".into(), USER_AGENT.into()));
+    d.headers.push(("Referer".into(), page_url.into()));
     d
 }
 
@@ -336,15 +380,10 @@ fn check_page_errors(page: &str) -> HostResult<()> {
     {
         return Err(HostError::IpBlocked { secs: 5 * 60 });
     }
-    if lower.contains("our services are in maintenance")
-        || lower.contains("temporarily limited due to high demand")
-        || lower.contains("free downloads are limited")
-        || lower.contains("all free guest slots are currently in use")
-        || lower.contains("all free download slots are currently in use")
-    {
+    if lower.contains("our services are in maintenance") {
         return Err(HostError::HosterDown {
             secs: 20 * 60,
-            reason: "maintenance or high demand".into(),
+            reason: "maintenance".into(),
         });
     }
     if lower.contains("not possible to unregistered users") || lower.contains("need a subscription")
@@ -379,7 +418,7 @@ impl Hoster for OneFichier {
     }
 
     fn limits(&self, premium: bool) -> Limits {
-        // Free: one file at a time, one connection, no resume (per the 1fichier admins).
+        // Free: one file at a time, one connection (per the 1fichier admins).
         if premium {
             Limits {
                 max_parallel: 10,

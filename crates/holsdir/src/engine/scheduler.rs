@@ -856,11 +856,13 @@ async fn download(
     };
     db::set_route(&e.db, &file.id, &resolved.route).await?;
     let link = resolved.link;
-    // A probe would use up a single-use link: stream it in one request, sized by the link check.
+    // A probe would use up a single-use link: size and ranges are only known from the download's
+    // own answer. Assumed here, so what an earlier attempt left is kept; the transfer checks.
     let probe = if link.single_use {
+        let size = link.size.or(file.size.map(|s| s as u64));
         http::Probe {
-            size: link.size.or(file.size.map(|s| s as u64)),
-            ranges: false,
+            size,
+            ranges: size.is_some(),
             filename: None,
             page: false,
         }

@@ -1,5 +1,6 @@
 //! Moves the bytes of one file: parallel range requests into a preallocated `.part` file,
-//! or a single stream when the server doesn't support ranges.
+//! a single stream when the server doesn't support ranges, or one request for everything
+//! still missing when the link answers only once.
 //!
 //! Chunks are `[start, end)` byte ranges written up to `pos`. When a connection finishes
 //! its chunk it takes over the back half of the largest remaining chunk, so the tail of a
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use reqwest::header::RANGE;
+use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use reqwest::{Client, StatusCode};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -130,6 +131,29 @@ impl Transfer {
             .collect()
     }
 
+    /// How far the file is complete from its start on, going by the chunk map.
+    fn prefix(&self) -> u64 {
+        let mut chunks: Vec<(u64, u64, u64)> = self
+            .chunks
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| (c.start, c.start + c.done(), c.end.load(Ordering::Acquire)))
+            .collect();
+        chunks.sort_unstable();
+        let mut prefix = 0;
+        for (start, pos, end) in chunks {
+            if start > prefix {
+                break;
+            }
+            prefix = prefix.max(pos);
+            if pos < end {
+                break;
+            }
+        }
+        prefix
+    }
+
     fn has_chunks(&self) -> bool {
         !self.chunks.lock().unwrap().is_empty()
     }
@@ -192,6 +216,7 @@ impl Job {
 /// `transfer` reflects what is on disk.
 pub async fn run(job: Arc<Job>, transfer: Arc<Transfer>) -> Result<u64, DlError> {
     match job.size {
+        Some(size) if job.single_use && size > 0 => run_single_use(job, transfer, size).await,
         Some(size) if job.ranges && size > 0 => run_ranged(job, transfer, size).await,
         _ => run_stream(job, transfer).await,
     }
@@ -300,7 +325,7 @@ async fn fetch_range(
     file: &Arc<File>,
     chunk: &Chunk,
 ) -> Result<(), DlError> {
-    let mut pos = chunk.pos.load(Ordering::Acquire);
+    let pos = chunk.pos.load(Ordering::Acquire);
     let end = chunk.end.load(Ordering::Acquire);
     if pos >= end {
         return Ok(());
@@ -321,7 +346,18 @@ async fn fetch_range(
         }
         s => return Err(DlError::from_status(s)),
     }
+    read_chunk(job, t, file, chunk, res).await
+}
 
+/// Writes an answer that starts at the chunk's position, up to the chunk's end.
+async fn read_chunk(
+    job: &Job,
+    t: &Transfer,
+    file: &Arc<File>,
+    chunk: &Chunk,
+    res: reqwest::Response,
+) -> Result<(), DlError> {
+    let mut pos = chunk.pos.load(Ordering::Acquire);
     let mut stream = res.bytes_stream();
     let mut buf = Vec::with_capacity(WRITE_BUF);
     loop {
@@ -379,6 +415,105 @@ async fn write_at(
     chunk.pos.store(*pos, Ordering::Release);
     t.session.fetch_add(n, Ordering::Relaxed);
     Ok(())
+}
+
+/// A link that answers one request: asks for everything after what is on disk already, so a
+/// dropped or paused download doesn't cost the hoster's free slot twice for the same bytes.
+async fn run_single_use(job: Arc<Job>, t: Arc<Transfer>, size: u64) -> Result<u64, DlError> {
+    let mut size = size;
+    let pos = t.prefix().min(size);
+    let path = job.path.clone();
+    let file = tokio::task::spawn_blocking(move || -> std::io::Result<File> {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(pos == 0)
+            .open(path)?;
+        f.set_len(size)?;
+        Ok(f)
+    })
+    .await
+    .map_err(|e| DlError::Fatal(e.to_string()))??;
+    let file = Arc::new(file);
+    let mut chunk = Chunk::new(0, pos, size);
+    *t.chunks.lock().unwrap() = vec![chunk.clone()];
+
+    // Some links do answer again after a drop (JDownloader tries it too); if this one doesn't,
+    // the drop is what gets reported.
+    let mut dropped: Option<DlError> = None;
+    let mut attempt = 0;
+    while chunk.remaining() > 0 {
+        let pos = chunk.pos.load(Ordering::Acquire);
+        let req = job.request().header(RANGE, format!("bytes={pos}-"));
+        let res = tokio::select! {
+            _ = job.cancel.cancelled() => return Err(DlError::Cancelled),
+            r = req.send() => match r {
+                Ok(r) => r,
+                Err(e) => return Err(dropped.unwrap_or(e.into())),
+            },
+        };
+        // A refused link is used up or expired, which says nothing about the file.
+        if !res.status().is_success() {
+            let refused = format!("download link refused: HTTP {}", res.status());
+            return Err(dropped.unwrap_or(DlError::Temporary(refused)));
+        }
+        if http::is_page(res.headers()) {
+            return Err(dropped.unwrap_or(DlError::Temporary(http::PAGE_INSTEAD.into())));
+        }
+        // From where the answer starts, and how big the file is.
+        let header = |name| res.headers().get(name).and_then(|v| v.to_str().ok());
+        let (start, total) = if res.status() == StatusCode::PARTIAL_CONTENT {
+            // Content-Range: bytes 100-999/1000
+            let range = header(CONTENT_RANGE)
+                .and_then(|v| v.trim().strip_prefix("bytes "))
+                .and_then(|v| v.split_once('/'));
+            let start = range
+                .and_then(|(r, _)| r.split_once('-'))
+                .and_then(|(s, _)| s.parse::<u64>().ok());
+            (start, range.and_then(|(_, t)| t.parse::<u64>().ok()))
+        } else {
+            (Some(0), header(CONTENT_LENGTH).and_then(|v| v.parse().ok()))
+        };
+        let total = total.unwrap_or(size);
+        // Not the bytes that are missing: start over with what the server sends, or, if that
+        // isn't the beginning, with the next link.
+        if start != Some(pos) || total != size {
+            size = total;
+            chunk = Chunk::new(0, 0, size);
+            *t.chunks.lock().unwrap() = vec![chunk.clone()];
+            let f = file.clone();
+            tokio::task::spawn_blocking(move || f.set_len(size))
+                .await
+                .map_err(|e| DlError::Fatal(e.to_string()))??;
+            if start != Some(0) {
+                let msg = "the server sent another part of the file than asked for";
+                return Err(DlError::Temporary(msg.into()));
+            }
+        }
+        t.connections.store(1, Ordering::Relaxed);
+        let result = read_chunk(&job, &t, &file, &chunk, res).await;
+        t.connections.store(0, Ordering::Relaxed);
+        match result {
+            Ok(()) => break,
+            Err(e @ (DlError::Temporary(_) | DlError::Network(_))) => {
+                if attempt >= CHUNK_RETRIES {
+                    return Err(e);
+                }
+                attempt += 1;
+                dropped = Some(e);
+                tokio::select! {
+                    _ = job.cancel.cancelled() => return Err(DlError::Cancelled),
+                    _ = tokio::time::sleep(Duration::from_secs(2 * attempt as u64)) => {}
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    tokio::task::spawn_blocking(move || file.sync_data())
+        .await
+        .map_err(|e| DlError::Fatal(e.to_string()))??;
+    Ok(size)
 }
 
 async fn run_stream(job: Arc<Job>, t: Arc<Transfer>) -> Result<u64, DlError> {

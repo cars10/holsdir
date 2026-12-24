@@ -112,6 +112,12 @@ async fn of_page(State(m): State<Mock>, RawQuery(q): RawQuery) -> Response {
         "waitid1" => "<div>Warning ! Without premium, you must wait between downloads. You must wait 7 minutes</div>".into_response(),
         "dailyid1" => "<div>You already downloaded for free more than 10 files today.<br/>The free offer is intended to</div>".into_response(),
         "downid1" => (StatusCode::SERVICE_UNAVAILABLE, "<h1>Bad gateway</h1>").into_response(),
+        "slotsid1" => "<b>High demand:</b> all free guest slots are currently in use.".into_response(),
+        "fastid1" => (
+            [(header::SET_COOKIE, "AF=1; path=/")],
+            "<script>var ct = 999;</script><form method=\"post\" action=\"\"></form>",
+        )
+            .into_response(),
         "countid1" => "<script>var ct = 999;</script><form method=\"post\" action=\"\"></form>".into_response(),
         _ => (
             [(header::SET_COOKIE, "AF=1; path=/")],
@@ -143,6 +149,10 @@ async fn of_post(
     if q.starts_with("noticeid1") {
         return "<p>Cloud Storage</p><script>var x;</script><p>Come back <b>later</b></p>"
             .into_response();
+    }
+    if q.starts_with("fastid1") {
+        assert_eq!(f.get("did").map(String::as_str), Some("1"));
+        return r#"<p>Without Premium, you can only download one file at a time</p><a href="https://a-7.1fichier.com/c9">Click here to download the file</a>"#.into_response();
     }
     let step: u32 = f.get("step").map_or(1, |s| s.parse().unwrap());
     // As many forms as the plugin is willing to submit, or the usual two.
@@ -246,8 +256,23 @@ async fn onefichier() {
             .premium
     );
 
+    // The first form goes out without waiting for the countdown, and a link that comes with a
+    // notice about the limits is still a link.
+    let fast = of
+        .resolve(&ctx, "https://1fichier.com/?fastid1", None, None)
+        .await
+        .unwrap();
+    assert_eq!(fast.url, "https://a-7.1fichier.com/c9");
+    assert_eq!(ctx.countdown_until.load(Ordering::SeqCst), 0);
+    assert!(matches!(
+        of.resolve(&ctx, "https://1fichier.com/?slotsid1", None, None)
+            .await,
+        Err(HostError::HosterDown { secs: 900, .. })
+    ));
+
     // Free mode: page -> countdown -> form -> form -> link, cookies kept; wait notices
-    // become IP blocks with the given time, an overlong countdown becomes a wait.
+    // become IP blocks with the given time. The early form got no link here, so from now on the
+    // countdown comes first, and an overlong one becomes a wait.
     let free = of
         .resolve(&ctx, "https://1fichier.com/?aaaaa11111", None, None)
         .await

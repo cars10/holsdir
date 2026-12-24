@@ -6,7 +6,7 @@
 //! - `rate=N`: throttle each response to about N bytes/s
 //! - `status=N`: always answer with this status code
 //! - `page=1`: answer with a web page instead of the file
-//! - `once=1`: only the first request per name is served, later ones get 410 (1fichier free)
+//! - `once=N`: only the first request per name and N is served, later ones get 410 (1fichier free)
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -68,12 +68,12 @@ async fn file(
     if q.contains_key("page") {
         return axum::response::Html("<p>Too busy</p>").into_response();
     }
-    if q.contains_key("once")
+    if let Some(once) = q.get("once")
         && stats
             .served
             .lock()
             .unwrap()
-            .insert(name.clone(), true)
+            .insert(format!("{name}#{once}"), true)
             .is_some()
     {
         return StatusCode::GONE.into_response();

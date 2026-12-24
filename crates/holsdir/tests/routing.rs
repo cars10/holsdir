@@ -32,10 +32,14 @@ impl FakeHoster {
         let path = url.trim_start_matches("https://fake.host/");
         // Names with "once" get a link the server answers only once.
         if path.contains("once") {
+            // Every resolve hands out a new link.
+            let n = self.free_calls.load(Ordering::SeqCst);
             let query = match path {
-                p if p.contains("used") => "status=410",
-                p if p.contains("page") => "page=1",
-                _ => "once=1",
+                p if p.contains("used") => "status=410".into(),
+                p if p.contains("page") => "page=1".into(),
+                p if p.contains("drop") => format!("once={n}&drop=1500000"),
+                p if p.contains("norange") => format!("once={n}&norange=1&rate=2000000"),
+                _ => format!("once={n}"),
             };
             let mut d = DirectLink::new(format!("{}/file/{path}?{query}", self.base), 0);
             d.single_use = true;
@@ -127,11 +131,12 @@ struct Env {
     dir: PathBuf,
     engine: Engine,
     free_calls: Arc<AtomicU32>,
+    stats: Arc<server::Stats>,
 }
 
 impl Env {
     async fn new(name: &str, free: Result<(), HostError>, dlc_service: &str) -> (Self, String) {
-        let (addr, _) = server::spawn().await;
+        let (addr, stats) = server::spawn().await;
         let base = format!("http://{addr}");
         let dir =
             std::env::temp_dir().join(format!("holsdir-routing-{name}-{}", std::process::id()));
@@ -156,6 +161,7 @@ impl Env {
             dir,
             engine,
             free_calls,
+            stats,
         };
         (env, base)
     }
@@ -732,6 +738,51 @@ async fn single_use_link_is_not_probed() {
     let p = env.wait(&p.id, |p| p.finished_at.is_some()).await;
     assert_eq!(p.files[0].status, FileStatus::Done, "{:?}", p.files[0]);
     let got = std::fs::read(env.dir.join("downloads/once/once.bin")).unwrap();
+    assert_eq!(got, support::server::pattern(0..3_000_000));
+}
+
+/// A dropped free download goes on with the next link where it stopped: starting over would
+/// cost the hoster's slot again for bytes that are on disk already.
+#[tokio::test]
+async fn single_use_link_resumes_after_a_drop() {
+    let (env, _) = Env::new("oncedrop", Ok(()), "").await;
+    let p = env
+        .add(&["https://fake.host/3000000/once-drop.bin"], true)
+        .await
+        .remove(0);
+    let p = env
+        .wait(&p.id, |p| p.files[0].status == FileStatus::Waiting)
+        .await;
+    assert!(p.files[0].bytes_done >= 1 << 20, "{:?}", p.files[0]);
+    env.engine.resume_link(&p.files[0].id).await.unwrap();
+    env.wait(&p.id, |p| p.finished_at.is_some()).await;
+    assert_eq!(env.free_calls.load(Ordering::SeqCst), 2);
+    let served = env.stats.bytes_served.load(Ordering::SeqCst);
+    assert!(served < 4_000_000, "started over: {served} bytes served");
+    let got = std::fs::read(env.dir.join("downloads/once-drop/once-drop.bin")).unwrap();
+    assert_eq!(got, support::server::pattern(0..3_000_000));
+}
+
+/// Paused, then resumed on a server that ignores ranges: the whole file again, not the start
+/// of it written behind what was there.
+#[tokio::test]
+async fn single_use_link_without_ranges_starts_over() {
+    let (env, _) = Env::new("oncenorange", Ok(()), "").await;
+    let p = env
+        .add(&["https://fake.host/3000000/once-norange.bin"], true)
+        .await
+        .remove(0);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while env.stats.bytes_served.load(Ordering::SeqCst) < 1_500_000 {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    env.engine.pause_package(&p.id).await.unwrap();
+    let paused = env.engine.package(&p.id).await.unwrap();
+    assert!(paused.files[0].bytes_done > 0, "{:?}", paused.files[0]);
+    env.engine.resume_package(&p.id).await.unwrap();
+    env.wait(&p.id, |p| p.finished_at.is_some()).await;
+    let got = std::fs::read(env.dir.join("downloads/once-norange/once-norange.bin")).unwrap();
     assert_eq!(got, support::server::pattern(0..3_000_000));
 }
 
