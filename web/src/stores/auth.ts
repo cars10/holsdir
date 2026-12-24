@@ -34,10 +34,25 @@ export const useAuth = defineStore('auth', () => {
     await refresh()
   }
 
+  // The server ends the old session before the new cookie is here: until then this browser only
+  // seems to be logged out.
+  // shortcut: other tabs of this browser don't know and may show the login page; tell them with a
+  // BroadcastChannel if that ever bothers someone.
+  let changing: Promise<unknown> = Promise.resolve()
+
   /** Ends all other sessions; this one goes on with the new cookie. */
   async function changePassword(current: string, next: string) {
-    const { error } = await api.PUT('/api/v1/auth/password', { body: { current_password: current, new_password: next } })
+    const request = api.PUT('/api/v1/auth/password', { body: { current_password: current, new_password: next } })
+    changing = request.catch(() => {})
+    const { error } = await request
     return error ? errorMessage(error) : null
+  }
+
+  /** Whether the session is over. An unreachable or restarting server says nothing about that. */
+  async function ended() {
+    await changing
+    const now = await refresh().catch(() => null)
+    return !!now && !now.authenticated
   }
 
   async function logoutAll() {
@@ -47,5 +62,5 @@ export const useAuth = defineStore('auth', () => {
     return null
   }
 
-  return { status, refresh, setup, login, logout, changePassword, logoutAll }
+  return { status, refresh, setup, login, logout, changePassword, ended, logoutAll }
 })

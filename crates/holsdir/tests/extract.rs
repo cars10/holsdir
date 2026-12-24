@@ -41,14 +41,20 @@ impl Env {
             axum::routing::get(
                 move |axum::extract::Path(name): axum::extract::Path<String>,
                       axum::extract::RawQuery(q): axum::extract::RawQuery| {
-                    let path = serve.join(name);
+                    let path = serve.join(&name);
                     async move {
                         // `?slow`: hold the download back, as if the file were still coming.
                         if q.as_deref() == Some("slow") {
                             tokio::time::sleep(Duration::from_secs(2)).await;
                         }
                         match std::fs::read(path) {
-                            Ok(b) => Ok(b),
+                            Ok(b) => Ok((
+                                [(
+                                    "content-disposition",
+                                    format!("attachment; filename=\"{name}\""),
+                                )],
+                                b,
+                            )),
                             Err(_) => Err(axum::http::StatusCode::NOT_FOUND),
                         }
                     }
@@ -448,6 +454,54 @@ async fn missing_part_holds_the_package_back() {
         std::fs::read(env.served("Set").join("big.bin")).unwrap(),
         data
     );
+}
+
+/// While a link is offline its name may be unknown, so the set is tried without it. It is tried
+/// again, as a whole, once the part is there; also when that is the first one.
+#[tokio::test]
+async fn a_part_without_a_name_joins_its_set_later() {
+    for late in ["Set.part1.rar", "Set.part2.rar"] {
+        let env = Env::new(&format!("nameless-{late}")).await;
+        let mut urls = Vec::new();
+        for n in 1..=3 {
+            let fixture = format!(
+                "{}/tests/fixtures/rar5/comp.part{n}.rar",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            env.write_src(
+                &format!("Set.part{n}.rar"),
+                &std::fs::read(fixture).unwrap(),
+            );
+            urls.extend(env.publish(&[&format!("Set.part{n}.rar")]));
+        }
+        let hidden = env.dir.join("hidden.rar");
+        std::fs::rename(env.dir.join("serve").join(late), &hidden).unwrap();
+        // As from a hoster whose links don't say the name.
+        let nameless = |u: &String| u.ends_with(late);
+        let i = urls.iter().position(nameless).unwrap();
+        urls[i] = format!("{}/f/x1y2z3", env.base);
+
+        let p = env.add(urls, "Set").await;
+        let p = env.wait(&p.id, "failed without it", settled).await;
+        assert_eq!(p.archives[0].status, ArchiveStatus::Failed);
+
+        std::fs::rename(&hidden, env.dir.join("serve").join(late)).unwrap();
+        let link = p
+            .files
+            .iter()
+            .find(|f| f.status != holsdir::model::FileStatus::Done);
+        let url = format!("{}/f/{late}", env.base);
+        env.engine
+            .replace_link(&link.unwrap().id, &url)
+            .await
+            .unwrap();
+        let p = env
+            .wait(&p.id, "extracted", |p| p.finished_at.is_some())
+            .await;
+        assert_eq!(p.archives.len(), 1, "{:?}", p.archives);
+        assert!(env.served("Set/movie.mkv").is_file());
+        assert!(!env.served("Set").join(late).exists(), "cleaned up too");
+    }
 }
 
 /// The extraction folder may be a library folder: a folder of the user's that is named like

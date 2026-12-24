@@ -187,6 +187,8 @@ pub(crate) struct Inner {
     organize: organize::OrganizeState,
     /// Files whose link check runs; they don't start until it's done.
     checking: Mutex<HashSet<String>>,
+    /// Per package, see `verify::Turn`.
+    verify_turns: Mutex<HashMap<String, std::sync::Weak<tokio::sync::RwLock<()>>>>,
     /// Intakes still collecting links, for the snapshot.
     intakes: Mutex<HashMap<String, IntakeView>>,
     /// Bytes/s across all downloads, as of the scheduler's last tick.
@@ -529,6 +531,7 @@ impl Engine {
             tmdb_url: cfg.tmdb_url,
             organize: organize::OrganizeState::default(),
             checking: Mutex::default(),
+            verify_turns: Mutex::default(),
             intakes: Mutex::default(),
             speed: AtomicU64::new(0),
         });

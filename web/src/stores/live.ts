@@ -37,6 +37,8 @@ export const useLive = defineStore('live', () => {
   const totalSpeed = ref(0)
   const paused = ref(false)
   const connected = ref(false)
+  // Counts closed connections: the session may have ended with them (see AppShell).
+  const lost = ref(0)
 
   let socket: WebSocket | null = null
   let retry = 0
@@ -148,6 +150,7 @@ export const useLive = defineStore('live', () => {
       connected.value = false
       totalSpeed.value = 0
       if (wanted) {
+        lost.value++
         // Back off up to 10s; the snapshot on reconnect restores everything.
         timer = setTimeout(connect, Math.min(10_000, 500 * 2 ** retry++))
       }
@@ -191,6 +194,7 @@ export const useLive = defineStore('live', () => {
     totalSpeed,
     paused,
     connected,
+    lost,
     list,
     staged,
     connect,

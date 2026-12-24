@@ -1,4 +1,4 @@
-.PHONY: dirs dev down reset logs test test-live lint fmt api web-build image testserver clean
+.PHONY: dirs dev down reset logs test e2e test-live lint fmt api web-build image testserver clean
 
 # Everything runs in the dev containers from compose.yml; the host only needs Docker and make.
 # They run as your uid/gid so files written into the repo and the bind mounts stay yours.
@@ -33,6 +33,17 @@ logs:
 test: dirs
 	$(API) cargo test --workspace
 	$(WEB) sh -c '$(NPM_DEPS) && npm run typecheck && npm test'
+
+# The production image in a real browser, against stand-ins for the hosters (see e2e/). Its own
+# containers and volumes, no ports: a running dev stack is not touched. ARGS go to Playwright,
+# e.g. ARGS="organize" or ARGS="-g duplicate". Traces of failed tests: e2e/results/traces.
+E2E := docker compose -f e2e/compose.yml
+e2e:
+	@rm -rf e2e/results && mkdir -p e2e/results
+	$(E2E) down -v --remove-orphans
+	$(E2E) --profile build build
+	$(E2E) run --rm tests npx playwright test $(ARGS); status=$$?; \
+		$(E2E) down -v; exit $$status
 
 # Live plugin tests against the real services; credentials in .env.test
 # (see crates/holsdir-hosters/tests/live.rs).

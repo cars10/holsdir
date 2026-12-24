@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::db::{archives, packages as db};
 use crate::model::{FileStatus, LogLevel};
@@ -67,18 +68,42 @@ async fn known_crcs(e: &Inner, package_id: &str, dir: &Path) -> HashMap<String, 
     out
 }
 
-/// Runs on every finished download, still a `.part` at `path`: an SFV checks the files that came before it, any other
-/// file is checked against the SFVs there are.
+/// Keeps an SFV and the files of its package apart, from their check until they are stored as done.
+/// Files share it, an SFV has it alone. Without it, a file and its SFV that arrive together don't
+/// see each other, and a broken file passes.
+pub(crate) type Turn = Arc<dyn std::any::Any + Send + Sync>;
+
+async fn turn(e: &Inner, package_id: &str, sfv: bool) -> Turn {
+    let lock = {
+        let mut turns = e.verify_turns.lock().unwrap();
+        turns.retain(|_, lock| lock.strong_count() > 0);
+        let known = turns.get(package_id).and_then(|lock| lock.upgrade());
+        known.unwrap_or_else(|| {
+            let lock = Arc::default();
+            turns.insert(package_id.to_string(), Arc::downgrade(&lock));
+            lock
+        })
+    };
+    match sfv {
+        true => Arc::new(lock.write_owned().await),
+        false => Arc::new(lock.read_owned().await),
+    }
+}
+
+/// Runs on every finished download, still a `.part` at `path`: an SFV checks the files that came
+/// before it, any other file is checked against the SFVs there are. The caller drops the result
+/// once the file is stored as done.
 pub(crate) async fn after_download(
     e: &Inner,
     package_id: &str,
     dir: &Path,
     name: &str,
     path: &Path,
-) -> Result<(), String> {
+) -> Result<Turn, String> {
+    let turn = turn(e, package_id, is_sfv(name)).await;
     if is_sfv(name) {
         sfv_arrived(e, package_id, dir, path).await;
-        return Ok(());
+        return Ok(turn);
     }
     check(e, package_id, dir, name, path).await?;
     // A RAR part carries checksums of its own: a broken one shows now, not when the whole set
@@ -90,7 +115,7 @@ pub(crate) async fn after_download(
             Verdict::Ok { .. } => {}
         }
     }
-    Ok(())
+    Ok(turn)
 }
 
 /// Checks a finished download against the package's SFVs. `Err` says what's wrong; a file no

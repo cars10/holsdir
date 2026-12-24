@@ -823,18 +823,24 @@ pub async fn set_failed(
     status: FileStatus,
     error: &str,
 ) -> sqlx::Result<()> {
-    sqlx::query("UPDATE files SET status = ?, error = ?, retry_at = NULL WHERE id = ?")
-        .bind(status)
-        .bind(error)
-        .bind(id)
-        .execute(db)
-        .await?;
+    // Offline: the check may have said online, before the file was deleted there.
+    sqlx::query(
+        "UPDATE files SET status = ?1, error = ?2, retry_at = NULL,
+             online = CASE WHEN ?1 = 'offline' THEN 0 ELSE online END
+         WHERE id = ?3",
+    )
+    .bind(status)
+    .bind(error)
+    .bind(id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
 pub async fn set_done(db: &SqlitePool, id: &str, name: &str, size: i64) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE files SET status = 'done', name = ?, size = ?, bytes_done = ?, error = NULL, retry_at = NULL
+        "UPDATE files SET status = 'done', name = ?, size = ?, bytes_done = ?, error = NULL, retry_at = NULL,
+             online = 1
          WHERE id = ?",
     )
     .bind(name)
@@ -913,6 +919,17 @@ mod tests {
             FileStatus::Queued,
             "online again"
         );
+
+        // Gone between the check and the download, then back.
+        set_failed(&db, &f, FileStatus::Offline, "HTTP 404")
+            .await
+            .unwrap();
+        assert_eq!(
+            package_files(&db, &id).await.unwrap()[0].online,
+            Some(false)
+        );
+        set_done(&db, &f, "a", 1).await.unwrap();
+        assert_eq!(package_files(&db, &id).await.unwrap()[0].online, Some(true));
     }
 
     /// Clicking Start right after renaming sends both at once, and a link check may still run.

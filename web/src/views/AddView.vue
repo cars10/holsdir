@@ -12,15 +12,17 @@ const live = useLive()
 const text = ref('')
 const name = ref('')
 const password = ref('')
-const autostart = ref(false)
 // Start at the global settings; only a different choice is sent as a per-package override.
 const defaults = useDefaults()
 const organize = ref(false)
 const extract = ref(false)
+const autostart = ref(false)
 watch(() => defaults.organize, (v) => (organize.value = v), { immediate: true })
 watch(() => defaults.extract, (v) => (extract.value = v), { immediate: true })
+watch(() => defaults.autostart, (v) => (autostart.value = v), { immediate: true })
 const organizeOverride = () => (organize.value === defaults.organize ? null : organize.value)
 const extractOverride = () => (extract.value === defaults.extract ? null : extract.value)
+const autostartOverride = () => (autostart.value === defaults.autostart ? null : autostart.value)
 
 const { busy, run } = useBusy()
 
@@ -31,7 +33,7 @@ const urls = computed(() => [...new Set(text.value.match(/https?:\/\/[^\s"'<>[\]
 
 async function submit() {
   error.value = null
-  const body = { text: text.value, name: name.value || null, password: password.value || null, autostart: autostart.value, extract: extractOverride(), organize: organizeOverride(), background: true }
+  const body = { text: text.value, name: name.value || null, password: password.value || null, autostart: autostartOverride(), extract: extractOverride(), organize: organizeOverride(), background: true }
   const { error: err } = await run('add', () => api.POST('/api/v1/packages', { body })) ?? {}
   if (err) return (error.value = errorMessage(err))
   // Cleared only once it was taken, so a refused paste (e.g. no links) is still there to fix.
@@ -48,7 +50,7 @@ async function importDlc(file: File) {
   error.value = null
   const content = await file.text()
   const { error: err } =
-    (await run('add', () => api.POST('/api/v1/containers/dlc', { body: { content, autostart: autostart.value, extract: extractOverride(), organize: organizeOverride(), background: true } }))) ?? {}
+    (await run('add', () => api.POST('/api/v1/containers/dlc', { body: { content, autostart: autostartOverride(), extract: extractOverride(), organize: organizeOverride(), background: true } }))) ?? {}
   if (err) error.value = errorMessage(err)
 }
 

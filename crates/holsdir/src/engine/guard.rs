@@ -172,20 +172,28 @@ pub(crate) async fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
 const COPY_STEP: u64 = 16 << 20;
 
 /// Copies into a new file; never truncates an existing one. Can take minutes, so it stops when
-/// cancelled.
+/// cancelled. `to` appears once the copy is complete: a restart halfway leaves a hidden file, which
+/// the next try replaces, and not half a video in the library.
+// shortcut: stays behind if there is no next try (the package is removed after the crash); sweep the
+// library folders at startup if that ever adds up.
 pub(crate) async fn copy_new(
     from: &Path,
     to: &Path,
     cancel: &CancellationToken,
 ) -> std::io::Result<()> {
+    if tokio::fs::symlink_metadata(to).await.is_ok() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    let id = crate::api::auth::sha256_hex(&from.to_string_lossy());
+    let partial = to.with_file_name(format!(".holsdir-{}", &id[..16]));
+    let _ = tokio::fs::remove_file(&partial).await;
     let src = Arc::new(tokio::fs::File::open(from).await?.into_std().await);
     let dst = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(to)
+        .open(&partial)
         .await?;
     let dst = Arc::new(dst.into_std().await);
-    // From here on `to` is ours: a failed copy removes it again.
     let copy = async {
         // std's copy, unlike tokio's 8 KB at a time, lets the kernel move the data.
         loop {
@@ -195,7 +203,8 @@ pub(crate) async fn copy_new(
                 break;
             }
         }
-        tokio::task::spawn_blocking(move || dst.sync_all()).await?
+        tokio::task::spawn_blocking(move || dst.sync_all()).await??;
+        rename_new(&partial, to).await
     };
     let res = tokio::select! {
         biased;
@@ -203,7 +212,7 @@ pub(crate) async fn copy_new(
         r = copy => r,
     };
     if res.is_err() {
-        let _ = tokio::fs::remove_file(to).await;
+        let _ = tokio::fs::remove_file(&partial).await;
     }
     res
 }

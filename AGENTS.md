@@ -8,6 +8,7 @@ to run it; this file covers how to change it.
 - `crates/holsdir` — server: `api/` (axum + utoipa handlers), `engine/` (scheduler, intake,
   accounts, extract, organize), `db/` (SQLite via sqlx), `events.rs` (the event bus).
 - `crates/holsdir-hosters` — hoster/crawler plugins, DLC, Click'n'Load crypto.
+- `e2e/` — Playwright tests of the finished image, see below.
 - `web/` — Vue 3 SPA (Pinia, Tailwind), embedded into the binary. `web/src/api/schema.d.ts` is
   generated: never edit it by hand.
 
@@ -21,9 +22,24 @@ make lint       # cargo fmt --check, clippy -D warnings, vue-tsc
 make fmt        # cargo fmt
 make api        # after changing any API type or Event: regenerates openapi.json and schema.d.ts
 make web-build  # production build of the UI
+make e2e        # the production image in a real browser; ARGS="organize" or ARGS="-g duplicate" for a part
 ```
 
 Run `make api`, then `make lint` and `make test`, before calling a change done.
+
+### End-to-end tests (`e2e/`)
+
+- Each test starts its own holsdir from the production image and can stop, kill and restart it
+  (`support/holsdir.ts`). Everything runs in parallel, so nothing may depend on another test.
+- `hosters/server.js` stands in for every outside service under its real host name (DDownload,
+  1fichier, TMDB, TVmaze, the DLC key service). There is no way out to the internet. `offer()` puts
+  a file on offer there and makes it misbehave (`{ offline, errors, drops, hold, ... }`); a new
+  hoster needs its pages added.
+- Every server has a 1fichier premium account, or its files would wait for the free countdown. For a
+  test without one: `test.use({ premium: false })`.
+- Check what the user sees and what is on the disk (`tree()`), not only what the API says.
+- Wait for a state, never for a time. For a new or changed test: `ARGS="flows --repeat-each=4"`.
+- Traces of failed tests are in `e2e/results/traces`, holsdir's log is attached to the failure.
 
 ## #1 goal: fast and responsive
 

@@ -1,0 +1,79 @@
+# The E2E suite (`make e2e`). `tests` is the production image plus a browser: each test starts its
+# own holsdir there. Every service holsdir talks to is the `hosters` container, under its real
+# host name.
+name: holsdir-e2e
+
+services:
+  # Only built, for `tests`: the production image, and the same without the binary.
+  holsdir:
+    profiles: [build]
+    build: ..
+  runtime:
+    profiles: [build]
+    build:
+      context: ..
+      target: runtime
+
+  hosters:
+    build: hosters
+    init: true
+    volumes:
+      # Docker fills the new volumes with the image's /certs and /offers.
+      - certs:/certs
+      - offers:/offers
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8000/"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+    networks:
+      closed:
+        aliases:
+          - ddownload.com
+          - dl.ddownload.com
+          - 1fichier.com
+          - api.1fichier.com
+          - dl.1fichier.com
+          - api.themoviedb.org
+          - api.tvmaze.com
+          - service.jdownloader.org
+
+  tests:
+    build:
+      context: .
+      additional_contexts:
+        holsdir: service:holsdir
+        runtime: service:runtime
+        rar: ../crates/holsdir/tests/fixtures
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    init: true
+    shm_size: 1g
+    environment:
+      HOME: /tmp
+      # Trusts the certificates of `hosters` instead of the public ones.
+      SSL_CERT_FILE: /certs/ca.pem
+    volumes:
+      - ./results:/e2e/results
+      - certs:/certs:ro
+      - offers:/offers
+      - data:/holsdir/data
+      - downloads:/holsdir/downloads
+      - media:/holsdir/media
+    # A disk that is full soon.
+    tmpfs: /holsdir/small:size=20m,mode=1777
+    depends_on:
+      hosters:
+        condition: service_healthy
+    networks: [closed]
+
+networks:
+  closed:
+    # No way out: a request to a real hoster fails instead of reaching it.
+    internal: true
+
+volumes:
+  certs:
+  offers:
+  data:
+  downloads:
+  media:

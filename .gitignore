@@ -6,3 +6,5 @@
 /web/dist
 /.env.test
 *.dlc
+/e2e/results
+/e2e/node_modules

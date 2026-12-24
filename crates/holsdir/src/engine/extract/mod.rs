@@ -116,6 +116,12 @@ pub(crate) async fn register(e: &Inner, p: &PackageView, force: bool) -> usize {
         {
             continue;
         }
+        if archives::forget_incomplete(&e.db, &p.id, &set.parts)
+            .await
+            .unwrap_or(false)
+        {
+            e.emit_package(&p.id).await;
+        }
         let Ok(Some(id)) = archives::create(&e.db, &p.id, &set.first, &set.parts, 0, None).await
         else {
             continue;
@@ -473,6 +479,15 @@ async fn extract(
             percent,
         });
     };
+    // A crash or restart cut the last run short: what it wrote is incomplete.
+    for path in archives::unpacking(&e.db, &set.id)
+        .await
+        .unwrap_or_default()
+    {
+        if let Err(err) = e.remove_package_file(p, Path::new(&path)).await {
+            tracing::warn!("removing {path}: {err}");
+        }
+    }
     // What isn't there yet goes again if the run fails: a retry would otherwise put renamed
     // copies (-aou) next to half-written files.
     let fresh: Vec<std::path::PathBuf> = entries
@@ -483,6 +498,10 @@ async fn extract(
         .map(|x| out.join(x))
         .filter(|x| !x.exists())
         .collect();
+    let paths: Vec<String> = fresh.iter().map(|f| f.display().to_string()).collect();
+    if let Err(err) = archives::set_unpacking(&e.db, &set.id, &paths).await {
+        return Outcome::Failed(err.to_string());
+    }
     let res = tool
         .extract(
             first,

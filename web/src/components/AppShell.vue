@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, watch } from 'vue'
+import { api } from '../api/client'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from './Icon.vue'
 import Logo from './Logo.vue'
@@ -38,6 +39,22 @@ watch(
     if (route.path !== '/add' && !editable(document.activeElement)) router.push('/add')
   },
 )
+
+// The session can end while a page is open: logged out everywhere, password changed, expired. The
+// server then closes the live connection and refuses every request.
+async function checkSession() {
+  if (!(await auth.ended()) || route.meta.public) return
+  live.disconnect()
+  router.push({ name: 'login', query: { next: route.fullPath } })
+}
+watch(() => live.lost, checkSession)
+const on401 = {
+  onResponse({ response }: { response: Response }) {
+    if (response.status === 401) void checkSession()
+  },
+}
+api.use(on401)
+onUnmounted(() => api.eject(on401))
 
 async function logout() {
   live.disconnect()

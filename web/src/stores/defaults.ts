@@ -8,6 +8,7 @@ import { api } from '../api/client'
 export const useDefaults = defineStore('defaults', () => {
   const organize = ref(false)
   const extract = ref(false)
+  const autostart = ref(false)
   const downloadDir = ref('')
 
   async function load() {
@@ -15,9 +16,10 @@ export const useDefaults = defineStore('defaults', () => {
     if (s.data) {
       organize.value = s.data.organize
       extract.value = s.data.extract
+      autostart.value = s.data.auto_confirm
     }
     if (sys.data) downloadDir.value = sys.data.download_dir
   }
 
-  return { organize, extract, downloadDir, load }
+  return { organize, extract, autostart, downloadDir, load }
 })

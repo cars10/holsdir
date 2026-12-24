@@ -146,6 +146,8 @@ pub(crate) async fn extracted(e: &Inner, package_id: &str) {
         return;
     };
     if p.finished_at.is_none() {
+        // A part may have come while the set was tried without it.
+        extract::register_sets(e, &p).await;
         finish_if_complete(e, package_id).await;
     } else if p.archives.iter().all(|a| a.status == ArchiveStatus::Done) {
         hooks::fire(e, "package_finished", Some(&p), &[]);

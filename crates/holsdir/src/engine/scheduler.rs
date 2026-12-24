@@ -29,12 +29,20 @@ const MAX_SLEEP: u64 = 60;
 /// Fresh downloads of a file that arrives broken; after that the upload itself is bad.
 const CORRUPT_RETRIES: i64 = 2;
 
+/// A finished download. `turn` is dropped once it's stored as done.
+#[derive(Clone)]
+struct Completed {
+    name: String,
+    size: u64,
+    turn: verify::Turn,
+}
+
 struct Running {
     /// Tells this transfer's result from that of an earlier one of the same file.
     run: u64,
     /// Set when the download completed, before `Done` is sent: a command that stops the
     /// transfer in between finds it here instead of throwing a finished file away.
-    completed: Arc<std::sync::Mutex<Option<(String, u64)>>>,
+    completed: Arc<std::sync::Mutex<Option<Completed>>>,
     package_id: String,
     hoster: String,
     cancel: CancellationToken,
@@ -48,7 +56,7 @@ struct Running {
 struct Done {
     file_id: String,
     run: u64,
-    result: Result<(String, u64), DlError>,
+    result: Result<Completed, DlError>,
 }
 
 pub(crate) struct Scheduler {
@@ -358,10 +366,10 @@ impl Scheduler {
         // Some((name, ok)) when the file reached a final state.
         let mut settled: Option<(String, bool)> = None;
         let res = match done.result {
-            Ok((name, size)) => {
+            Ok(done) => {
                 self.corrupt.remove(&file.id);
                 let took = (running.started.elapsed(), running.transfer.session_bytes());
-                return self.complete(&file.id, &name, size, Some(took)).await;
+                return self.complete(&file.id, done, Some(took)).await;
             }
             // Only a stop cancels, and a stop removes the transfer first. Should one get here
             // anyway, the file goes back to the queue instead of hanging as "downloading".
@@ -469,13 +477,15 @@ impl Scheduler {
     }
 
     /// The file is downloaded. `took`: how long this attempt ran and the bytes it moved.
-    async fn complete(&self, id: &str, name: &str, size: u64, took: Option<(Duration, u64)>) {
+    async fn complete(&self, id: &str, done: Completed, took: Option<(Duration, u64)>) {
+        let Completed { name, size, turn } = done;
         let Ok(Some(file)) = db::get_file(&self.e.db, id).await else {
             return;
         };
-        if let Err(e) = db::set_done(&self.e.db, id, name, size as i64).await {
+        if let Err(e) = db::set_done(&self.e.db, id, &name, size as i64).await {
             tracing::error!(file = id, "saving result: {e}");
         }
+        drop(turn);
         let detail = match took {
             Some((d, moved)) if moved == size => human::transfer(size, Some(d)),
             Some((d, moved)) => format!(
@@ -494,13 +504,13 @@ impl Scheduler {
             .log(Some(&file.package_id), LogLevel::Info, &msg)
             .await;
         self.e.emit_file(id).await;
-        package::file_settled(&self.e, &file.package_id, name, true).await;
+        package::file_settled(&self.e, &file.package_id, &name, true).await;
     }
 
     /// Records the downloads a stop caught already finished, instead of throwing them away.
-    async fn keep(&self, completed: Vec<(String, String, u64)>) {
-        for (id, name, size) in completed {
-            self.complete(&id, &name, size, None).await;
+    async fn keep(&self, completed: Vec<(String, Completed)>) {
+        for (id, done) in completed {
+            self.complete(&id, done, None).await;
         }
     }
 
@@ -800,11 +810,8 @@ impl Scheduler {
     }
 
     /// Cancels matching transfers and waits until they've saved their progress. Returns those
-    /// that had completed already (id, name, size): pausing keeps them, redownloading doesn't.
-    async fn stop(
-        &mut self,
-        matches: impl Fn(&str, &Running) -> bool,
-    ) -> Vec<(String, String, u64)> {
+    /// that had completed already: pausing keeps them, redownloading doesn't.
+    async fn stop(&mut self, matches: impl Fn(&str, &Running) -> bool) -> Vec<(String, Completed)> {
         let stopped: Vec<(String, Running)> =
             self.running.extract_if(|k, r| matches(k, r)).collect();
         for (_, r) in &stopped {
@@ -822,8 +829,8 @@ impl Scheduler {
                 handle.abort();
                 let _ = handle.await;
             }
-            if let Some((name, size)) = r.completed.lock().unwrap().take() {
-                completed.push((id, name, size));
+            if let Some(done) = r.completed.lock().unwrap().take() {
+                completed.push((id, done));
             }
         }
         completed
@@ -862,7 +869,7 @@ async fn download(
     cancel: CancellationToken,
     buckets: Vec<Arc<crate::engine::Bucket>>,
     max_conns: u32,
-) -> Result<(String, u64), DlError> {
+) -> Result<Completed, DlError> {
     // Direct links expire quickly, so every attempt resolves a fresh one.
     let ctx = holsdir_hosters::Ctx {
         countdown_until: transfer.countdown_until.clone(),
@@ -877,11 +884,21 @@ async fn download(
     // A probe would use up a single-use link: size and ranges are only known from the download's
     // own answer. Assumed here, so what an earlier attempt left is kept; the transfer checks.
     let probe = if link.single_use {
-        let size = link.size.or(file.size.map(|s| s as u64));
+        // A link pasted as a replacement was never checked: without its name, an archive's volume
+        // would be saved under a made-up one and not be found.
+        let info = match file.online {
+            Some(_) => None,
+            None => tokio::select! {
+                _ = cancel.cancelled() => return Err(DlError::Cancelled),
+                i = router::check_one(e, file) => i,
+            },
+        };
+        let (filename, checked) = info.map_or((None, None), |i| (i.name, i.size));
+        let size = link.size.or(file.size.map(|s| s as u64)).or(checked);
         http::Probe {
             size,
             ranges: size.is_some(),
-            filename: None,
+            filename,
             page: false,
         }
     } else {
@@ -959,8 +976,8 @@ async fn download(
     if size == 0 {
         return Err(DlError::Temporary(http::EMPTY_FILE.into()));
     }
-    let final_name = finalize(e, file, &part, &dir, &name, &transfer, &cancel).await?;
-    Ok((final_name, size))
+    let (name, turn) = finalize(e, file, &part, &dir, &name, &transfer, &cancel).await?;
+    Ok(Completed { name, size, turn })
 }
 
 /// Checks the finished `.part` against the package's checksums, then gives it its name (never
@@ -974,7 +991,7 @@ async fn finalize(
     name: &str,
     transfer: &Transfer,
     cancel: &CancellationToken,
-) -> Result<String, DlError> {
+) -> Result<(String, verify::Turn), DlError> {
     transfer.set_verifying(true);
     // Hashing a big file takes a while: a stop must not wait for it.
     let checked = tokio::select! {
@@ -982,14 +999,17 @@ async fn finalize(
         r = verify::after_download(e, &file.package_id, dir, name, part) => r,
     };
     transfer.set_verifying(false);
-    if let Err(msg) = checked {
-        if let Ok(Some(p)) = db::get_package(&e.db, &file.package_id).await
-            && let Err(err) = e.remove_package_file(&p, part).await
-        {
-            tracing::warn!("removing {}: {err}", part.display());
+    let turn = match checked {
+        Ok(turn) => turn,
+        Err(msg) => {
+            if let Ok(Some(p)) = db::get_package(&e.db, &file.package_id).await
+                && let Err(err) = e.remove_package_file(&p, part).await
+            {
+                tracing::warn!("removing {}: {err}", part.display());
+            }
+            return Err(DlError::Corrupt(msg));
         }
-        return Err(DlError::Corrupt(msg));
-    }
+    };
 
     let mut target = dir.join(name);
     let mut n = 1;
@@ -1003,10 +1023,11 @@ async fn finalize(
             Err(err) => return Err(err.into()),
         }
     }
-    Ok(target
+    let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| name.to_string()))
+        .unwrap_or_else(|| name.to_string());
+    Ok((name, turn))
 }
 
 /// "a.rar", 2 -> "a (2).rar"

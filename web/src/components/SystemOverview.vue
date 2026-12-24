@@ -61,7 +61,9 @@ const roleLabel: Record<string, string> = { data: 'Data', downloads: 'Downloads'
     </div>
     <div v-for="f in features" :key="f.label" class="flex items-center gap-4 border-b border-line px-5 py-3">
       <span class="w-28 shrink-0 text-muted">{{ f.label }}</span>
-      <Icon :name="f.on ? 'check' : 'x'" :size="16" :class="f.on ? 'text-green' : 'text-faint'" :aria-label="f.on ? 'on' : 'off'" />
+      <Icon :name="f.on ? 'check' : 'x'" :size="16" :class="f.on ? 'text-green' : 'text-faint'" />
+      <!-- Text, since Icon drops an aria-label. -->
+      <span class="sr-only">{{ f.on ? 'on' : 'off' }}</span>
       <span v-if="f.note" class="text-red">{{ f.note }}</span>
     </div>
     <div v-for="t in tools" :key="t.label" class="flex items-start gap-4 border-b border-line px-5 py-3 last:border-b-0">

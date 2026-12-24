@@ -96,6 +96,16 @@ async fn credentials(e: &Inner, a: &Account) -> Option<(Credentials, acc::Login)
     }
 }
 
+/// What the hoster says about the file, if anything.
+pub(crate) async fn check_one(e: &Inner, file: &FileView) -> Option<holsdir_hosters::FileInfo> {
+    let hoster = e.registry.hoster(&file.hoster)?;
+    let mut infos = hoster
+        .check(&e.ctx, std::slice::from_ref(&file.url))
+        .await
+        .into_iter();
+    infos.next()?.ok()
+}
+
 /// Resolves a direct link for the file, trying routes until one works.
 pub(crate) async fn resolve(e: &Inner, ctx: &Ctx, file: &FileView) -> Result<Resolved, DlError> {
     let hoster = e

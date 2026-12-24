@@ -104,6 +104,28 @@ pub async fn forget(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     Ok(res.rows_affected() > 0)
 }
 
+/// Forgets sets that were tried before all their parts were known: a link that was offline has no
+/// name until it's back. `parts` are those known now. Returns whether there were any.
+pub async fn forget_incomplete(
+    db: &SqlitePool,
+    package_id: &str,
+    parts: &[String],
+) -> sqlx::Result<bool> {
+    let parts = serde_json::to_string(parts).unwrap_or_else(|_| "[]".into());
+    let res = sqlx::query(
+        "DELETE FROM archive_sets
+         WHERE package_id = ?1 AND depth = 0 AND status IN ('pending', 'failed', 'needs_password')
+           AND json_array_length(parts) < json_array_length(?2)
+           AND NOT EXISTS (SELECT 1 FROM json_each(archive_sets.parts) old
+                           WHERE old.value NOT IN (SELECT value FROM json_each(?2)))",
+    )
+    .bind(package_id)
+    .bind(parts)
+    .execute(db)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
 /// Takes a pending set for extraction; false if it changed since it was listed (forgotten,
 /// taken already).
 pub async fn claim(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
@@ -117,6 +139,31 @@ pub async fn claim(db: &SqlitePool, id: &str) -> sqlx::Result<bool> {
     Ok(res.rows_affected() > 0)
 }
 
+/// Notes the files the extraction is about to create, for `unpacking` after a crash.
+pub async fn set_unpacking(db: &SqlitePool, id: &str, files: &[String]) -> sqlx::Result<()> {
+    let files = serde_json::to_string(files).unwrap_or_else(|_| "[]".into());
+    sqlx::query("UPDATE archive_sets SET unpacking = ? WHERE id = ?")
+        .bind(files)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// What an extraction that never ended was creating.
+pub async fn unpacking(db: &SqlitePool, id: &str) -> sqlx::Result<Vec<String>> {
+    let json: Option<Option<String>> =
+        sqlx::query_scalar("SELECT unpacking FROM archive_sets WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    Ok(json
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default())
+}
+
+/// The extraction ended with this: what it created is no longer half-written.
 pub async fn set_status(
     db: &SqlitePool,
     id: &str,
@@ -124,13 +171,16 @@ pub async fn set_status(
     error: Option<&str>,
 ) -> sqlx::Result<()> {
     let finished = (!status.is_active()).then(now);
-    sqlx::query("UPDATE archive_sets SET status = ?, error = ?, finished_at = ? WHERE id = ?")
-        .bind(status)
-        .bind(error)
-        .bind(finished)
-        .bind(id)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE archive_sets SET status = ?, error = ?, finished_at = ?, unpacking = NULL
+         WHERE id = ?",
+    )
+    .bind(status)
+    .bind(error)
+    .bind(finished)
+    .bind(id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
