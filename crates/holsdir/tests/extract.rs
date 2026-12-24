@@ -693,7 +693,7 @@ async fn each_archive_is_organized_while_the_rest_downloads() {
 }
 
 fn crc32(data: &[u8]) -> u32 {
-    crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC).checksum(data)
+    crc32fast::hash(data)
 }
 
 fn file<'a>(p: &'a PackageView, name: &str) -> &'a holsdir::model::FileView {

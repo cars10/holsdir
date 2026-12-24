@@ -22,7 +22,7 @@ mod verify;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::Settings;
@@ -172,6 +172,9 @@ pub(crate) struct Inner {
     /// thing could otherwise send the older state last, and clients would keep it.
     emitting: tokio::sync::Mutex<()>,
     cmd: mpsc::UnboundedSender<Cmd>,
+    /// A `Wake` is on its way: link checks send one per link, and each makes the scheduler read
+    /// the whole queue.
+    woken: AtomicBool,
     global_bucket: Arc<Bucket>,
     hoster_buckets: Mutex<HashMap<String, Arc<Bucket>>>,
     router: router::RouterState,
@@ -218,7 +221,13 @@ impl Inner {
         }
     }
 
+    // Without a listener these read nothing. One that subscribes right after the check gets the
+    // change from its snapshot: it was stored before it is announced.
+
     async fn emit_file(&self, id: &str) {
+        if !self.bus.has_listeners() {
+            return;
+        }
         let _emitting = self.emitting.lock().await;
         if let Ok(Some(file)) = db::get_file(&self.db, id).await {
             self.bus.send(Event::File { file });
@@ -226,6 +235,9 @@ impl Inner {
     }
 
     async fn emit_package(&self, id: &str) {
+        if !self.bus.has_listeners() {
+            return;
+        }
         let _emitting = self.emitting.lock().await;
         if let Ok(Some(package)) = db::get_package(&self.db, id).await {
             self.bus.send(Event::Package { package });
@@ -246,7 +258,9 @@ impl Inner {
     }
 
     fn wake(&self) {
-        let _ = self.cmd.send(Cmd::Wake);
+        if !self.woken.swap(true, Ordering::SeqCst) {
+            let _ = self.cmd.send(Cmd::Wake);
+        }
     }
 
     /// Where the package's files are right now.
@@ -504,6 +518,7 @@ impl Engine {
             dir_names: tokio::sync::Mutex::default(),
             emitting: tokio::sync::Mutex::default(),
             cmd: tx,
+            woken: AtomicBool::new(false),
             hoster_buckets: Mutex::default(),
             router: router::RouterState::default(),
             sevenzip: cfg.sevenzip,

@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::db::packages as db;
@@ -22,6 +23,9 @@ use crate::engine::{
 
 /// Running transfers persist their chunk map this often.
 const PERSIST_EVERY: Duration = Duration::from_secs(3);
+/// Longest sleep, in seconds, before looking at the clock again: retry times are wall clock, and
+/// a sleep doesn't notice the machine being suspended or its clock being set.
+const MAX_SLEEP: u64 = 60;
 /// Fresh downloads of a file that arrives broken; after that the upload itself is bad.
 const CORRUPT_RETRIES: i64 = 2;
 
@@ -88,7 +92,11 @@ impl Scheduler {
             let fill;
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
-                    Some(Cmd::Wake) => fill = true,
+                    Some(Cmd::Wake) => {
+                        // Before `fill` reads the queue: a change after that wakes us again.
+                        self.e.woken.store(false, Ordering::SeqCst);
+                        fill = true;
+                    }
                     Some(Cmd::SettingsChanged) => {
                         self.settings_changed().await;
                         tick = self.ticker();
@@ -141,7 +149,10 @@ impl Scheduler {
                     self.finished(done).await;
                     fill = true;
                 }
-                _ = tick.tick() => {
+                // Idle there is nothing to report, once the speed went back to 0.
+                _ = tick.tick(), if !self.running.is_empty()
+                    || self.e.speed.load(Ordering::Relaxed) > 0 =>
+                {
                     self.tick().await;
                     // A tick restarts the sleep below, which would never end: at its minimum
                     // a retry is due now.
@@ -168,10 +179,11 @@ impl Scheduler {
     async fn next_retry(&self) -> Duration {
         let file = db::next_retry_at(&self.e.db).await.ok().flatten();
         let hoster = self.e.router.next_unblock();
-        match file.into_iter().chain(hoster).min() {
-            Some(at) => Duration::from_secs((at - crate::db::now()).max(0) as u64 + 1),
-            None => Duration::from_secs(3600),
-        }
+        let wait = match file.into_iter().chain(hoster).min() {
+            Some(at) => (at - crate::db::now()).max(0) as u64 + 1,
+            None => MAX_SLEEP,
+        };
+        Duration::from_secs(wait.min(MAX_SLEEP))
     }
 
     /// Starts queued files while the global and per-hoster limits allow.
@@ -180,8 +192,12 @@ impl Scheduler {
         if s.paused {
             return Ok(());
         }
-        if self.running.is_empty() && self.busy && db::runnable_files(&self.e.db).await?.is_empty()
-        {
+        let mut free = (s.max_parallel_downloads as usize).saturating_sub(self.running.len());
+        if free == 0 {
+            return Ok(());
+        }
+        let runnable = db::runnable_files(&self.e.db).await?;
+        if runnable.is_empty() && self.running.is_empty() && self.busy {
             let waiting = db::next_retry_at(&self.e.db).await?.is_some();
             if !waiting {
                 self.busy = false;
@@ -191,8 +207,7 @@ impl Scheduler {
                 hooks::fire(&self.e, "queue_empty", None, &[]);
             }
         }
-        let mut free = (s.max_parallel_downloads as usize).saturating_sub(self.running.len());
-        if free == 0 {
+        if runnable.is_empty() {
             return Ok(());
         }
         let mut per_hoster: HashMap<String, u32> = HashMap::new();
@@ -200,7 +215,7 @@ impl Scheduler {
             *per_hoster.entry(r.hoster.clone()).or_default() += 1;
         }
         let accounts = crate::db::accounts::list(&self.e.db).await?;
-        for file in db::runnable_files(&self.e.db).await? {
+        for file in runnable {
             if free == 0 {
                 break;
             }
@@ -262,7 +277,7 @@ impl Scheduler {
         self.runs += 1;
         let run = self.runs;
         let cancel = CancellationToken::new();
-        let transfer = Arc::new(Transfer::default());
+        let transfer = Arc::new(Transfer::new(file.bytes_done.max(0) as u64));
         let completed = Arc::new(std::sync::Mutex::new(None));
         let done_slot = completed.clone();
         let buckets = vec![
@@ -559,9 +574,7 @@ impl Scheduler {
                 countdown: r.transfer.countdown(),
             });
         }
-        self.e
-            .speed
-            .store(total as u64, std::sync::atomic::Ordering::Relaxed);
+        self.e.speed.store(total as u64, Ordering::Relaxed);
         if files.is_empty() {
             return;
         }
@@ -828,7 +841,12 @@ fn backoff_secs(retries: i64) -> i64 {
     (10 * 2i64.pow((retries - 1).clamp(0, 10) as u32)).min(600)
 }
 
+/// Stores the progress, unless the transfer hasn't got to the file yet: what an earlier attempt
+/// stored still holds then.
 async fn save(e: &Inner, file_id: &str, t: &Transfer) {
+    if !t.started() {
+        return;
+    }
     if let Err(err) = db::save_progress(&e.db, file_id, t.bytes_done() as i64, &t.chunk_map()).await
     {
         tracing::warn!(file = file_id, "saving progress: {err}");
@@ -916,6 +934,9 @@ async fn download(
     if !saved.is_empty() && part_ok {
         tracing::debug!(file = file.id, "resuming from {} chunks", saved.len());
         transfer.restore(&saved);
+    } else if file.bytes_done > 0 {
+        // Before the file on disk starts over, or a crash would leave the old chunk map for it.
+        db::clear_progress(&e.db, &file.id).await?;
     }
 
     db::set_file_meta(&e.db, &file.id, &name, size, probe.ranges).await?;
@@ -933,6 +954,7 @@ async fn download(
         buckets,
         cancel: cancel.clone(),
     });
+    transfer.set_started();
     let size = transfer::run(job, transfer.clone()).await?;
     if size == 0 {
         return Err(DlError::Temporary(http::EMPTY_FILE.into()));

@@ -120,7 +120,18 @@ impl Hoster for FakeHoster {
             }),
             Some(_) => Err(HostError::AuthFailed("session rejected".into())),
             None => {
-                self.free_calls.fetch_add(1, Ordering::SeqCst);
+                let calls = self.free_calls.fetch_add(1, Ordering::SeqCst);
+                // The link after the first one has to be waited for.
+                if calls == 1 && url.contains("wait") {
+                    return Err(HostError::Wait {
+                        secs: 1,
+                        reason: "countdown".into(),
+                    });
+                }
+                // Longer than the scheduler takes to save the progress of running files.
+                if calls == 1 && url.contains("slow") {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                }
                 self.free.clone().map(|_| self.direct(url))
             }
         }
@@ -765,6 +776,30 @@ async fn single_use_link_resumes_after_a_drop() {
 
 /// Paused, then resumed on a server that ignores ranges: the whole file again, not the start
 /// of it written behind what was there.
+/// Until there is a new link nothing is known to have changed: what is on disk stays recorded
+/// while the hoster makes us wait for one, or the free slot goes to bytes we already have.
+#[tokio::test]
+async fn progress_survives_waiting_for_a_link() {
+    for name in ["once-wait-drop.bin", "once-slow-drop.bin"] {
+        let (env, _) = Env::new(name, Ok(()), "").await;
+        // The connection drops after 1.5 MB. The test server drops once per name, so every
+        // later request for the same link gets 410: the rest needs a second link.
+        let url = format!("https://fake.host/3000000/{name}");
+        let p = env.add(&[&url], true).await.remove(0);
+        env.wait(&p.id, |p| p.finished_at.is_some()).await;
+        assert!(env.free_calls.load(Ordering::SeqCst) >= 2, "{name}");
+        let served = env.stats.bytes_served.load(Ordering::SeqCst);
+        assert!(served < 3_200_000, "{name}: downloaded again: {served}");
+        let file = std::fs::read(
+            env.dir
+                .join("downloads")
+                .join(name.trim_end_matches(".bin"))
+                .join(name),
+        );
+        assert_eq!(file.unwrap(), server::pattern(0..3_000_000), "{name}");
+    }
+}
+
 #[tokio::test]
 async fn single_use_link_without_ranges_starts_over() {
     let (env, _) = Env::new("oncenorange", Ok(()), "").await;

@@ -226,7 +226,8 @@ impl SevenZip {
                 progress(p.min(100));
             }
             if tail.len() > 256 {
-                tail = tail[tail.len() - 64..].to_string();
+                // File names are in there too: a cut inside a character would panic.
+                tail.drain(..tail.ceil_char_boundary(tail.len() - 64));
             }
         }
         let status = child

@@ -33,8 +33,8 @@ pub async fn add(
     .await?;
     if let Some(p) = package_id {
         sqlx::query(
-            "DELETE FROM log WHERE package_id = ?1 AND id NOT IN
-             (SELECT id FROM log WHERE package_id = ?1 ORDER BY id DESC LIMIT ?2)",
+            "DELETE FROM log WHERE package_id = ?1 AND id <=
+             (SELECT id FROM log WHERE package_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
         )
         .bind(p)
         .bind(KEEP_PER_PACKAGE)
@@ -170,6 +170,28 @@ mod tests {
             ..all()
         };
         assert_eq!(list(&db, &newer).await.unwrap()[0].id, newest);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_newest_entries_per_package() {
+        let db = connect_memory().await;
+        let id = packages::create_package(&db, "a", "a", None, true, &[])
+            .await
+            .unwrap();
+        add(&db, None, LogLevel::Info, "global").await.unwrap();
+        for i in 0..KEEP_PER_PACKAGE + 3 {
+            add(&db, Some(&id), LogLevel::Info, &i.to_string())
+                .await
+                .unwrap();
+        }
+        let everything = Filter {
+            limit: 1000,
+            ..Default::default()
+        };
+        let entries = list(&db, &everything).await.unwrap();
+        assert_eq!(entries.len() as i64, KEEP_PER_PACKAGE + 1);
+        assert_eq!(entries[entries.len() - 1].message, "global");
+        assert_eq!(entries[entries.len() - 2].message, "3", "oldest go first");
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::model::{LogLevel, PackageView};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 use crate::engine::Inner;
@@ -99,6 +99,14 @@ fn fmt_output(out: &str) -> String {
     }
 }
 
+/// The first `MAX_OUTPUT` bytes; the rest is read too, or the hook would block, but not kept.
+async fn head(mut r: impl AsyncRead + Unpin) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let _ = (&mut r).take(MAX_OUTPUT as u64).read_to_end(&mut buf).await;
+    let _ = tokio::io::copy(&mut r, &mut tokio::io::sink()).await;
+    buf
+}
+
 async fn run(
     command: &str,
     env: &[(String, String)],
@@ -121,11 +129,10 @@ async fn run(
         // A hook that ignores stdin closes the pipe early; that's fine.
         let _ = input.write_all(stdin.as_bytes()).await;
     }
-    let mut stdout = child.stdout.take().expect("piped");
-    let mut stderr = child.stderr.take().expect("piped");
+    let stdout = child.stdout.take().expect("piped");
+    let stderr = child.stderr.take().expect("piped");
     let collect = async {
-        let (mut a, mut b) = (Vec::new(), Vec::new());
-        let _ = tokio::join!(stdout.read_to_end(&mut a), stderr.read_to_end(&mut b));
+        let (mut a, b) = tokio::join!(head(stdout), head(stderr));
         a.extend(b);
         a
     };

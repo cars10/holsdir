@@ -65,8 +65,12 @@ impl Chunk {
 #[derive(Default)]
 pub struct Transfer {
     chunks: Mutex<Vec<Arc<Chunk>>>,
-    /// Bytes written in single-stream mode.
+    /// Bytes written in single-stream mode; before the transfer starts, what an earlier attempt
+    /// left.
     streamed: AtomicU64,
+    /// The chunk map describes the file on disk. Until then (the hoster's countdown, the probe)
+    /// it is empty, and saving it would throw away the progress of an earlier attempt.
+    started: AtomicBool,
     /// Bytes written since this transfer started; the scheduler derives speed from it.
     session: AtomicU64,
     connections: AtomicU32,
@@ -77,6 +81,22 @@ pub struct Transfer {
 }
 
 impl Transfer {
+    /// For a file that has `bytes_done` from earlier attempts.
+    pub fn new(bytes_done: u64) -> Self {
+        Self {
+            streamed: AtomicU64::new(bytes_done),
+            ..Self::default()
+        }
+    }
+
+    pub fn set_started(&self) {
+        self.started.store(true, Ordering::Release);
+    }
+
+    pub fn started(&self) -> bool {
+        self.started.load(Ordering::Acquire)
+    }
+
     /// Seconds left of the hoster's countdown, 0 if there is none.
     pub fn countdown(&self) -> i64 {
         (self.countdown_until.load(Ordering::Relaxed) - crate::db::now()).max(0)
@@ -369,17 +389,27 @@ async fn read_chunk(
             write_at(t, file, &mut buf, &mut pos, chunk).await?;
             return Err(DlError::Cancelled);
         };
-        let Some(bytes) = item.transpose()? else {
-            break;
+        let bytes = match item {
+            Some(Ok(bytes)) => bytes,
+            // What arrived before the drop is good: the next request goes on after it.
+            Some(Err(e)) => {
+                write_at(t, file, &mut buf, &mut pos, chunk).await?;
+                return Err(e.into());
+            }
+            None => break,
         };
         for b in &job.buckets {
             b.acquire(bytes.len()).await;
+        }
+        // Before it would outgrow its allocation: growing copies it and doubles its size.
+        if buf.len() + bytes.len() > WRITE_BUF {
+            write_at(t, file, &mut buf, &mut pos, chunk).await?;
         }
         // The end can shrink while we run (another connection took the back half).
         let end = chunk.end.load(Ordering::Acquire);
         let room = end.saturating_sub(pos + buf.len() as u64) as usize;
         buf.extend_from_slice(&bytes[..bytes.len().min(room)]);
-        if buf.len() >= WRITE_BUF || pos + buf.len() as u64 >= end {
+        if pos + buf.len() as u64 >= end {
             write_at(t, file, &mut buf, &mut pos, chunk).await?;
         }
         if pos >= end {
@@ -395,7 +425,8 @@ async fn read_chunk(
 }
 
 /// Writes the buffer at `pos`, then advances the chunk. Progress only ever covers bytes
-/// that reached the file, so a crash never leaves a hole behind a recorded position.
+/// that reached the file, so a crash never leaves a hole behind a recorded position. The buffer
+/// comes back empty, to be filled again.
 async fn write_at(
     t: &Transfer,
     file: &Arc<File>,
@@ -406,11 +437,12 @@ async fn write_at(
     if buf.is_empty() {
         return Ok(());
     }
-    let data = std::mem::replace(buf, Vec::with_capacity(WRITE_BUF));
+    let data = std::mem::take(buf);
     let (f, at, n) = (file.clone(), *pos, data.len() as u64);
-    tokio::task::spawn_blocking(move || f.write_all_at(&data, at))
+    *buf = tokio::task::spawn_blocking(move || f.write_all_at(&data, at).map(|()| data))
         .await
         .map_err(|e| DlError::Fatal(e.to_string()))??;
+    buf.clear();
     *pos += n;
     chunk.pos.store(*pos, Ordering::Release);
     t.session.fetch_add(n, Ordering::Relaxed);
@@ -558,11 +590,11 @@ async fn run_stream(job: Arc<Job>, t: Arc<Transfer>) -> Result<u64, DlError> {
             for b in &job.buckets {
                 b.acquire(bytes.len()).await;
             }
-            buf.extend_from_slice(&bytes);
-            if buf.len() >= WRITE_BUF {
+            if buf.len() + bytes.len() > WRITE_BUF {
                 write_at(&t, &file, &mut buf, &mut pos, &progress).await?;
                 t.streamed.store(pos, Ordering::Relaxed);
             }
+            buf.extend_from_slice(&bytes);
         }
         write_at(&t, &file, &mut buf, &mut pos, &progress).await?;
         t.streamed.store(pos, Ordering::Relaxed);

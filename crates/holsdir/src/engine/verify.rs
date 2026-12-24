@@ -11,8 +11,6 @@ use crate::model::{FileStatus, LogLevel};
 use super::extract::volume::{self, Verdict};
 use super::{Inner, guard};
 
-const CRC32: crc::Crc<u32> = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
-
 fn is_sfv(name: &str) -> bool {
     name.to_lowercase().ends_with(".sfv")
 }
@@ -34,7 +32,7 @@ pub async fn crc32_file(path: &Path) -> std::io::Result<u32> {
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let mut f = std::fs::File::open(path)?;
-        let mut digest = CRC32.digest();
+        let mut digest = crc32fast::Hasher::new();
         let mut buf = vec![0u8; 1 << 20];
         loop {
             let n = f.read(&mut buf)?;

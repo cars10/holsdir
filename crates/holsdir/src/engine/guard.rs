@@ -2,7 +2,10 @@
 //! through here: holsdir only ever deletes folders it created for a package, and never
 //! overwrites a file it finds in its way.
 
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
 use tokio_util::sync::CancellationToken;
 
 /// One plain path segment: not empty, not `.`/`..`, no separators. Package folder names and
@@ -165,6 +168,9 @@ pub(crate) async fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     .await?
 }
 
+/// Bytes copied between two looks at the stop signal.
+const COPY_STEP: u64 = 16 << 20;
+
 /// Copies into a new file; never truncates an existing one. Can take minutes, so it stops when
 /// cancelled.
 pub(crate) async fn copy_new(
@@ -172,16 +178,24 @@ pub(crate) async fn copy_new(
     to: &Path,
     cancel: &CancellationToken,
 ) -> std::io::Result<()> {
-    let mut src = tokio::fs::File::open(from).await?;
-    let mut dst = tokio::fs::OpenOptions::new()
+    let src = Arc::new(tokio::fs::File::open(from).await?.into_std().await);
+    let dst = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(to)
         .await?;
+    let dst = Arc::new(dst.into_std().await);
     // From here on `to` is ours: a failed copy removes it again.
     let copy = async {
-        tokio::io::copy(&mut src, &mut dst).await?;
-        dst.sync_all().await
+        // std's copy, unlike tokio's 8 KB at a time, lets the kernel move the data.
+        loop {
+            let (src, dst) = (src.clone(), dst.clone());
+            let step = move || std::io::copy(&mut (&*src).take(COPY_STEP), &mut &*dst);
+            if tokio::task::spawn_blocking(step).await?? == 0 {
+                break;
+            }
+        }
+        tokio::task::spawn_blocking(move || dst.sync_all()).await?
     };
     let res = tokio::select! {
         biased;

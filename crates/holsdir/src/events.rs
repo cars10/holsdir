@@ -117,6 +117,10 @@ impl Bus {
         let _ = self.0.send(event);
     }
 
+    pub fn has_listeners(&self) -> bool {
+        self.0.receiver_count() > 0
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.0.subscribe()
     }

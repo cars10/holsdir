@@ -9,7 +9,6 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-const CRC32: crc::Crc<u32> = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
 const RAR5: &[u8] = b"Rar!\x1a\x07\x01\x00";
 const RAR4: &[u8] = b"Rar!\x1a\x07\x00";
 
@@ -91,7 +90,7 @@ fn u32_at(buf: &[u8], pos: &mut usize) -> Result<u32, String> {
 
 /// CRC32 of the next `n` bytes; `None` if the file ends first.
 fn crc_of(r: &mut impl Read, mut n: u64) -> Option<u32> {
-    let mut digest = CRC32.digest();
+    let mut digest = crc32fast::Hasher::new();
     let mut buf = vec![0u8; 1 << 20];
     while n > 0 {
         let want = n.min(buf.len() as u64) as usize;
@@ -133,7 +132,7 @@ fn rar5(
         let mut header = vec![0u8; (pos - 4) + size as usize];
         r.read_exact(&mut header)
             .map_err(|_| "file ends inside a header".to_string())?;
-        if CRC32.checksum(&header) != crc {
+        if crc32fast::hash(&header) != crc {
             return Ok(Verdict::Corrupt(format!("damaged header at byte {start}")));
         }
         let mut p = pos - 4;
@@ -238,7 +237,7 @@ fn rar4(
         r.read_exact(&mut header[7..])
             .map_err(|_| "file ends inside a header".to_string())?;
         // Low 16 bits of the CRC32 of the header after its CRC field.
-        if CRC32.checksum(&header[2..]) as u16 != crc {
+        if crc32fast::hash(&header[2..]) as u16 != crc {
             return Ok(Verdict::Corrupt(format!("damaged header at byte {start}")));
         }
         let mut p = 7;
@@ -460,7 +459,7 @@ mod tests {
         let body = [0x04u8, 0x00, 0x00, 0x00];
         let mut h = vec![body.len() as u8];
         h.extend_from_slice(&body);
-        enc.extend_from_slice(&CRC32.checksum(&h).to_le_bytes());
+        enc.extend_from_slice(&crc32fast::hash(&h).to_le_bytes());
         enc.extend_from_slice(&h);
         assert!(matches!(check_bytes("enc", &enc), Verdict::Unknown(m) if m.contains("encrypted")));
     }
