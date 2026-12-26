@@ -22,6 +22,14 @@ test('one paste becomes a package per archive, every link once', async ({ page, 
   ])
 })
 
+test('links that say nothing but an id are grouped by the names the hoster gives', async ({ page, server }) => {
+  const { addLinks, row } = ui(page)
+  const parts = await Promise.all([1, 2, 3].map((n) => offer(server, `Gamma.part${n}.rar`, small(), { on: 'ddownload' })))
+  await addLinks(parts.map((o) => o.url).join('\n'))
+  await expect(row('Gamma')).toContainText('3/3 online')
+  expect((await server.packages()).map((p) => [p.name, p.files.length])).toEqual([['Gamma', 3]])
+})
+
 test('the same links added again get a folder of their own', async ({ page, server }) => {
   const { addLinks, button, tab } = ui(page)
   const content = small()

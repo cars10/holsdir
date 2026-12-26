@@ -1,4 +1,4 @@
-.PHONY: dirs dev down reset logs test e2e test-live lint fmt api web-build image testserver clean
+.PHONY: dirs dev down reset logs test e2e e2e-live test-live lint fmt api web-build image testserver clean
 
 # Everything runs in the dev containers from compose.yml; the host only needs Docker and make.
 # They run as your uid/gid so files written into the repo and the bind mounts stay yours.
@@ -44,6 +44,15 @@ e2e:
 	$(E2E) --profile build build
 	$(E2E) run --rm tests npx playwright test $(ARGS); status=$$?; \
 		$(E2E) down -v; exit $$status
+
+# holsdir in a browser against the real DDownload, with the account in .env.test and the links (the
+# parts of one archive) in links.txt. Uses real traffic: it prints how much.
+LIVE := docker compose -p holsdir-e2e-live -f e2e/compose.yml
+e2e-live:
+	@mkdir -p e2e/results
+	$(LIVE) --profile build --profile live build runtime holsdir live
+	$(LIVE) run --rm live npx playwright test -c live.config.ts $(ARGS); status=$$?; \
+		$(LIVE) --profile live down -v; exit $$status
 
 # Live plugin tests against the real services; credentials in .env.test
 # (see crates/holsdir-hosters/tests/live.rs).

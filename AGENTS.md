@@ -38,6 +38,9 @@ Run `make api`, then `make lint` and `make test`, before calling a change done.
 - Every server has a 1fichier premium account, or its files would wait for the free countdown. For a
   test without one: `test.use({ premium: false })`.
 - Check what the user sees and what is on the disk (`tree()`), not only what the API says.
+- `make e2e-live` (`live/`) goes through the real DDownload instead, with real traffic: the account
+  and the archive's password (`HOLSDIR_LIVE_DDOWNLOAD_PASSWORD`) in `.env.test`, the links of one
+  archive with one video in `links.txt`. Run it by hand, not on every change.
 - Wait for a state, never for a time. For a new or changed test: `ARGS="flows --repeat-each=4"`.
 - Traces of failed tests are in `e2e/results/traces`, holsdir's log is attached to the failure.
 

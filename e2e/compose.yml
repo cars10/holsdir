@@ -66,7 +66,31 @@ services:
         condition: service_healthy
     networks: [closed]
 
+  # `make e2e-live`: the same browser and image against the real DDownload.
+  live:
+    profiles: [live]
+    build:
+      context: .
+      additional_contexts:
+        holsdir: service:holsdir
+        runtime: service:runtime
+        rar: ../crates/holsdir/tests/fixtures
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    init: true
+    shm_size: 1g
+    environment:
+      HOME: /tmp
+    volumes:
+      - ./results:/e2e/results
+      - ../.env.test:/live/env:ro
+      - ../links.txt:/live/links.txt:ro
+      - data:/holsdir/data
+      - downloads:/holsdir/downloads
+      - media:/holsdir/media
+    networks: [open]
+
 networks:
+  open:
   closed:
     # No way out: a request to a real hoster fails instead of reaching it.
     internal: true

@@ -295,7 +295,9 @@ impl Engine {
                 continue;
             };
             // Normalizing may drop the file name from the link; keep it as a fallback.
-            let name = name.or_else(|| http::url_filename(&url));
+            // Without an extension it's more likely the link's id (ddownload.com/hwoeik28w1kc), and
+            // the parts of an archive would each get a package of their own.
+            let name = name.or_else(|| http::url_filename(&url).filter(|n| n.contains('.')));
             let url = hoster.normalize(&url);
             if seen.insert(url.clone()) {
                 entries.push(Entry {

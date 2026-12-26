@@ -19,8 +19,9 @@ RUN npm ci --no-audit --no-fund && npx playwright install --with-deps --only-she
 COPY --from=video /video.mkv fixtures/video.mkv
 COPY --from=rar . fixtures/rar
 COPY --from=holsdir /usr/local/bin/holsdir /usr/local/bin/holsdir
-COPY playwright.config.ts ./
+COPY playwright.config.ts live.config.ts ./
 COPY support support
 COPY tests tests
+COPY live live
 ENTRYPOINT []
 CMD ["npx", "playwright", "test"]
